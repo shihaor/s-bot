@@ -1,4 +1,7 @@
-﻿export function mountHQ(host, SR) {
+﻿/* 整个应用会话内记住谁已经入过场：切页重开实验室时直接坐回工位，不再从门口走进来 */
+var WELCOME = {};
+
+export function mountHQ(host, SR) {
         "use strict";
         var STOPPED = false;
         var TAU = Math.PI * 2;
@@ -1557,6 +1560,11 @@
             d.innerHTML = '<div class="t1"><span class="bd"></span><b></b><em>—</em></div><div class="t2">—</div>';
             $("tags").appendChild(d);
             p.tag = { el: d, bd: d.querySelector(".bd"), nm: d.querySelector(".t1 b"), st: d.querySelector(".t1 em"), t2: d.querySelector(".t2"), vis: false, tf: "", w: 120, h: 50 };
+            /* 头顶的执行气泡（工作状态时显示当前任务/命令，超长省略） */
+            var cb = document.createElement("div");
+            cb.className = "bb cmd"; cb.style.opacity = "0";
+            $("bubs").appendChild(cb);
+            p.cmd = { el: cb, txt: "", vis: false, w: 0, h: 22 };
             tagSync(p);
         }
         function tagSync(p) { if (p.nt) setTxt(p.nt.el, p.n); if (!p.tag) return; p.tag.el.setAttribute("style", "--ring:" + (p.ai ? "var(--ai)" : "var(--hu)")); setHTML(p.tag.bd, badge(p)); setTxt(p.tag.nm, p.n); }
@@ -1613,10 +1621,20 @@
         function seatRoster(rows) {
             rows.forEach(function (r) {
                 var o = rowObj(r), D = DEPTS[o.d];
+                if (!D) return;
                 if (o.head && D.headSeat.own) o.head = false;
                 var s = o.head ? D.headSeat : freeSeat(o.d, null);
+                if (!s) {
+                    /* 这个工位块坐满了：找个还有空位的工位块，别让人凭空消失 */
+                    for (var k = 0; k < ND; k++) {
+                        if (k === o.d) continue;
+                        var s2 = freeSeat(k, null);
+                        if (s2) { o.d = k; o.head = false; s = s2; break; }
+                    }
+                }
                 if (!s) return;
                 var p = mkPerson(o); takeSeat(p, s); placeHome(p);
+                WELCOME[o.n] = 1;
             });
         }
         (function initRoster() {
@@ -2413,13 +2431,13 @@
                 if (by([0, r.ay]) - (r.y + r.T.h) > 10) { fx.strokeStyle = "rgba(255,226,186,.45)"; fx.lineWidth = 1; fx.beginPath(); fx.moveTo(r.ax, (r.y + r.T.h) * L.bs + L.frY); fx.lineTo(r.ax, r.ay); fx.stroke(); }
             });
             /* 每个人头上的名字（常显，重叠就往上抬） */
-            var NR = [];
+            var NR = [], NAMEPOS = {};
             PEOPLE.forEach(function (p) {
                 if (p.gone || !p.nt) return;
                 var q = proj(headPt(p, 0.5));
                 if (!q || !inRegion(q, 12)) { hideLabel(p.nt); return; }
                 if (!p.nt.w) { p.nt.w = p.nt.el.offsetWidth || 42; p.nt.h = p.nt.el.offsetHeight || 15; }
-                NR.push({ T: p.nt, x: bx(q) - p.nt.w / 2, y: by(q) - p.nt.h - 1 });
+                NR.push({ T: p.nt, p: p, x: bx(q) - p.nt.w / 2, y: by(q) - p.nt.h - 1 });
             });
             NR.sort(function (a, b) { return a.y - b.y; });
             for (var ni = 0; ni < NR.length; ni++) {
@@ -2429,7 +2447,19 @@
                     if (r0.x < o0.x + o0.T.w + 2 && r0.x + r0.T.w + 2 > o0.x && r0.y < o0.y + o0.T.h + 1 && r0.y + r0.T.h + 1 > o0.y) r0.y = o0.y - o0.T.h - 2;
                 }
                 placeAt(r0.T, r0.x, r0.y);
+                NAMEPOS[r0.p.id] = { x: r0.x, y: r0.y, w: r0.T.w, h: r0.T.h };
             }
+            /* 工作中的智能体：头顶显示当前执行的任务/命令（过长省略） */
+            PEOPLE.forEach(function (p) {
+                var C = p.cmd; if (!C) return;
+                var np = NAMEPOS[p.id], rt = realTask(p);
+                var show = (V.k === "dp" || V.k === "ps") && !p.gone && p.ai && np && rt && rt.title && rt.status !== "done";
+                if (!show) { if (C.vis) { C.vis = false; C.el.style.opacity = "0"; } return; }
+                if (C.txt !== rt.title) { C.txt = rt.title; C.el.textContent = rt.title; C.w = 0; }
+                if (!C.w) { C.w = C.el.offsetWidth || 130; C.h = C.el.offsetHeight || 22; }
+                placeAt(C, clamp(np.x + np.w / 2 - C.w / 2, lx0, lx1 - C.w), Math.max(TOPY, np.y - C.h - 4));
+                C.el.style.opacity = "1";
+            });
             /* 休息区熄灯 / 资料区未对接 RAGFlow：压暗一块 */
             function dimZone(z, al) {
                 var c0 = proj([z.x0, 0.06, z.z0]), c1 = proj([z.x1, 0.06, z.z0]), c2 = proj([z.x1, 0.06, z.z1]), c3 = proj([z.x0, 0.06, z.z1]);
@@ -3008,7 +3038,6 @@
             last = ts; now += dt; FC++;
             if (raw < 1) govern(raw);
             step(dt);
-            host.__glOk = !!gl;
             if (gl) {
                 if (SPRITE) {
                     /* 静态层按需重烘（镜头/昼夜/尺寸变化），其余帧几乎不碰 GPU */
@@ -3251,9 +3280,8 @@
         host.__fc = function () { return FC; };
         /* 2.5D：人物用 2D 画布画，不再走 WebGL */
         function drawSprites() {
-            host.__sprN = (host.__sprN || 0) + 1; host.__sprLast = "in";
-            var c2 = $("p2d"); if (!c2) { host.__sprLast = "no-el"; return; }
-            var w = glc.width, h = glc.height; host.__sprBox = [w, h, c2.width, c2.height, SPRITE ? 1 : 0];
+            var c2 = $("p2d"); if (!c2) return;
+            var w = glc.width, h = glc.height;
             if (c2.width !== w || c2.height !== h) { c2.width = w; c2.height = h; }
             var g = c2.getContext("2d"); if (!g) return;
             g.setTransform(1, 0, 0, 1, 0, 0);
@@ -3371,11 +3399,18 @@
                 }
                 if (pl.err) return;
                 try {
-                    var p = mkPerson(o);
-                    p.at = GATE; p.x = GATE.x; p.z = GATE.z; p.yaw = p.yawT = Math.PI; p.pose = "stand"; p.mode = "stand"; p.sk = 0;
-                    applyPlan(p, pl);
-                    p.task = "home";
-                    walkTo(p, p.home, function () { say(p, "大家好，我是" + p.n + "！", p.ai ? "ai" : "g", 2); });
+                    if (WELCOME[o.n]) {
+                        /* 之前已经入过场：直接坐回去，不要再走一次门 */
+                        var pw = mkPerson(o);
+                        applyPlan(pw, pl); placeHome(pw);
+                    } else {
+                        var p = mkPerson(o);
+                        p.at = GATE; p.x = GATE.x; p.z = GATE.z; p.yaw = p.yawT = Math.PI; p.pose = "stand"; p.mode = "stand"; p.sk = 0;
+                        applyPlan(p, pl);
+                        p.task = "home";
+                        walkTo(p, p.home, function () { say(p, "大家好，我是" + p.n + "！", p.ai ? "ai" : "g", 2); });
+                        WELCOME[o.n] = 1;
+                    }
                 } catch (e) { /* 某一个人加不进来不影响其他人 */ }
             });
             rosterDirty = true;
@@ -3391,8 +3426,15 @@
                 if (!want[p.sn || p.n]) { p.gone = true; p.dead = true; return; }
                 if (p.home) used[p.home.x + "," + p.home.z] = 1;
             });
-            var have = {};
+            var have = {}, onMap = {};
+            for (i = 0; i < list.length; i++) { var hh = list[i]; if (hh && hh[0]) onMap[String(hh[0])] = hh[2] !== false; }
             living().forEach(function (p) { if (p.gmGuest && !p.gone) have[p.sn || p.n] = 1; });
+            /* 在线状态变了：名字亮/暗跟着切 */
+            living().forEach(function (p) {
+                if (!p.gmGuest || p.gone || !p.nt) return;
+                var key = p.sn || p.n;
+                if (key in onMap) p.nt.el.classList.toggle("off", !onMap[key]);
+            });
             list.forEach(function (h) {
                 if (!h || !h[0] || have[h[0]]) return;
                 for (var k = 0; k < HUMAN_SPOTS.length; k++) {

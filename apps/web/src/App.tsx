@@ -20,6 +20,7 @@ import {
   fetchHumans,
   fetchLanPeers,
   fetchMessages,
+  fetchLiveRun,
   fetchModels,
   fetchKbDatasets,
   fetchGroupWorkflow,
@@ -611,6 +612,8 @@ export default function App() {
   const [updateOpen, setUpdateOpen] = useState(false);
   /** 哪个会话的执行引擎正在整理记忆（compaction） */
   const [compactingConv, setCompactingConv] = useState<string | null>(null);
+  /** 通过服务端实时快照补出来的「正在运行」标记（刷新后用来恢复停止按钮） */
+  const liveMarked = useRef<Set<string>>(new Set());
   /** 真人右键菜单（备注） */
   const [humanMenu, setHumanMenu] = useState<{ x: number; y: number; human: { id: string; name: string; remark?: string } } | null>(null);
   const [remarkTarget, setRemarkTarget] = useState<{ id: string; name: string; remark: string } | null>(null);
@@ -1135,6 +1138,67 @@ export default function App() {
     })();
     return () => {
       cancelled = true;
+    };
+  }, [activeId]);
+
+  // 切页面 / 刷新回来时，SSE 的流式状态可能已经丢了：用服务端的“实时快照”把正在执行的步骤补回来
+  useEffect(() => {
+    if (!activeId) return;
+    let cancelled = false;
+    let timer: number | null = null;
+    const tick = async () => {
+      try {
+        const lr = await fetchLiveRun(activeId);
+        if (cancelled) return;
+        if (!lr.running) {
+          // 已经跑完了：把补回来的临时气泡收掉，并解除“正在运行”标记
+          if (liveMarked.current.has(activeId)) {
+            liveMarked.current.delete(activeId);
+            markRunning(activeId, false);
+          }
+          setStreamingMap((m) => {
+            const cur = m[activeId];
+            if (!cur || !cur.id.startsWith('live_')) return m;
+            const next = { ...m };
+            delete next[activeId];
+            return next;
+          });
+          return;
+        }
+        // 刷新后本地 running 标记也丢了：按快照补上，停止按钮才能用
+        if (!runningIdsRef.current.has(activeId)) {
+          liveMarked.current.add(activeId);
+          markRunning(activeId, true);
+        }
+        setStreamingMap((m) => {
+          const cur = m[activeId];
+          const nextText = String(lr.text ?? '');
+          // 本地已有更新的内容时，不要被稍旧的快照覆盖
+          if (cur && cur.text.length >= nextText.length) return m;
+          return {
+            ...m,
+            [activeId]: {
+              conversationId: activeId,
+              id: `live_${activeId}`,
+              agentId: lr.agentId ?? '',
+              name: lr.agentName ?? '智能体',
+              role: lr.agentRole ?? '',
+              color: lr.agentColor ?? '#5B8CFF',
+              initial: lr.agentInitial ?? 'AI',
+              text: nextText,
+              tools: (lr.tools ?? []).map((t) => ({ ...t })),
+            },
+          };
+        });
+        timer = window.setTimeout(tick, 2000);
+      } catch {
+        /* 服务端不支持就算了 */
+      }
+    };
+    void tick();
+    return () => {
+      cancelled = true;
+      if (timer) window.clearTimeout(timer);
     };
   }, [activeId]);
 
@@ -2358,6 +2422,18 @@ export default function App() {
     [tasks, agents],
   );
 
+  /** 实验室：只把「消息列表里真有的人」放进场景（群聊/DM 里的真人成员），没有会话时退回全部真人 */
+  const labHumans = useMemo(() => {
+    const ids = new Set<string>();
+    for (const c of conversations) {
+      for (const m of c.members ?? []) {
+        if (m.memberType === 'human') ids.add(m.memberId);
+      }
+    }
+    const list = humans.filter((h) => ids.has(h.id));
+    return list.length ? list : humans;
+  }, [conversations, humans]);
+
   /** 实验室：智能体 → 真实任务（同一人有多条时取未完成的那条） */
   const labAgentTasks = useMemo(() => {
     const map: Record<string, { title: string; status: string }> = {};
@@ -2780,7 +2856,7 @@ export default function App() {
                 meId={user?.id}
                 agents={agents}
                 groups={labGroups}
-                humans={humans}
+                humans={labHumans}
                 onNewTask={() => setTaskDialog({ task: null })}
                 taskSignal={labTaskSignal}
                 onOpenAgent={(name) => {

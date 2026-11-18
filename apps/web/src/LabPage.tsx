@@ -69,23 +69,26 @@ const SKIN = ['#f6d5b8', '#eec39a', '#f3cfb0', '#d9a77c', '#f6d8be', '#f2cba6'];
 const SLOT_COLORS = ['#ffb547', '#ff7eb6', '#4fe0a6', '#5cc8ff', '#b99bff', '#c8e05a', '#e0b48a', '#ff8a5c'];
 
 /**
- * 真正进场景的真人：只放在线的、排除自己（大班台已经有一个）和演示号。
- * 场景里最多 10 个真人座位。
+ * 真正进场景的真人：排除自己（大班台已经有一个）和演示号，最多 10 个座位。
+ * 在线的排在前面、正常显示；暂时没心跳的也坐进去，只是名字暗一点
+ * （客户端各自跑服务端时，别的真人的心跳打不到这台机器上，不显示会更奇怪）。
  */
 function guestHumans(humans: LabHuman[], meId?: string, meName?: string): (string | boolean)[][] {
-  const seen = new Set<string>();
-  return humans
-    .filter((h) => h.online === true && !h.simulated)
-    .filter((h) => {
-      if (meId && h.id === meId) return false;
-      if (!meId && meName && h.name === meName) return false;
-      const name = h.name || '真人';
-      if (seen.has(name)) return false;
-      seen.add(name);
-      return true;
-    })
+  const seen = new Map<string, LabHuman>();
+  for (const h of humans) {
+    if (h.simulated) continue;
+    if (meId && h.id === meId) continue;
+    if (!meId && meName && h.name === meName) continue;
+    const name = h.name || '真人';
+    /* 同一个人可能既有本地记录、又有「（内网）」记录，只留一个 */
+    const key = name.replace(/[（(]内网[)）]/g, '').trim();
+    const prev = seen.get(key);
+    if (!prev || (prev.online !== true && h.online === true)) seen.set(key, h);
+  }
+  return [...seen.values()]
+    .sort((a, b) => Number(b.online === true) - Number(a.online === true))
     .slice(0, 10)
-    .map((h) => [h.name || '真人', h.role || '真人督办', true]);
+    .map((h) => [h.name || '真人', h.role || '真人督办', h.online === true]);
 }
 
 /**

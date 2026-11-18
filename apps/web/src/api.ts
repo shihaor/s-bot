@@ -42,6 +42,23 @@ export async function fetchMessages(conversationId: string): Promise<Message[]> 
   return r.data;
 }
 
+/** 正在执行的那一轮的实时快照：切页面/刷新后用它把“正在执行的步骤”补回来 */
+export interface LiveRunData {
+  running: boolean;
+  agentId?: string;
+  agentName?: string;
+  agentRole?: string;
+  agentColor?: string;
+  agentInitial?: string;
+  text?: string;
+  tools?: Array<{ toolId: string; name: string; detail: string; status: 'running' | 'ok' | 'failed' }>;
+}
+
+export async function fetchLiveRun(conversationId: string): Promise<LiveRunData> {
+  const r = await getJson<{ data: LiveRunData }>(`/api/conversations/${conversationId}/live`);
+  return r.data;
+}
+
 export async function fetchRuntime(): Promise<{ mode: string; label: string }> {
   return getJson('/api/runtime');
 }
