@@ -949,6 +949,8 @@ export interface AppSettingsData {
   mattermostToken: string;
   sbotCenterUrl: string;
   sbotSharedSkills: string[];
+  browserEnabled: boolean;
+  browserMcpCommand: string;
 }
 
 export async function fetchSettings(): Promise<AppSettingsData> {

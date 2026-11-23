@@ -82,6 +82,7 @@ import {
   openDataDir,
   resetBinaryCache,
   resetSkillInventory,
+  restartSidecar,
   resolveForm,
   resolvePermission,
   runAgent,
@@ -430,7 +431,12 @@ app.patch('/api/settings', async (c) => {
     mattermostToken: typeof b?.mattermostToken === 'string' ? b.mattermostToken.trim() : undefined,
     sbotCenterUrl: typeof b?.sbotCenterUrl === 'string' ? b.sbotCenterUrl.trim() : undefined,
     sbotSharedSkills: Array.isArray(b?.sbotSharedSkills) ? b.sbotSharedSkills.map(String) : undefined,
+    browserEnabled: typeof b?.browserEnabled === 'boolean' ? b.browserEnabled : undefined,
+    browserMcpCommand: typeof b?.browserMcpCommand === 'string' ? b.browserMcpCommand.trim() : undefined,
   });
+  if (b?.browserEnabled !== undefined || b?.browserMcpCommand !== undefined) {
+    restartSidecar();
+  }
   resetBinaryCache();
   return c.json({ data: getSettings() });
 });

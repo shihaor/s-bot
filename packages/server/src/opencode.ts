@@ -449,6 +449,44 @@ export function configFilePath(): string {
   return join(configHome, 'opencode', 'opencode.json');
 }
 
+/** 把用户填的命令拆成 argv，支持用双引号包住带空格的路径 */
+function splitCommand(line: string): string[] {
+  return (line.match(/"[^"]*"|\S+/g) ?? []).map((s) => s.replace(/^"|"$/g, ''));
+}
+
+/**
+ * 浏览器操作走 Playwright MCP：默认用 npx 拉起，Edge 已装就不额外下载浏览器。
+ * Windows 下 npx 是 .cmd，必须经 cmd /c 才能被 spawn 执行。
+ */
+function browserMcpConfig(): Record<string, unknown> | null {
+  const settings = getSettings();
+  if (!settings.browserEnabled) return null;
+  const line = (settings.browserMcpCommand ?? '').trim()
+    || 'npx -y @playwright/mcp@latest --browser msedge --isolated';
+  const parts = splitCommand(line);
+  if (!parts.length) return null;
+  const isWindows = process.platform === 'win32';
+  const needsCmd = isWindows && !/\.(exe|cmd|bat)$/i.test(parts[0]!);
+  const command = needsCmd ? ['cmd', '/c', ...parts] : parts;
+  return {
+    type: 'local',
+    command,
+    enabled: true,
+  };
+}
+
+/** 配置变更后重启 sidecar，让 MCP / 模型立即生效 */
+export function restartSidecar(): void {
+  if (proc) {
+    try { proc.kill(); } catch { /* ignore */ }
+  }
+  proc = null;
+  client = null;
+  starting = null;
+  forgetSidecar();
+  inventorySessionId = null;
+}
+
 function writeConfig(preferred?: ModelInfo | null) {
   const file = configFilePath();
   mkdirSync(dirname(file), { recursive: true });
@@ -497,6 +535,15 @@ function writeConfig(preferred?: ModelInfo | null) {
   const skills = localSkillDirs();
   if (skills.length) config.skills = skills;
   else delete config.skills;
+
+  // 浏览器 MCP：开启后执行引擎会多出 navigate/click/screenshot 等工具
+  const mcp = browserMcpConfig();
+  if (mcp) {
+    config.mcp = { ...(config.mcp ?? {}), browser: mcp };
+  } else if (config.mcp) {
+    delete config.mcp.browser;
+    if (!Object.keys(config.mcp).length) delete config.mcp;
+  }
 
   const json = JSON.stringify(config, null, 2);
   if (json === lastConfig) return;

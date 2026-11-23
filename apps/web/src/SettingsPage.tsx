@@ -122,6 +122,10 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onConfirm 
   const [sbotUrl, setSbotUrl] = useState('');
   const [sbotBusy, setSbotBusy] = useState(false);
   const [sbotStatus, setSbotStatus] = useState<SbotReportStatus | null>(null);
+  /* ---- 浏览器操作（Playwright MCP） ---- */
+  const [browserEnabled, setBrowserEnabled] = useState(false);
+  const [browserCmd, setBrowserCmd] = useState('');
+  const [browserBusy, setBrowserBusy] = useState(false);
 
   /* ---- 软件更新（详细内容在右上角弹窗里，这里只保留版本号和手动检查） ---- */
   const [appVersion, setAppVersion] = useState('');
@@ -233,6 +237,8 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onConfirm 
       setMmUrl(s.mattermostUrl ?? '');
       setMmToken(s.mattermostToken ?? '');
       setSbotUrl(s.sbotCenterUrl ?? '');
+      setBrowserEnabled(s.browserEnabled === true);
+      setBrowserCmd(s.browserMcpCommand ?? '');
       setOcStatus(oc);
       void fetchSbotReportStatus().then(setSbotStatus).catch(() => { /* ignore */ });
     } catch (e) {
@@ -1065,6 +1071,53 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onConfirm 
         {sbotStatus?.lastError && (
           <p className="sub" style={{ margin: '8px 0 0', color: 'var(--warn)' }}>{sbotStatus.lastError}</p>
         )}
+      </div>
+
+      <div className="set-card">
+        <div className="card-head">
+          <div>
+            <h3>浏览器操作（实验）</h3>
+            <p className="sub" style={{ marginBottom: 0 }}>
+              开启后执行引擎会挂上浏览器工具，智能体可以打开网页、点击、填表和截图。默认用本机 Edge，不需要额外下载浏览器。
+            </p>
+          </div>
+          <div
+            className={`sw ${browserEnabled ? 'on' : ''}`}
+            onClick={() => setBrowserEnabled((v) => !v)}
+          />
+        </div>
+        <label className="field" style={{ marginTop: 12 }}>
+          <span>Playwright MCP 启动命令（留空用默认）</span>
+          <input
+            className="input"
+            value={browserCmd}
+            onChange={(e) => setBrowserCmd(e.target.value)}
+            placeholder="npx -y @playwright/mcp@latest --browser msedge --isolated"
+          />
+        </label>
+        <p className="sub" style={{ margin: '6px 0 0' }}>
+          本机已装好 @playwright/mcp 时可以填 `npx @playwright/mcp --browser msedge`；用 pnpm 全局装的也可以写完整路径。
+        </p>
+        <div className="settings-actions">
+          <button
+            className="btn primary"
+            disabled={browserBusy}
+            onClick={async () => {
+              setBrowserBusy(true);
+              try {
+                await patchSettings({ browserEnabled, browserMcpCommand: browserCmd.trim() });
+                onToast(browserEnabled ? '已开启浏览器操作，执行引擎正在重启' : '已关闭浏览器操作，执行引擎正在重启');
+              } catch (e) {
+                onToast(String(e));
+              } finally {
+                setBrowserBusy(false);
+              }
+            }}
+          >
+            {browserBusy ? '保存中…' : '保存并重启引擎'}
+          </button>
+          <span className="sub" style={{ margin: 0 }}>保存会重启执行引擎，正在跑的任务会中断。</span>
+        </div>
       </div>
 
       <div className="set-card warn">
