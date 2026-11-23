@@ -91,6 +91,7 @@ import {
 } from './opencode.js';
 import { listDatasets, ragflowStatus, retrieve } from './ragflow.js';
 import { getLanIdentity, getLanPeers, registerPeer, setLanIdentity, setLanPort } from './lan.js';
+import { reporterStatus, reportToCenter, startReporter } from './sbotCenter.js';
 import { MAX_FILE_BYTES, fileBlobPath, getFileMeta, openFileStream, saveFromResponse, saveUpload } from './files.js';
 import {
   getMattermostStatus,
@@ -410,6 +411,8 @@ app.patch('/api/settings', async (c) => {
     ragflowEnabledKbs: Array.isArray(b?.ragflowEnabledKbs) ? b.ragflowEnabledKbs.map(String) : undefined,
     mattermostUrl: typeof b?.mattermostUrl === 'string' ? b.mattermostUrl.trim() : undefined,
     mattermostToken: typeof b?.mattermostToken === 'string' ? b.mattermostToken.trim() : undefined,
+    sbotCenterUrl: typeof b?.sbotCenterUrl === 'string' ? b.sbotCenterUrl.trim() : undefined,
+    sbotSharedSkills: Array.isArray(b?.sbotSharedSkills) ? b.sbotSharedSkills.map(String) : undefined,
   });
   resetBinaryCache();
   return c.json({ data: getSettings() });
@@ -1542,6 +1545,7 @@ app.post('/api/agents', async (c) => {
     ownerId: c.req.header('x-sbot-user') || null,
     group: String(b?.group ?? '').trim(),
     tags: Array.isArray(b?.tags) ? b.tags.map((s: unknown) => String(s).trim()).filter(Boolean) : [],
+    shared: b?.shared === true,
   });
   broadcast('agents', { action: 'create', agentId: agent.id });
   return c.json({ data: agent }, 201);
@@ -1565,6 +1569,7 @@ app.patch('/api/agents/:id', async (c) => {
     kbIds: Array.isArray(b?.kbIds) ? b.kbIds.map((s: unknown) => String(s)) : undefined,
     group: typeof b?.group === 'string' ? b.group.trim() : undefined,
     tags: Array.isArray(b?.tags) ? b.tags.map((s: unknown) => String(s).trim()).filter(Boolean) : undefined,
+    shared: typeof b?.shared === 'boolean' ? b.shared : undefined,
   });
   broadcast('agents', { action: 'update', agentId: id });
   return c.json({ data: getAgent(id) });
@@ -4289,6 +4294,16 @@ app.post('/api/runs/:runId/reply', async (c) => {
 
 const port = Number(process.env.PORT ?? 8787);
 setLanPort(port);
+
+// 技术组件中心上报：配置了地址就每 60 秒报一次
+startReporter();
+
+/** 手动上报 / 查看上报状态（设置页用） */
+app.post('/api/sbot/report-now', async (c) => {
+  const r = await reportToCenter();
+  return c.json({ data: { ...r, ...reporterStatus() } }, r.ok ? 200 : 400);
+});
+app.get('/api/sbot/report-status', (c) => c.json({ data: reporterStatus() }));
 
 const staticDir = process.env.SBOT_STATIC_DIR;
 if (staticDir) {
