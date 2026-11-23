@@ -496,7 +496,8 @@ function browserMcpConfig(): Record<string, unknown> | null {
     if (existsSync(node) && existsSync(cli)) {
       return {
         type: 'local',
-        command: [node, cli, '--headless', '--isolated'],
+        // 默认显示浏览器窗口，方便围观操作；需要无头时在自定义命令里加 --headless
+        command: [node, cli, '--isolated'],
         environment: { PLAYWRIGHT_BROWSERS_PATH: browsers },
         timeout: { startup: 60000 },
         enabled: true,

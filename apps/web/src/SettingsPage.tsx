@@ -1080,7 +1080,7 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onConfirm 
           <div>
             <h3>浏览器操作（实验）</h3>
             <p className="sub" style={{ marginBottom: 0 }}>
-              默认开启。启动 S-BOT 时会在离线包目录下执行 `powershell -ExecutionPolicy Bypass -File .\import.ps1` 打开 MCP（已经在跑就跳过），执行引擎会多出浏览器工具，智能体可以打开网页、点击、填表和截图。
+              默认开启。启动 S-BOT 时会在离线包目录下执行 `powershell -ExecutionPolicy Bypass -File .\import.ps1` 打开 MCP（已经在跑就跳过），执行引擎会多出浏览器工具，智能体可以打开网页、点击、填表和截图。浏览器窗口会显示在执行引擎所在的电脑上，方便围观。
             </p>
           </div>
           <div
