@@ -6,6 +6,7 @@ import {
   acceptP2PInvite,
   addMember as addMemberApi,
   createAgent as createAgentApi,
+  importAgentPack,
   createGroup as createGroupApi,
   createTask as createTaskApi,
   deleteAgent as deleteAgentApi,
@@ -1453,6 +1454,23 @@ export default function App() {
     }
   }
 
+  /** 导入服务端下载的智能体包（zip，可带私聊记忆） */
+  async function handleImportPack(base64: string): Promise<boolean> {
+    try {
+      const r = await importAgentPack(base64);
+      const [a, c] = await Promise.all([fetchAgents(), fetchConversations()]);
+      setAgents(a);
+      setConversations(c);
+      setActiveId(r.conversationId);
+      setView('chat');
+      showToast(`已导入「${r.agent.name}」${r.messages ? `，恢复 ${r.messages} 条记忆` : ''}`);
+      return true;
+    } catch (e) {
+      showToast('导入失败：' + String((e as Error).message ?? e));
+      return false;
+    }
+  }
+
   /** 批量创建：不逐个开单聊，只进智能体库 */
   async function handleCreateAgents(inputs: Array<Parameters<typeof handleCreateAgent>[0]>) {
     try {
@@ -2847,6 +2865,7 @@ export default function App() {
               userId={user?.id}
               onOpen={openAgentDm}
               onCreate={handleCreateAgent}
+              onImportPack={handleImportPack}
               onCreateBatch={handleCreateAgents}
               onUpdate={handleUpdateAgent}
               onDelete={handleDeleteAgent}

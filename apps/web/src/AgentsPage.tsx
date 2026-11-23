@@ -53,6 +53,7 @@ interface Props {
   userId?: string;
   onOpen: (id: string) => void;
   onCreate: (input: AgentInput, opts?: { openChat?: boolean }) => Promise<boolean | void>;
+  onImportPack: (base64: string) => Promise<boolean>;
   onCreateBatch: (inputs: AgentInput[]) => Promise<void>;
   onUpdate: (id: string, input: AgentInput) => Promise<void>;
   onDelete: (id: string) => Promise<void>;
@@ -60,7 +61,7 @@ interface Props {
   onConfirm: (opts: { title: string; message: string; danger?: boolean; onConfirm: () => void }) => void;
 }
 
-export default function AgentsPage({ agents, models, kbs, userId, onOpen, onCreate, onCreateBatch, onUpdate, onDelete, onDuplicate, onConfirm }: Props) {
+export default function AgentsPage({ agents, models, kbs, userId, onOpen, onCreate, onImportPack, onCreateBatch, onUpdate, onDelete, onDuplicate, onConfirm }: Props) {
   const [form, setForm] = useState<FormState | null>(null);
   const [busy, setBusy] = useState(false);
   const [coachOpen, setCoachOpen] = useState(false);
@@ -213,6 +214,27 @@ export default function AgentsPage({ agents, models, kbs, userId, onOpen, onCrea
     }
   }
 
+  async function importAgentPackFile(file: File) {
+    setImporting(true);
+    setImportMsg('');
+    try {
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      let bin = '';
+      for (let i = 0; i < bytes.length; i += 0x8000) {
+        bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+      }
+      const ok = await onImportPack(btoa(bin));
+      if (!ok) throw new Error('请查看上方提示');
+      setImportMsg('已导入智能体包' + (file.name.includes('记忆') ? '（含记忆）' : ''));
+    } catch (e) {
+      setImportMsg('导入失败：' + String((e as Error).message ?? e));
+    } finally {
+      setImporting(false);
+      if (fileRef.current) fileRef.current.value = '';
+      window.setTimeout(() => setImportMsg(''), 5000);
+    }
+  }
+
   const modelName = (id: string | null) => models.find((m) => m.id === id)?.name ?? '跟随默认';
 
   return (
@@ -227,11 +249,13 @@ export default function AgentsPage({ agents, models, kbs, userId, onOpen, onCrea
           <input
             ref={fileRef}
             type="file"
-            accept=".json,application/json"
+            accept=".json,.zip,application/json,application/zip"
             style={{display: 'none'}}
             onChange={(e) => {
               const f = e.target.files?.[0];
-              if (f) void importAgentFile(f);
+              if (!f) return;
+              if (/\.zip$/i.test(f.name)) void importAgentPackFile(f);
+              else void importAgentFile(f);
             }}
           />
           <button className="btn" disabled={importing} onClick={() => fileRef.current?.click()}>

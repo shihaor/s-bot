@@ -353,6 +353,17 @@ export async function updateMember(
   return r.data;
 }
 
+export async function importAgentPack(base64: string): Promise<{ agent: Agent; conversationId: string; messages: number }> {
+  const res = await apiFetch('/api/agents/import-pack', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ base64 }),
+  });
+  const body = (await res.json().catch(() => ({}))) as { data?: { agent: Agent; conversationId: string; messages: number }; error?: string };
+  if (!res.ok || !body.data) throw new Error(body.error || '导入失败');
+  return body.data;
+}
+
 export async function updateAgent(
   id: string,
   patch: Record<string, unknown>,

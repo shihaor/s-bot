@@ -8,6 +8,7 @@ import { basename, dirname, join, relative, resolve } from 'node:path';
 import { Hono } from 'hono';
 import { cors } from 'hono/cors';
 import { streamSSE } from 'hono/streaming';
+import AdmZip from 'adm-zip';
 import type { ChatIntro, Conversation, GroupWorkflow, Member, Message } from '@sbot/shared';
 import {
   addMember,
@@ -1607,6 +1608,145 @@ app.delete('/api/agents/:id', (c) => {
   deleteAgent(id);
   broadcast('agents', { action: 'delete', agentId: id });
   return c.json({ ok: true });
+});
+
+/** 导出单个智能体；withMemory=1 时把和本机用户的私聊记忆一起打成 zip */
+app.get('/api/agents/:id/export', (c) => {
+  const id = c.req.param('id');
+  const agent = getAgent(id);
+  if (!agent) return c.json({ error: '智能体不存在' }, 404);
+  const withMemory = ['1', 'true'].includes(String(c.req.query('withMemory') ?? '').toLowerCase());
+
+  const zip = new AdmZip();
+  zip.addFile('agent.json', Buffer.from(JSON.stringify({
+    kind: 's-bot-agent',
+    version: 1,
+    exportedAt: Date.now(),
+    agent,
+  }, null, 2), 'utf8'));
+
+  let memoryCount = 0;
+  let conversationId: string | null = null;
+  if (withMemory) {
+    const dm = listConversations()
+      .filter((cv) => cv.type === 'dm' && cv.members.some((m) => m.memberId === id))
+      .sort((a, b) => b.updatedAt - a.updatedAt)[0];
+    const messages = dm
+      ? listMessages(dm.id, 2000).filter((m) => m.status === 'done' && (m.role === 'user' || m.role === 'assistant'))
+      : [];
+    memoryCount = messages.length;
+    conversationId = dm?.id ?? null;
+    zip.addFile('memory/messages.json', Buffer.from(JSON.stringify({
+      conversation: dm ? { id: dm.id, title: dm.title, createdAt: dm.createdAt, updatedAt: dm.updatedAt } : null,
+      messages: messages.map((m) => ({
+        role: m.role,
+        text: m.text,
+        createdAt: m.createdAt,
+        authorName: m.authorName ?? null,
+        modelId: m.modelId ?? null,
+        parts: m.parts ?? [],
+      })),
+    }, null, 2), 'utf8'));
+  }
+
+  zip.addFile('manifest.json', Buffer.from(JSON.stringify({
+    kind: 's-bot-agent-pack',
+    version: 1,
+    agentId: id,
+    agentName: agent.name,
+    hasMemory: withMemory,
+    memoryCount,
+    conversationId,
+    exportedAt: Date.now(),
+  }, null, 2), 'utf8'));
+
+  const buf = zip.toBuffer();
+  const body = buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength) as ArrayBuffer;
+  const name = `${agent.name}${withMemory ? '-智能体与记忆' : '-智能体'}.zip`;
+  const encoded = encodeURIComponent(name);
+  return c.body(body, 200, {
+    'content-type': 'application/zip',
+    'content-disposition': `attachment; filename="${encoded}"; filename*=UTF-8''${encoded}`,
+  });
+});
+
+/** 导入智能体包（zip）：新建智能体，并把包里的私聊记忆恢复成一条新的私聊 */
+app.post('/api/agents/import-pack', async (c) => {
+  const b = await c.req.json().catch(() => ({} as any));
+  const base64 = String(b?.base64 ?? '');
+  if (!base64) return c.json({ error: '缺少文件内容' }, 400);
+
+  let zip: AdmZip;
+  let agentEntry: AdmZip.IZipEntry | null = null;
+  try {
+    zip = new AdmZip(Buffer.from(base64, 'base64'));
+    agentEntry = zip.getEntry('agent.json') ?? null;
+  } catch {
+    return c.json({ error: '不是有效的 zip 文件' }, 400);
+  }
+
+  if (!agentEntry) return c.json({ error: '不是有效的智能体包（缺少 agent.json）' }, 400);
+
+  let a: any;
+  try {
+    const parsed = JSON.parse(zip.readAsText(agentEntry));
+    a = parsed?.agent ?? parsed;
+  } catch {
+    return c.json({ error: 'agent.json 解析失败' }, 400);
+  }
+
+  const name = String(a?.name ?? '').trim();
+  const role = String(a?.role ?? '').trim();
+  if (!name || !role) return c.json({ error: '智能体包缺少名称或岗位' }, 400);
+
+  const agent = createAgent({
+    name,
+    role,
+    color: typeof a.color === 'string' && a.color ? a.color : '#5B8CFF',
+    initial: typeof a.initial === 'string' && a.initial ? a.initial : name.slice(0, 1),
+    description: String(a.description ?? ''),
+    systemPrompt: String(a.systemPrompt ?? ''),
+    modelId: typeof a.modelId === 'string' && a.modelId ? a.modelId : null,
+    visibility: a.visibility === 'private' ? 'private' : 'team',
+    tools: a?.tools && typeof a.tools === 'object' ? a.tools : {},
+    skills: Array.isArray(a.skills) ? a.skills.map((s: unknown) => String(s)) : [],
+    kbIds: Array.isArray(a.kbIds) ? a.kbIds.map((s: unknown) => String(s)) : [],
+    group: String(a.group ?? ''),
+    tags: Array.isArray(a.tags) ? a.tags.map((s: unknown) => String(s)) : [],
+    shared: false,
+  });
+
+  const conv = ensureDm(agent.id);
+  let count = 0;
+  const memEntry = zip.getEntry('memory/messages.json');
+  if (memEntry) {
+    try {
+      const mem = JSON.parse(zip.readAsText(memEntry));
+      for (const m of (mem?.messages ?? []).slice(-2000)) {
+        const text = String(m?.text ?? '').trim();
+        if (!text) continue;
+        const isUser = m.role === 'user';
+        addMessage({
+          conversationId: conv.id,
+          authorType: isUser ? 'user' : 'agent',
+          authorId: isUser ? null : agent.id,
+          authorName: isUser ? '我' : agent.name,
+          authorColor: isUser ? null : agent.color,
+          authorInitial: isUser ? null : agent.initial,
+          role: isUser ? 'user' : 'assistant',
+          text,
+          modelId: isUser ? null : (typeof m.modelId === 'string' ? m.modelId : null),
+          status: 'done',
+          parts: Array.isArray(m.parts) ? m.parts : [],
+          createdAt: Number(m.createdAt) || Date.now(),
+        });
+        count++;
+      }
+    } catch { /* 记忆损坏就只导入智能体 */ }
+  }
+
+  broadcast('agents', { action: 'create', agentId: agent.id });
+  return c.json({ data: { agent, conversationId: conv.id, messages: count } }, 201);
 });
 
 /* ---------- 任务 ---------- */
