@@ -129,7 +129,7 @@ export async function reportToCenter(): Promise<ReportResult> {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify(payload),
-      signal: AbortSignal.timeout(10_000),
+      signal: AbortSignal.timeout(5_000),
     });
     if (!res.ok) {
       lastError = `上报失败 ${res.status}`;
