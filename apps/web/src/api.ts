@@ -636,6 +636,17 @@ export interface OpencodeSkill {
   content: string;
 }
 
+export async function importSkillFile(input: { id?: string; content: string; overwrite?: boolean }): Promise<{ id: string; path: string }> {
+  const res = await apiFetch('/api/skills/import', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(input),
+  });
+  const body = (await res.json().catch(() => ({}))) as { data?: { id: string; path: string }; error?: string };
+  if (!res.ok || !body.data) throw new Error(body.error || '导入失败');
+  return body.data;
+}
+
 export async function fetchOpencodeSkills(): Promise<OpencodeSkill[]> {
   const res = await apiFetch('/api/skills');
   const body = (await res.json().catch(() => ({}))) as { data?: OpencodeSkill[]; error?: string };

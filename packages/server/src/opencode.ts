@@ -1036,6 +1036,42 @@ export function resetSkillInventory(): void {
   inventorySessionId = null;
 }
 
+/**
+ * 导入外部 SKILL.md：按原文件写入 ~/.config/opencode/skills/<id>/SKILL.md。
+ * 与 createSkill 不同，这里保留原 front matter 和正文格式，方便从服务端下载后原样导回。
+ */
+export function importSkill(input: { id?: string; content: string; overwrite?: boolean }): { id: string; path: string; reloaded: boolean } {
+  let content = String(input.content ?? '').replace(/\r\n/g, '\n').trim();
+  if (!content) throw new Error('技能内容为空');
+
+  const fm = content.match(/^---\n([\s\S]*?)\n---/);
+  const fmText = fm?.[1] ?? '';
+  const nameLine = fmText.match(/^name:\s*(.+)$/m)?.[1]?.replace(/^["']|["']$/g, '').trim();
+  const descLine = fmText.match(/^description:\s*(.+)$/m)?.[1]?.replace(/^["']|["']$/g, '').trim();
+
+  let id = slugify(String(input.id ?? '').trim() || nameLine || '');
+  if (!id) id = `skill-${Date.now().toString(36)}`;
+  if (!/^[a-z0-9][a-z0-9_-]*$/.test(id)) throw new Error('技能 ID 只能用小写字母、数字、- 和 _');
+
+  if (!fm) {
+    const name = nameLine || id;
+    const desc = descLine || '导入的技能';
+    content = ['---', `name: ${yamlString(name)}`, `description: ${yamlString(desc)}`, '---', '', content, ''].join('\n');
+  }
+
+  const dir = join(homedir(), '.config', 'opencode', 'skills', id);
+  const file = join(dir, 'SKILL.md');
+  if (existsSync(file) && !input.overwrite) {
+    throw new Error(`技能「${id}」已存在，确认覆盖后再导入`);
+  }
+
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(file, content.endsWith('\n') ? content : `${content}\n`, 'utf8');
+  writeConfig();
+  inventorySessionId = null;
+  return { id, path: file, reloaded: true };
+}
+
 /* ---------- 审批 ---------- */
 
 const pendingPermissions = new Map<string, { sessionId: string; resolve: (d: 'once' | 'always' | 'reject') => void }>();

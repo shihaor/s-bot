@@ -75,6 +75,7 @@ import {
   generateText,
   getStatus as getOpencodeStatus,
   importableModels,
+  importSkill,
   installFromZip,
   listOpencodeModels,
   listSkills,
@@ -350,6 +351,22 @@ app.post('/api/skills', async (c) => {
       description: String(b?.description ?? ''),
       content: String(b?.content ?? ''),
       scope: b?.scope === 'project' ? 'project' : 'global',
+      overwrite: b?.overwrite === true,
+    });
+    resetSkillInventory();
+    return c.json({ data }, 201);
+  } catch (e) {
+    return c.json({ error: String((e as Error).message ?? e) }, 400);
+  }
+});
+
+/** 导入外部 SKILL.md（从服务端下载的原始文件），按原样写回技能目录 */
+app.post('/api/skills/import', async (c) => {
+  const b = await c.req.json().catch(() => ({} as any));
+  try {
+    const data = importSkill({
+      id: typeof b?.id === 'string' ? b.id : undefined,
+      content: String(b?.content ?? ''),
       overwrite: b?.overwrite === true,
     });
     resetSkillInventory();

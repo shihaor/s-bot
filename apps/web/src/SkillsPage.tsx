@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useState } from 'react';
-import { fetchOpencodeSkills, fetchSettings, patchSettings, type OpencodeSkill } from './api';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { fetchOpencodeSkills, fetchSettings, importSkillFile, patchSettings, type OpencodeSkill } from './api';
 import SkillCoach from './SkillCoach';
 
 const GROUP_ORDER = ['内置', '全局', 'Claude 兼容', 'Agents 兼容', '项目', '工作区'] as const;
@@ -23,6 +23,8 @@ export default function SkillsPage() {
   const [copied, setCopied] = useState(false);
   const [coachOpen, setCoachOpen] = useState(false);
   const [notice, setNotice] = useState('');
+  const [importing, setImporting] = useState(false);
+  const fileRef = useRef<HTMLInputElement>(null);
   /** 已共享到技术组件中心的技能 id */
   const [sharedSkills, setSharedSkills] = useState<string[]>([]);
 
@@ -98,6 +100,43 @@ export default function SkillsPage() {
     }
   }
 
+  async function importSkillFromFile(file: File) {
+    setNotice('');
+    setError(null);
+    setImporting(true);
+    try {
+      const content = await file.text();
+      if (!content.trim()) throw new Error('文件是空的');
+      // 从文件名推断 ID：<id>-SKILL.md / SKILL.md
+      let id = file.name.replace(/\.md$/i, '').replace(/-SKILL$/i, '').trim();
+      if (!id || /^SKILL$/i.test(id)) {
+        const m = content.match(/^name:\s*(.+)$/m);
+        const guess = (m?.[1] ?? '').trim().toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '');
+        const input = window.prompt('给这个技能起一个英文 ID（小写字母、数字、- 或 _）', guess || '');
+        if (!input) return;
+        id = input.trim();
+      }
+      try {
+        const r = await importSkillFile({ id, content });
+        setNotice(`已导入技能：${r.id}`);
+      } catch (e) {
+        const msg = String((e as Error).message ?? e);
+        if (msg.includes('已存在') && window.confirm(`${msg}\n\n要覆盖吗？`)) {
+          const r = await importSkillFile({ id, content, overwrite: true });
+          setNotice(`已覆盖技能：${r.id}`);
+        } else {
+          throw e;
+        }
+      }
+      await load();
+    } catch (e) {
+      setError(String((e as Error).message ?? e));
+    } finally {
+      setImporting(false);
+      if (fileRef.current) fileRef.current.value = '';
+    }
+  }
+
   return (
     <div className="page skills">
       <div className="page-head">
@@ -114,6 +153,19 @@ export default function SkillsPage() {
           />
           <button className="btn" disabled={loading} onClick={() => void load()}>
             {loading ? '读取中…' : '刷新'}
+          </button>
+          <input
+            ref={fileRef}
+            type="file"
+            accept=".md,text/markdown"
+            style={{display: 'none'}}
+            onChange={(e) => {
+              const f = e.target.files?.[0];
+              if (f) void importSkillFromFile(f);
+            }}
+          />
+          <button className="btn" disabled={importing} onClick={() => fileRef.current?.click()}>
+            {importing ? '导入中…' : '导入技能'}
           </button>
           <button className="btn primary" onClick={() => setCoachOpen(true)}>+ 新增技能</button>
         </div>

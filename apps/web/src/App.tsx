@@ -1432,18 +1432,24 @@ export default function App() {
     kbIds: string[];
     group?: string;
     tags?: string[];
-  }) {
+  }, opts?: { openChat?: boolean }) {
     try {
       const agent = await createAgentApi(input);
       setAgents((prev) => [...prev, agent]);
-      // 新建后自动开一个单聊，让消息列表立刻出现这个智能体，方便直接聊天
-      const conv = await ensureDmApi(agent.id);
-      setConversations((prev) => (prev.some((c) => c.id === conv.id) ? prev : [conv, ...prev]));
-      showToast(`已创建「${agent.name}」，已为你打开单聊`);
-      setActiveId(conv.id);
-      setView('chat');
+      if (opts?.openChat !== false) {
+        // 新建后自动开一个单聊，让消息列表立刻出现这个智能体，方便直接聊天
+        const conv = await ensureDmApi(agent.id);
+        setConversations((prev) => (prev.some((c) => c.id === conv.id) ? prev : [conv, ...prev]));
+        showToast(`已创建「${agent.name}」，已为你打开单聊`);
+        setActiveId(conv.id);
+        setView('chat');
+      } else {
+        showToast(`已创建「${agent.name}」`);
+      }
+      return true;
     } catch (e) {
       showToast(String(e));
+      return false;
     }
   }
 

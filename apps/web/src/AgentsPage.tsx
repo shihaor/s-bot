@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import type { Agent, ModelInfo } from '@sbot/shared';
 import type { AgentCoachDraft, KbDataset } from './api';
 import AgentCoach from './AgentCoach';
@@ -52,7 +52,7 @@ interface Props {
   kbs: KbDataset[];
   userId?: string;
   onOpen: (id: string) => void;
-  onCreate: (input: AgentInput) => Promise<void>;
+  onCreate: (input: AgentInput, opts?: { openChat?: boolean }) => Promise<boolean | void>;
   onCreateBatch: (inputs: AgentInput[]) => Promise<void>;
   onUpdate: (id: string, input: AgentInput) => Promise<void>;
   onDelete: (id: string) => Promise<void>;
@@ -64,6 +64,9 @@ export default function AgentsPage({ agents, models, kbs, userId, onOpen, onCrea
   const [form, setForm] = useState<FormState | null>(null);
   const [busy, setBusy] = useState(false);
   const [coachOpen, setCoachOpen] = useState(false);
+  const [importing, setImporting] = useState(false);
+  const [importMsg, setImportMsg] = useState('');
+  const fileRef = useRef<HTMLInputElement>(null);
   const [groupFilter, setGroupFilter] = useState('');
   const [tagFilter, setTagFilter] = useState('');
 
@@ -165,6 +168,51 @@ export default function AgentsPage({ agents, models, kbs, userId, onOpen, onCrea
     }
   }
 
+  async function importAgentFile(file: File) {
+    setImporting(true);
+    setImportMsg('');
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text);
+      const a = parsed?.agent ?? parsed;
+      if (!a || typeof a !== 'object') throw new Error('不是有效的智能体文件');
+      const name = String(a.name ?? '').trim();
+      const role = String(a.role ?? '').trim();
+      if (!name) throw new Error('缺少智能体名称');
+      if (!role) throw new Error('缺少岗位');
+      const tools = Array.isArray(a.tools) ? a.tools.map(String) : [];
+      const modelId = typeof a.modelId === 'string' && models.some((m) => m.id === a.modelId) ? a.modelId : null;
+      const color = typeof a.color === 'string' && COLORS.includes(a.color) ? a.color : COLORS[0]!;
+      const ok = await onCreate({
+        name,
+        role,
+        color,
+        description: String(a.description ?? ''),
+        skills: Array.isArray(a.skills) ? a.skills.map(String) : [],
+        systemPrompt: String(a.systemPrompt ?? ''),
+        modelId,
+        visibility: a.visibility === 'private' ? 'private' : 'team',
+        tools: {
+          read: tools.includes('read'),
+          web: tools.includes('web'),
+          shell: tools.includes('shell'),
+        },
+        kbIds: Array.isArray(a.kbIds) ? a.kbIds.map((k: unknown) => String(k)).filter((k: string) => kbs.some((x) => x.id === k)) : [],
+        group: String(a.group ?? ''),
+        tags: Array.isArray(a.tags) ? a.tags.map(String) : [],
+        shared: false,
+      }, { openChat: false });
+      if (ok === false) throw new Error('创建失败，请查看提示');
+      setImportMsg(`已导入智能体「${name}」`);
+    } catch (e) {
+      setImportMsg('导入失败：' + String((e as Error).message ?? e));
+    } finally {
+      setImporting(false);
+      if (fileRef.current) fileRef.current.value = '';
+      window.setTimeout(() => setImportMsg(''), 5000);
+    }
+  }
+
   const modelName = (id: string | null) => models.find((m) => m.id === id)?.name ?? '跟随默认';
 
   return (
@@ -176,9 +224,24 @@ export default function AgentsPage({ agents, models, kbs, userId, onOpen, onCrea
         </div>
         <div className="head-actions">
           <button className="btn" onClick={() => setCoachOpen(true)}>✦ 对话生成</button>
+          <input
+            ref={fileRef}
+            type="file"
+            accept=".json,application/json"
+            style={{display: 'none'}}
+            onChange={(e) => {
+              const f = e.target.files?.[0];
+              if (f) void importAgentFile(f);
+            }}
+          />
+          <button className="btn" disabled={importing} onClick={() => fileRef.current?.click()}>
+            {importing ? '导入中…' : '导入智能体'}
+          </button>
           <button className="btn primary" onClick={() => setForm({ ...EMPTY })}>+ 新建智能体</button>
         </div>
       </div>
+
+      {importMsg && <div className="skill-notice">{importMsg}</div>}
 
       {(groups.length > 0 || allTags.length > 0) && (
         <div className="agent-filters">
