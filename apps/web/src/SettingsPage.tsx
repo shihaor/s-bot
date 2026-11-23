@@ -110,6 +110,8 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onConfirm 
   const [ocModelsOpen, setOcModelsOpen] = useState(false);
   const [ocPicked, setOcPicked] = useState<Set<string>>(new Set());
   const [serverUrl, setServerUrl] = useState(localStorage.getItem('sbot.server') ?? '');
+  const [serverBusy, setServerBusy] = useState(false);
+  const [serverErr, setServerErr] = useState('');
   const [theme, setTheme] = useState<ThemeMode>(getThemeMode());
   const [mmUrl, setMmUrl] = useState('');
   const [mmToken, setMmToken] = useState('');
@@ -396,6 +398,47 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onConfirm 
 
   const isRemote = mode === 'remote' || !!localStorage.getItem('sbot.server');
 
+  /** 连接前先确认对方确实是 S-BOT 服务，避免把技术组件中心/其它后端当成 S-BOT 导致全部列表失效 */
+  async function connectServer() {
+    setServerErr('');
+    let url = serverUrl.trim().replace(/\/+$/, '');
+    if (!url) {
+      localStorage.removeItem('sbot.server');
+      location.reload();
+      return;
+    }
+    if (!/^https?:\/\//i.test(url)) url = `http://${url}`;
+    setServerBusy(true);
+    try {
+      const res = await fetch(`${url}/api/health`, { signal: AbortSignal.timeout(5000) });
+      const body = await res.json().catch(() => null);
+      if (!res.ok || !body || body.ok !== true) {
+        // 常见误填：把技术组件中心（/item/sbot/...）当成 S-BOT 服务
+        let looksLikeCenter = false;
+        try {
+          const probe = await fetch(`${url}/item/sbot/terminal/listAll`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: '{"startPage":1,"limit":1}',
+            signal: AbortSignal.timeout(4000),
+          });
+          const pj = await probe.json().catch(() => null);
+          looksLikeCenter = !!pj && (pj.code !== undefined || pj.success !== undefined);
+        } catch { /* ignore */ }
+        setServerErr(looksLikeCenter
+          ? '这是技术组件中心的地址。请把它填到下面的「技术组件中心」那一栏，这里只填另一台 S-BOT。'
+          : '这个地址不是 S-BOT 服务（/api/health 没有返回 ok）。请填另一台 S-BOT 的地址，默认端口 17070。');
+        return;
+      }
+      localStorage.setItem('sbot.server', url);
+      location.reload();
+    } catch {
+      setServerErr('连不上这个地址。确认对方电脑开着 S-BOT、端口没拦，并且地址填的是 S-BOT 服务而不是技术组件中心。');
+    } finally {
+      setServerBusy(false);
+    }
+  }
+
   return (
     <div className="page settings">
       <div className="page-head">
@@ -404,31 +447,31 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onConfirm 
 
       <div className="set-card">
         <h3>运行方式</h3>
-        <p className="sub">本地模式数据只在这台电脑上；服务器模式多人共享。</p>
+        <p className="sub">本地模式数据只在这台电脑上；连接另一台 S-BOT 时，会话和智能体都存到那台机器上。共享给技术组件中心的内容不受这里影响。</p>
         <div className="mode-switch">
           <button className={`mode-btn ${mode === 'local' ? 'on' : ''}`} onClick={() => setMode('local')}>
             <div className="t">本地模式</div><div className="d">SQLite，无需配置数据库</div>
           </button>
           <button className={`mode-btn ${mode === 'remote' ? 'on' : ''}`} onClick={() => setMode('remote')}>
-            <div className="t">连接服务器</div><div className="d">多人共享，统一登录</div>
+            <div className="t">连接另一台 S-BOT</div><div className="d">多人共用一台 S-BOT 的数据</div>
           </button>
         </div>
         {mode === 'remote' && (
           <div className="remote-box">
             <label className="field"><span>服务器地址</span>
-              <input className="input" value={serverUrl} onChange={(e) => setServerUrl(e.target.value)} placeholder="http://10.201.2.38:8787" />
+              <input className="input" value={serverUrl} onChange={(e) => setServerUrl(e.target.value)} placeholder="http://10.200.25.71:17070" />
             </label>
+            <p className="sub" style={{ margin: '6px 0 0' }}>
+              填另一台 S-BOT 的地址（默认端口 17070）。技术组件中心是另一个地址，要填在下面「技术组件中心」那一栏，不要混用。
+            </p>
+            {serverErr && <p className="sub" style={{ margin: '6px 0 0', color: 'var(--warn)' }}>{serverErr}</p>}
             <div className="settings-actions">
               <button
                 className="btn primary"
-                onClick={() => {
-                  const url = serverUrl.trim().replace(/\/+$/, '');
-                  if (url) localStorage.setItem('sbot.server', url);
-                  else localStorage.removeItem('sbot.server');
-                  location.reload();
-                }}
+                disabled={serverBusy}
+                onClick={() => void connectServer()}
               >
-                保存并连接
+                {serverBusy ? '连接中…' : '保存并连接'}
               </button>
               <button
                 className="btn"
