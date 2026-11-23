@@ -1098,16 +1098,16 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onConfirm 
           />
         </label>
         <label className="field">
-          <span>启动命令（留空则优先用目录下的 import.ps1，否则退回 npx）</span>
+          <span>启动命令（留空自动使用离线包里的 node + MCP CLI）</span>
           <input
             className="input"
             value={browserCmd}
             onChange={(e) => setBrowserCmd(e.target.value)}
-            placeholder="powershell -ExecutionPolicy Bypass -File .\import.ps1"
+            placeholder="留空即可"
           />
         </label>
         <p className="sub" style={{ margin: '6px 0 0' }}>
-          离线包目录默认 `C:\Users\Public\offline-kit`；目录里没有 import.ps1 时会用 `npx @playwright/mcp --browser msedge` 兜底。
+          离线包目录默认 `C:\Users\Public\offline-kit`；目录里有 `node\node.exe` 和 `mcp\...\cli.js` 时优先用它们（自带浏览器），否则退回 `npx @playwright/mcp`。启动时执行 `import.ps1` 只用于把配置**合并**进你本机 OpenCode 的配置，不会覆盖已有内容。
         </p>
         <div className="settings-actions">
           <button

@@ -470,8 +470,9 @@ export function browserMcpLauncher(): { dir: string; script: string } | null {
 
 /**
  * 浏览器操作走 Playwright MCP：
- * 1) 优先用离线包里现成的 import.ps1；
- * 2) 没配命令也没离线包时退回 npx（Edge 已装就不额外下载浏览器）。
+ * 1) 优先用离线包里的 node + MCP CLI + 自带 browsers；
+ * 2) 设置里手填了命令就用它；
+ * 3) 否则退回 npx（Edge 已装就不额外下载浏览器）。
  * Windows 下 npx 是 .cmd，必须经 cmd /c 才能被 spawn 执行。
  */
 function browserMcpConfig(): Record<string, unknown> | null {
@@ -479,26 +480,34 @@ function browserMcpConfig(): Record<string, unknown> | null {
   if (!settings.browserEnabled) return null;
 
   const explicit = (settings.browserMcpCommand ?? '').trim();
-  let command: string[];
   if (explicit) {
     const parts = splitCommand(explicit);
     if (!parts.length) return null;
     const isWindows = process.platform === 'win32';
     const needsCmd = isWindows && !/\.(exe|cmd|bat)$/i.test(parts[0]!);
-    command = needsCmd ? ['cmd', '/c', ...parts] : parts;
-  } else {
-    const kit = browserMcpLauncher();
-    if (kit) {
-      command = ['powershell', '-ExecutionPolicy', 'Bypass', '-File', kit.script];
-    } else {
-      const parts = ['npx', '-y', '@playwright/mcp@latest', '--browser', 'msedge', '--isolated'];
-      command = process.platform === 'win32' ? ['cmd', '/c', ...parts] : parts;
+    return { type: 'local', command: needsCmd ? ['cmd', '/c', ...parts] : parts, enabled: true };
+  }
+
+  const kit = browserMcpLauncher();
+  if (kit) {
+    const node = join(kit.dir, 'node', 'node.exe');
+    const cli = join(kit.dir, 'mcp', 'node_modules', '@playwright', 'mcp', 'cli.js');
+    const browsers = join(kit.dir, 'browsers');
+    if (existsSync(node) && existsSync(cli)) {
+      return {
+        type: 'local',
+        command: [node, cli, '--headless', '--isolated'],
+        environment: { PLAYWRIGHT_BROWSERS_PATH: browsers },
+        timeout: { startup: 60000 },
+        enabled: true,
+      };
     }
   }
 
+  const parts = ['npx', '-y', '@playwright/mcp@latest', '--browser', 'msedge', '--isolated'];
   return {
     type: 'local',
-    command,
+    command: process.platform === 'win32' ? ['cmd', '/c', ...parts] : parts,
     enabled: true,
   };
 }
@@ -567,10 +576,18 @@ function writeConfig(preferred?: ModelInfo | null) {
   // 浏览器 MCP：开启后执行引擎会多出 navigate/click/screenshot 等工具
   const mcp = browserMcpConfig();
   if (mcp) {
-    config.mcp = { ...(config.mcp ?? {}), browser: mcp };
+    const current = (config.mcp && typeof config.mcp === 'object') ? config.mcp : {};
+    const servers = { ...((current as any).servers ?? {}) };
+    servers.playwright = mcp;
+    config.mcp = { ...(current as any), servers };
+    delete (config.mcp as any).browser;
   } else if (config.mcp) {
-    delete config.mcp.browser;
-    if (!Object.keys(config.mcp).length) delete config.mcp;
+    delete (config.mcp as any).browser;
+    if ((config.mcp as any).servers) {
+      delete (config.mcp as any).servers.playwright;
+      if (!Object.keys((config.mcp as any).servers).length) delete (config.mcp as any).servers;
+    }
+    if (!Object.keys(config.mcp as any).length) delete config.mcp;
   }
 
   const json = JSON.stringify(config, null, 2);
