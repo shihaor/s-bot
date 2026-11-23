@@ -671,10 +671,12 @@ export interface AppSettings {
   sbotCenterUrl: string;
   /** 共享到技术组件中心的技能 id 列表 */
   sbotSharedSkills: string[];
-  /** 是否给执行引擎挂浏览器 MCP（默认关闭） */
+  /** 是否给执行引擎挂浏览器 MCP（默认开启） */
   browserEnabled: boolean;
-  /** 浏览器 MCP 启动命令（留空用默认 npx @playwright/mcp） */
+  /** 浏览器 MCP 启动命令（留空则用离线包目录下的 import.ps1） */
   browserMcpCommand: string;
+  /** 离线包目录（默认 C:\Users\Public\offline-kit） */
+  browserMcpDir: string;
 }
 
 export const DEFAULT_OPENCODE_URL = 'http://10.201.1.19:80/artifactory/installer/opencode/OpenCode.zip';
@@ -740,8 +742,11 @@ export function getSettings(): AppSettings {
     mattermostToken: map.mattermost_token ?? process.env.MATTERMOST_TOKEN ?? '',
     sbotCenterUrl: map.sbot_center_url ?? '',
     sbotSharedSkills: sharedSkills,
-    browserEnabled: map.browser_enabled === '1' || map.browser_enabled === 'true',
+    browserEnabled: map.browser_enabled === undefined
+      ? true
+      : (map.browser_enabled === '1' || map.browser_enabled === 'true'),
     browserMcpCommand: map.browser_mcp_command ?? '',
+    browserMcpDir: map.browser_mcp_dir ?? '',
   };
 }
 
@@ -763,6 +768,7 @@ export function saveSettings(next: Partial<AppSettings>): void {
   if (next.sbotSharedSkills !== undefined) stmt.run('sbot_shared_skills', JSON.stringify(next.sbotSharedSkills));
   if (next.browserEnabled !== undefined) stmt.run('browser_enabled', next.browserEnabled ? '1' : '0');
   if (next.browserMcpCommand !== undefined) stmt.run('browser_mcp_command', next.browserMcpCommand);
+  if (next.browserMcpDir !== undefined) stmt.run('browser_mcp_dir', next.browserMcpDir);
 }
 
 /* ---------- 会话维护 ---------- */

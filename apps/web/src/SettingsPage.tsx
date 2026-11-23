@@ -125,6 +125,7 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onConfirm 
   /* ---- 浏览器操作（Playwright MCP） ---- */
   const [browserEnabled, setBrowserEnabled] = useState(false);
   const [browserCmd, setBrowserCmd] = useState('');
+  const [browserDir, setBrowserDir] = useState('');
   const [browserBusy, setBrowserBusy] = useState(false);
 
   /* ---- 软件更新（详细内容在右上角弹窗里，这里只保留版本号和手动检查） ---- */
@@ -239,6 +240,7 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onConfirm 
       setSbotUrl(s.sbotCenterUrl ?? '');
       setBrowserEnabled(s.browserEnabled === true);
       setBrowserCmd(s.browserMcpCommand ?? '');
+      setBrowserDir(s.browserMcpDir ?? '');
       setOcStatus(oc);
       void fetchSbotReportStatus().then(setSbotStatus).catch(() => { /* ignore */ });
     } catch (e) {
@@ -1078,7 +1080,7 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onConfirm 
           <div>
             <h3>浏览器操作（实验）</h3>
             <p className="sub" style={{ marginBottom: 0 }}>
-              开启后执行引擎会挂上浏览器工具，智能体可以打开网页、点击、填表和截图。默认用本机 Edge，不需要额外下载浏览器。
+              默认开启。启动 S-BOT 时会在离线包目录下执行 `powershell -ExecutionPolicy Bypass -File .\import.ps1` 打开 MCP（已经在跑就跳过），执行引擎会多出浏览器工具，智能体可以打开网页、点击、填表和截图。
             </p>
           </div>
           <div
@@ -1087,16 +1089,25 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onConfirm 
           />
         </div>
         <label className="field" style={{ marginTop: 12 }}>
-          <span>Playwright MCP 启动命令（留空用默认）</span>
+          <span>离线包目录（留空用默认）</span>
+          <input
+            className="input"
+            value={browserDir}
+            onChange={(e) => setBrowserDir(e.target.value)}
+            placeholder="C:\Users\Public\offline-kit"
+          />
+        </label>
+        <label className="field">
+          <span>启动命令（留空则优先用目录下的 import.ps1，否则退回 npx）</span>
           <input
             className="input"
             value={browserCmd}
             onChange={(e) => setBrowserCmd(e.target.value)}
-            placeholder="npx -y @playwright/mcp@latest --browser msedge --isolated"
+            placeholder="powershell -ExecutionPolicy Bypass -File .\import.ps1"
           />
         </label>
         <p className="sub" style={{ margin: '6px 0 0' }}>
-          本机已装好 @playwright/mcp 时可以填 `npx @playwright/mcp --browser msedge`；用 pnpm 全局装的也可以写完整路径。
+          离线包目录默认 `C:\Users\Public\offline-kit`；目录里没有 import.ps1 时会用 `npx @playwright/mcp --browser msedge` 兜底。
         </p>
         <div className="settings-actions">
           <button
@@ -1105,7 +1116,11 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onConfirm 
             onClick={async () => {
               setBrowserBusy(true);
               try {
-                await patchSettings({ browserEnabled, browserMcpCommand: browserCmd.trim() });
+                await patchSettings({
+                  browserEnabled,
+                  browserMcpCommand: browserCmd.trim(),
+                  browserMcpDir: browserDir.trim(),
+                });
                 onToast(browserEnabled ? '已开启浏览器操作，执行引擎正在重启' : '已关闭浏览器操作，执行引擎正在重启');
               } catch (e) {
                 onToast(String(e));

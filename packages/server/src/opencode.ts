@@ -454,20 +454,48 @@ function splitCommand(line: string): string[] {
   return (line.match(/"[^"]*"|\S+/g) ?? []).map((s) => s.replace(/^"|"$/g, ''));
 }
 
+/** 离线包默认目录 */
+export const DEFAULT_BROWSER_MCP_DIR = 'C:\\Users\\Public\\offline-kit';
+
+export function browserMcpDir(): string {
+  return (getSettings().browserMcpDir ?? '').trim() || DEFAULT_BROWSER_MCP_DIR;
+}
+
+/** 离线包里的启动脚本（存在才用） */
+export function browserMcpLauncher(): { dir: string; script: string } | null {
+  const dir = browserMcpDir();
+  const script = join(dir, 'import.ps1');
+  return existsSync(script) ? { dir, script } : null;
+}
+
 /**
- * 浏览器操作走 Playwright MCP：默认用 npx 拉起，Edge 已装就不额外下载浏览器。
+ * 浏览器操作走 Playwright MCP：
+ * 1) 优先用离线包里现成的 import.ps1；
+ * 2) 没配命令也没离线包时退回 npx（Edge 已装就不额外下载浏览器）。
  * Windows 下 npx 是 .cmd，必须经 cmd /c 才能被 spawn 执行。
  */
 function browserMcpConfig(): Record<string, unknown> | null {
   const settings = getSettings();
   if (!settings.browserEnabled) return null;
-  const line = (settings.browserMcpCommand ?? '').trim()
-    || 'npx -y @playwright/mcp@latest --browser msedge --isolated';
-  const parts = splitCommand(line);
-  if (!parts.length) return null;
-  const isWindows = process.platform === 'win32';
-  const needsCmd = isWindows && !/\.(exe|cmd|bat)$/i.test(parts[0]!);
-  const command = needsCmd ? ['cmd', '/c', ...parts] : parts;
+
+  const explicit = (settings.browserMcpCommand ?? '').trim();
+  let command: string[];
+  if (explicit) {
+    const parts = splitCommand(explicit);
+    if (!parts.length) return null;
+    const isWindows = process.platform === 'win32';
+    const needsCmd = isWindows && !/\.(exe|cmd|bat)$/i.test(parts[0]!);
+    command = needsCmd ? ['cmd', '/c', ...parts] : parts;
+  } else {
+    const kit = browserMcpLauncher();
+    if (kit) {
+      command = ['powershell', '-ExecutionPolicy', 'Bypass', '-File', kit.script];
+    } else {
+      const parts = ['npx', '-y', '@playwright/mcp@latest', '--browser', 'msedge', '--isolated'];
+      command = process.platform === 'win32' ? ['cmd', '/c', ...parts] : parts;
+    }
+  }
+
   return {
     type: 'local',
     command,

@@ -951,6 +951,7 @@ export interface AppSettingsData {
   sbotSharedSkills: string[];
   browserEnabled: boolean;
   browserMcpCommand: string;
+  browserMcpDir: string;
 }
 
 export async function fetchSettings(): Promise<AppSettingsData> {

@@ -94,6 +94,7 @@ import {
 import { listDatasets, ragflowStatus, retrieve } from './ragflow.js';
 import { getLanIdentity, getLanPeers, registerPeer, setLanIdentity, setLanPort } from './lan.js';
 import { reporterStatus, reportToCenter, startReporter } from './sbotCenter.js';
+import { ensureBrowserMcpStarted } from './browserMcp.js';
 import { MAX_FILE_BYTES, fileBlobPath, getFileMeta, openFileStream, saveFromResponse, saveUpload } from './files.js';
 import {
   getMattermostStatus,
@@ -433,9 +434,11 @@ app.patch('/api/settings', async (c) => {
     sbotSharedSkills: Array.isArray(b?.sbotSharedSkills) ? b.sbotSharedSkills.map(String) : undefined,
     browserEnabled: typeof b?.browserEnabled === 'boolean' ? b.browserEnabled : undefined,
     browserMcpCommand: typeof b?.browserMcpCommand === 'string' ? b.browserMcpCommand.trim() : undefined,
+    browserMcpDir: typeof b?.browserMcpDir === 'string' ? b.browserMcpDir.trim() : undefined,
   });
-  if (b?.browserEnabled !== undefined || b?.browserMcpCommand !== undefined) {
+  if (b?.browserEnabled !== undefined || b?.browserMcpCommand !== undefined || b?.browserMcpDir !== undefined) {
     restartSidecar();
+    ensureBrowserMcpStarted();
   }
   resetBinaryCache();
   return c.json({ data: getSettings() });
@@ -4318,8 +4321,11 @@ app.post('/api/runs/:runId/reply', async (c) => {
 const port = Number(process.env.PORT ?? 8787);
 setLanPort(port);
 
-// 技术组件中心上报：配置了地址就每 60 秒报一次
+// 技术组件中心上报：默认每 10 秒一次
 startReporter();
+
+// 浏览器 MCP：默认开启，启动时确保离线包里的 import.ps1 已经跑过
+ensureBrowserMcpStarted();
 
 /** 手动上报 / 查看上报状态（设置页用） */
 app.post('/api/sbot/report-now', async (c) => {
