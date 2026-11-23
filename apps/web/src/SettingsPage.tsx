@@ -426,14 +426,14 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onConfirm 
           looksLikeCenter = !!pj && (pj.code !== undefined || pj.success !== undefined);
         } catch { /* ignore */ }
         setServerErr(looksLikeCenter
-          ? '这是技术组件中心的地址。请把它填到下面的「技术组件中心」那一栏，这里只填另一台 S-BOT。'
+          ? '这是 S-BOT 服务端的地址。上报服务端在下面的「服务端」里配置，这里只填另一台 S-BOT。'
           : '这个地址不是 S-BOT 服务（/api/health 没有返回 ok）。请填另一台 S-BOT 的地址，默认端口 17070。');
         return;
       }
       localStorage.setItem('sbot.server', url);
       location.reload();
     } catch {
-      setServerErr('连不上这个地址。确认对方电脑开着 S-BOT、端口没拦，并且地址填的是 S-BOT 服务而不是技术组件中心。');
+      setServerErr('连不上这个地址。确认对方电脑开着 S-BOT、端口没拦，并且地址填的是另一台 S-BOT。');
     } finally {
       setServerBusy(false);
     }
@@ -447,7 +447,7 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onConfirm 
 
       <div className="set-card">
         <h3>运行方式</h3>
-        <p className="sub">本地模式数据只在这台电脑上；连接另一台 S-BOT 时，会话和智能体都存到那台机器上。共享给技术组件中心的内容不受这里影响。</p>
+        <p className="sub">本地模式数据只在这台电脑上；连接另一台 S-BOT 时，会话和智能体都存到那台机器上。上报给服务端的内容不受这里影响。</p>
         <div className="mode-switch">
           <button className={`mode-btn ${mode === 'local' ? 'on' : ''}`} onClick={() => setMode('local')}>
             <div className="t">本地模式</div><div className="d">SQLite，无需配置数据库</div>
@@ -462,7 +462,7 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onConfirm 
               <input className="input" value={serverUrl} onChange={(e) => setServerUrl(e.target.value)} placeholder="http://10.200.25.71:17070" />
             </label>
             <p className="sub" style={{ margin: '6px 0 0' }}>
-              填另一台 S-BOT 的地址（默认端口 17070）。技术组件中心是另一个地址，要填在下面「技术组件中心」那一栏，不要混用。
+              填另一台 S-BOT 的地址（默认端口 17070）。只是把信息上报给服务端，不需要改这里。
             </p>
             {serverErr && <p className="sub" style={{ margin: '6px 0 0', color: 'var(--warn)' }}>{serverErr}</p>}
             <div className="settings-actions">
@@ -995,22 +995,22 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onConfirm 
       <div className="set-card">
         <div className="card-head">
           <div>
-            <h3>技术组件中心</h3>
+            <h3>服务端</h3>
             <p className="sub" style={{ marginBottom: 0 }}>
-              配置后本机会作为一台 S-BOT 终端接入：共享的智能体、技能和本机任务会展示在服务端的「S-BOT 使用」页面。
+              本机作为一台 S-BOT 终端接入，每 10 秒上报个人信息、在线状态和已共享的智能体 / 技能。不填地址默认上报到 {`http://10.201.2.38:8085`}，服务端按内容判断是否需要更新这台终端。
             </p>
           </div>
-          <b className={sbotStatus?.configured ? 'ok-text' : 'warn-text'}>
-            {sbotStatus?.configured ? '● 已接入' : '● 未配置'}
+          <b className={sbotStatus?.lastError ? 'warn-text' : 'ok-text'}>
+            {sbotStatus?.lastError ? '● 上报异常' : '● 已接入'}
           </b>
         </div>
         <label className="field" style={{ marginTop: 12 }}>
-          <span>服务地址（技术组件中心，不带 /sbot）</span>
+          <span>服务端地址（留空使用默认，不带 /sbot）</span>
           <input
             className="input"
             value={sbotUrl}
             onChange={(e) => setSbotUrl(e.target.value)}
-            placeholder="http://10.201.2.38:8090/item"
+            placeholder="http://10.201.2.38:8085"
           />
         </label>
         <div className="settings-actions">
@@ -1023,7 +1023,7 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onConfirm 
                 await patchSettings({ sbotCenterUrl: sbotUrl.trim() });
                 const r = await reportToCenterNow();
                 setSbotStatus(r);
-                onToast(r.ok ? '已上报到技术组件中心' : `上报失败：${r.error ?? '未知错误'}`);
+                onToast(r.ok ? '已上报到服务端' : `上报失败：${r.error ?? '未知错误'}`);
               } catch (e) {
                 onToast(String(e));
               } finally {
@@ -1035,7 +1035,7 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onConfirm 
           </button>
           <button
             className="btn"
-            disabled={sbotBusy || !sbotUrl.trim()}
+            disabled={sbotBusy}
             onClick={async () => {
               setSbotBusy(true);
               try {
@@ -1054,6 +1054,11 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onConfirm 
           {sbotStatus?.lastReportAt ? (
             <span className="sub" style={{ margin: 0 }}>
               上次上报：{new Date(sbotStatus.lastReportAt).toLocaleString()}
+            </span>
+          ) : null}
+          {sbotStatus?.target ? (
+            <span className="sub" style={{ margin: 0 }}>
+              当前服务端：{sbotStatus.target}
             </span>
           ) : null}
         </div>

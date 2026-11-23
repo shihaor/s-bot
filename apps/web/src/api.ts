@@ -962,6 +962,8 @@ export interface SbotReportStatus {
   configured: boolean;
   lastReportAt: number;
   lastError: string;
+  /** 实际上报到哪个服务端（不配置时是默认地址） */
+  target?: string;
 }
 
 export async function reportToCenterNow(): Promise<{ ok: boolean; error?: string } & SbotReportStatus> {

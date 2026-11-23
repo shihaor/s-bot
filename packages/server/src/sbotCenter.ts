@@ -4,10 +4,16 @@ import { getLanIdentity } from './lan.js';
 import { readLocalSkills } from './opencode.js';
 
 /**
- * 把本机 S-BOT 的信息上报给「技术组件中心」（business-item-manager 的 /item/sbot/report）：
- * 终端信息 + 已共享的智能体 + 已共享的技能 + 本机任务。
- * 只上报 shared=true 的智能体和技能，服务端也只展示这些。
+ * 把本机 S-BOT 的信息上报给服务端（技术组件中心 /item/sbot/report）：
+ * 个人信息 + 在线状态 + 已共享的智能体 / 技能内容 + 本机任务。
+ * 服务端按内容指纹判断是否需要更新这台终端。
  */
+
+/** 不配置时默认上报到这个服务端 */
+export const DEFAULT_CENTER_URL = 'http://10.201.2.38:8085';
+
+/** 上报间隔：10 秒 */
+const REPORT_INTERVAL_MS = 10_000;
 
 let timer: NodeJS.Timeout | null = null;
 let lastError = '';
@@ -31,10 +37,10 @@ function appVersion(): string {
   return process.env.SBOT_APP_VERSION || process.env.npm_package_version || '0.0.0';
 }
 
-/** 允许用户只填 http://host:8085，自动补 /item；也允许直接填到 /item/sbot */
+/** 允许只填 host:port，也允许直接填到 /item 或 /item/sbot；空值走默认服务端 */
 function normalizeCenterBase(raw: string): string {
   let base = (raw ?? '').trim().replace(/\/+$/, '');
-  if (!base) return '';
+  if (!base) base = DEFAULT_CENTER_URL;
   if (!/^https?:\/\//i.test(base)) base = `http://${base}`;
   base = base.replace(/\/sbot(\/report)?$/i, '');
   const path = base.replace(/^https?:\/\/[^/]+/i, '');
@@ -46,14 +52,13 @@ export interface ReportResult {
   ok: boolean;
   error?: string;
   at?: number;
+  /** 服务端是否真的更新了这台终端 */
+  updated?: boolean;
 }
 
 export async function reportToCenter(): Promise<ReportResult> {
   const settings = getSettings();
   const base = normalizeCenterBase(settings.sbotCenterUrl ?? '');
-  if (!base) {
-    return { ok: false, error: '未配置技术组件中心地址' };
-  }
 
   const sharedSkills = new Set(settings.sbotSharedSkills ?? []);
   const models = listModels();
@@ -67,12 +72,19 @@ export async function reportToCenter(): Promise<ReportResult> {
         id: a.id,
         name: a.name,
         role: a.role,
+        color: a.color,
+        initial: a.initial,
         description: a.description,
+        systemPrompt: a.systemPrompt,
+        modelId: a.modelId,
         model: model?.name ?? model?.model ?? '',
+        visibility: a.visibility,
         tools: Object.entries(a.tools ?? {})
           .filter(([, on]) => on)
           .map(([key]) => key),
         skills: a.skills ?? [],
+        kbIds: a.kbIds ?? [],
+        group: a.group ?? '',
         tags: a.tags ?? [],
       };
     });
@@ -102,13 +114,18 @@ export async function reportToCenter(): Promise<ReportResult> {
     port: Number(process.env.PORT ?? 8787),
     version: appVersion(),
     os: `${process.platform} ${process.arch}`,
+    status: 'online',
+    role: identity.role ?? '',
+    color: identity.color ?? '',
+    initial: identity.initial ?? '',
+    reportedAt: Date.now(),
     agents,
     skills,
     tasks,
   };
 
   try {
-    const res = await fetch(`${base.replace(/\/+$/, '')}/sbot/report`, {
+    const res = await fetch(`${base}/sbot/report`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify(payload),
@@ -118,9 +135,10 @@ export async function reportToCenter(): Promise<ReportResult> {
       lastError = `上报失败 ${res.status}`;
       return { ok: false, error: lastError };
     }
+    const body = (await res.json().catch(() => null)) as { data?: boolean } | null;
     lastError = '';
     lastReportAt = Date.now();
-    return { ok: true, at: lastReportAt };
+    return { ok: true, at: lastReportAt, updated: body?.data === true };
   } catch (e) {
     lastError = String((e as Error).message ?? e).slice(0, 200);
     return { ok: false, error: lastError };
@@ -129,19 +147,20 @@ export async function reportToCenter(): Promise<ReportResult> {
 
 export function startReporter(): void {
   if (timer) return;
-  // 启动后先报一次，之后每 60 秒一次
-  void reportToCenter();
+  // 启动后先报一次，之后每 10 秒一次
+  void reportToCenter().catch(() => { /* ignore */ });
   timer = setInterval(() => {
     void reportToCenter().catch(() => { /* ignore */ });
-  }, 60_000);
+  }, REPORT_INTERVAL_MS);
   timer.unref?.();
 }
 
-export function reporterStatus(): { configured: boolean; lastReportAt: number; lastError: string } {
+export function reporterStatus(): { configured: boolean; lastReportAt: number; lastError: string; target: string } {
   const settings = getSettings();
   return {
-    configured: !!(settings.sbotCenterUrl ?? '').trim(),
+    configured: true,
     lastReportAt,
     lastError,
+    target: normalizeCenterBase(settings.sbotCenterUrl ?? ''),
   };
 }
