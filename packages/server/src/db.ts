@@ -142,6 +142,19 @@ CREATE TABLE IF NOT EXISTS workflow_steps (
   created_at INTEGER NOT NULL,
   ended_at INTEGER
 );
+
+CREATE TABLE IF NOT EXISTS servers (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL DEFAULT '',
+  host TEXT NOT NULL,
+  port INTEGER NOT NULL DEFAULT 22,
+  username TEXT NOT NULL DEFAULT '',
+  key_path TEXT NOT NULL DEFAULT '',
+  key_name TEXT NOT NULL DEFAULT '',
+  note TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
 `);
 
 /* 轻量迁移：给老库补列 */

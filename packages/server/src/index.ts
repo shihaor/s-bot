@@ -3,7 +3,7 @@ import { serveStatic } from '@hono/node-server/serve-static';
 import { createConnection } from 'node:net';
 import { spawn, spawnSync } from 'node:child_process';
 import { Readable } from 'node:stream';
-import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, relative, resolve } from 'node:path';
 import { homedir } from 'node:os';
 import { Hono } from 'hono';
@@ -16,6 +16,7 @@ import {
   addMessage,
   clearAgentSessions,
   createAgent,
+  createServer,
   findConversationByP2PGroup,
   getP2PState,
   setP2PState,
@@ -25,6 +26,7 @@ import {
   createModel,
   createTask,
   deleteAgent,
+  deleteServer,
   deleteConversation,
   deleteModel,
   deleteTask,
@@ -36,6 +38,7 @@ import {
   agentCrossMemory,
   lastAgentMessageAt,
   getAgent,
+  getServer,
   getConversation,
   getDefaultModel,
   getModel,
@@ -51,6 +54,7 @@ import {
   listHumans,
   touchHumanSeen,
   listMessages,
+  listServers,
   listModels,
   listTasks,
   removeMember,
@@ -63,6 +67,7 @@ import {
   tasksForConversation,
   touchAgentSession,
   updateAgent,
+  updateServer,
   updateConversation,
   updateMember,
   updateModel,
@@ -481,12 +486,128 @@ app.get('/api/ssh/status', (c) => {
   return c.json({ data: { available, version, keys } });
 });
 
+/* ---------- 服务器维护（保存的服务器 + 私钥） ---------- */
+
+const sbotDataDir = resolve(process.env.SBOT_DATA_DIR ?? dirname(process.env.SBOT_DB ?? './data/sbot.db'));
+const sshKeyDir = join(sbotDataDir, 'ssh-keys');
+
+function saveSshKey(name: string, content: string): { path: string; name: string } {
+  const text = String(content ?? '');
+  if (!text.trim()) throw new Error('私钥内容为空');
+  if (text.length > 200_000) throw new Error('私钥文件过大');
+  if (!/PRIVATE KEY/.test(text)) throw new Error('不是有效的私钥文件（缺少 PRIVATE KEY）');
+  mkdirSync(sshKeyDir, { recursive: true });
+  const safe = String(name || 'key.pem').replace(/[\\/:*?"<>|]/g, '_').slice(0, 80) || 'key.pem';
+  const file = join(sshKeyDir, `${Date.now().toString(36)}_${safe}`);
+  writeFileSync(file, text, { mode: 0o600 });
+  try { chmodSync(file, 0o600); } catch { /* ignore */ }
+  return { path: file, name: safe };
+}
+
+function validServerInput(b: any): { host: string; port: number; username: string } | { error: string } {
+  const host = String(b?.host ?? '').trim();
+  const username = String(b?.username ?? '').trim();
+  const port = Number(b?.port ?? 22);
+  if (!/^[A-Za-z0-9._:-]+$/.test(host)) return { error: '服务器地址不合法（只支持 IP / 域名）' };
+  if (username && !/^[A-Za-z0-9._-]+$/.test(username)) return { error: '用户名不合法' };
+  if (!Number.isInteger(port) || port < 1 || port > 65535) return { error: '端口不合法' };
+  return { host, port, username };
+}
+
+app.get('/api/servers', (c) => c.json({ data: listServers() }));
+
+app.post('/api/servers', async (c) => {
+  const b = await c.req.json().catch(() => ({} as any));
+  const v = validServerInput(b);
+  if ('error' in v) return c.json({ error: v.error }, 400);
+  let keyPath = '';
+  let keyName = '';
+  if (typeof b?.keyContent === 'string' && b.keyContent.trim()) {
+    try {
+      const k = saveSshKey(String(b?.keyName ?? 'key.pem'), b.keyContent);
+      keyPath = k.path;
+      keyName = k.name;
+    } catch (e) {
+      return c.json({ error: String((e as Error).message ?? e) }, 400);
+    }
+  }
+  const server = createServer({
+    name: String(b?.name ?? '').trim() || v.host,
+    host: v.host,
+    port: v.port,
+    username: v.username,
+    keyPath,
+    keyName,
+    note: String(b?.note ?? ''),
+  });
+  return c.json({ data: server }, 201);
+});
+
+app.patch('/api/servers/:id', async (c) => {
+  const id = c.req.param('id');
+  const old = getServer(id);
+  if (!old) return c.json({ error: '服务器不存在' }, 404);
+  const b = await c.req.json().catch(() => ({} as any));
+  const v = validServerInput({ host: b?.host ?? old.host, port: b?.port ?? old.port, username: b?.username ?? old.username });
+  if ('error' in v) return c.json({ error: v.error }, 400);
+
+  let keyPath: string | undefined;
+  let keyName: string | undefined;
+  if (typeof b?.keyContent === 'string' && b.keyContent.trim()) {
+    try {
+      const k = saveSshKey(String(b?.keyName ?? 'key.pem'), b.keyContent);
+      keyPath = k.path;
+      keyName = k.name;
+    } catch (e) {
+      return c.json({ error: String((e as Error).message ?? e) }, 400);
+    }
+  } else if (b?.clearKey === true) {
+    keyPath = '';
+    keyName = '';
+  }
+
+  updateServer(id, {
+    name: typeof b?.name === 'string' ? b.name.trim() || v.host : undefined,
+    host: v.host,
+    port: v.port,
+    username: v.username,
+    note: typeof b?.note === 'string' ? b.note : undefined,
+    keyPath,
+    keyName,
+  });
+  if (keyPath && old.keyPath && old.keyPath !== keyPath && old.keyPath.startsWith(sshKeyDir)) {
+    try { unlinkSync(old.keyPath); } catch { /* ignore */ }
+  }
+  return c.json({ data: getServer(id) });
+});
+
+app.delete('/api/servers/:id', (c) => {
+  const id = c.req.param('id');
+  const old = getServer(id);
+  if (!old) return c.json({ error: '服务器不存在' }, 404);
+  deleteServer(id);
+  if (old.keyPath && old.keyPath.startsWith(sshKeyDir)) {
+    try { unlinkSync(old.keyPath); } catch { /* ignore */ }
+  }
+  return c.json({ data: true });
+});
+
 app.post('/api/ssh/open', async (c) => {
   const b = await c.req.json().catch(() => ({} as any));
-  const host = String(b?.host ?? '').trim();
-  const user = String(b?.user ?? '').trim();
-  const keyPath = String(b?.keyPath ?? '').trim();
-  const port = Number(b?.port ?? 22);
+  const serverId = String(b?.serverId ?? '').trim();
+  let host = String(b?.host ?? '').trim();
+  let user = String(b?.user ?? '').trim();
+  let keyPath = String(b?.keyPath ?? '').trim();
+  let port = Number(b?.port ?? 22);
+
+  if (serverId) {
+    const saved = getServer(serverId);
+    if (!saved) return c.json({ error: '服务器不存在' }, 404);
+    host = saved.host;
+    user = saved.username;
+    keyPath = saved.keyPath;
+    port = saved.port;
+  }
   if (!/^[A-Za-z0-9._:-]+$/.test(host)) return c.json({ error: '主机地址不合法（只支持 IP / 域名）' }, 400);
   if (user && !/^[A-Za-z0-9._-]+$/.test(user)) return c.json({ error: '用户名不合法' }, 400);
   if (!Number.isInteger(port) || port < 1 || port > 65535) return c.json({ error: '端口不合法' }, 400);
@@ -494,7 +615,12 @@ app.post('/api/ssh/open', async (c) => {
   if (process.platform !== 'win32') return c.json({ error: '当前系统不支持自动打开终端' }, 400);
 
   const target = user ? `${user}@${host}` : host;
-  const args = ['-p', String(port), ...(keyPath ? ['-i', keyPath] : []), target];
+  const args = [
+    '-o', 'StrictHostKeyChecking=accept-new',
+    '-p', String(port),
+    ...(keyPath ? ['-i', keyPath] : []),
+    target,
+  ];
   try {
     const child = spawn('cmd.exe', ['/c', 'start', '', 'ssh', ...args], {
       stdio: 'ignore',
@@ -3372,6 +3498,20 @@ function crossConversationMemory(agentId: string, currentConvId: string, limit =
   return `【你和用户最近的私聊记录（跨会话记忆，仅供参考，别当成当前群聊上下文）】\n${lines.join('\n')}`;
 }
 
+/** 已维护的服务器：让智能体知道有哪些机器、用什么命令非交互连接 */
+function serversContext(): string {
+  const list = listServers().filter((s) => s.keyPath && s.host);
+  if (!list.length) return '';
+  const lines = list.map((s) => {
+    const target = `${s.username ? `${s.username}@` : ''}${s.host}`;
+    return `- ${s.name || s.host}：ssh -i "${s.keyPath}" -o StrictHostKeyChecking=accept-new -o BatchMode=yes -p ${s.port} ${target} "<要执行的命令>"`;
+  });
+  return [
+    '【可连接的服务器（用 shell 工具非交互执行；不要用需要输入密码的交互式 ssh）】',
+    ...lines,
+  ].join('\n');
+}
+
 /** 把「人设 + 群聊最近发言 + 这次要回的话」拼成给 opencode 的 prompt */
 function buildOpencodePrompt(
   conv: Conversation,
@@ -3409,10 +3549,12 @@ function buildOpencodePrompt(
   ].filter(Boolean).join('\n');
 
   const memory = crossConversationMemory(agent.id, conv.id);
+  const servers = serversContext();
 
   return [
     persona,
     ...(memory ? ['', memory] : []),
+    ...(servers ? ['', servers] : []),
     '',
     `【${conv.type === 'group' ? '群聊' : '对话'}最近的发言】`,
     context || '（还没有）',

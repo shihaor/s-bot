@@ -1037,7 +1037,13 @@ export async function fetchSshStatus(): Promise<SshStatus> {
   return r.data;
 }
 
-export async function openSshTerminal(input: { host: string; port: number; user: string; keyPath: string }): Promise<void> {
+export async function openSshTerminal(input: {
+  serverId?: string;
+  host?: string;
+  port?: number;
+  user?: string;
+  keyPath?: string;
+}): Promise<void> {
   const res = await apiFetch('/api/ssh/open', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
@@ -1045,6 +1051,76 @@ export async function openSshTerminal(input: { host: string; port: number; user:
   });
   const body = (await res.json().catch(() => ({}))) as { error?: string };
   if (!res.ok) throw new Error(body.error || '打开终端失败');
+}
+
+/* ---------- 服务器维护 ---------- */
+
+export interface ServerInfo {
+  id: string;
+  name: string;
+  host: string;
+  port: number;
+  username: string;
+  keyPath: string;
+  keyName: string;
+  note: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export async function fetchServers(): Promise<ServerInfo[]> {
+  const r = await getJson<{ data: ServerInfo[] }>('/api/servers');
+  return r.data ?? [];
+}
+
+export async function createServer(input: {
+  name: string;
+  host: string;
+  port: number;
+  username: string;
+  note?: string;
+  keyName?: string;
+  keyContent?: string;
+}): Promise<ServerInfo> {
+  const res = await apiFetch('/api/servers', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(input),
+  });
+  const body = (await res.json().catch(() => ({}))) as { data?: ServerInfo; error?: string };
+  if (!res.ok || !body.data) throw new Error(body.error || '保存失败');
+  return body.data;
+}
+
+export async function updateServer(
+  id: string,
+  patch: {
+    name?: string;
+    host?: string;
+    port?: number;
+    username?: string;
+    note?: string;
+    keyName?: string;
+    keyContent?: string;
+    clearKey?: boolean;
+  },
+): Promise<ServerInfo> {
+  const res = await apiFetch(`/api/servers/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(patch),
+  });
+  const body = (await res.json().catch(() => ({}))) as { data?: ServerInfo; error?: string };
+  if (!res.ok || !body.data) throw new Error(body.error || '保存失败');
+  return body.data;
+}
+
+export async function deleteServer(id: string): Promise<void> {
+  const res = await apiFetch(`/api/servers/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  if (!res.ok) {
+    const body = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(body.error || '删除失败');
+  }
 }
 
 export async function installOpencodeRuntime(url: string): Promise<{

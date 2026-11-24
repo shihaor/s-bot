@@ -78,7 +78,7 @@ import SettingsPage from './SettingsPage';
 import WorkflowEditor from './WorkflowEditor';
 import WorkflowCoach from './WorkflowCoach';
 import ManualDialog from './ManualDialog';
-import SshConnect from './SshConnect';
+import ServersPage from './ServersPage';
 import { Markdown } from './markdown';
 import { ColleagueSearchDialog, MattermostInviteDialog } from './Colleagues';
 import { animateDrawer, animateIntro, animateOverlay, animatePanel, animateToast } from './anim';
@@ -606,7 +606,7 @@ export default function App() {
   const [runtime, setRuntime] = useState('');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
-  const [view, setView] = useState<'chat' | 'home' | 'agents' | 'skills' | 'lab' | 'settings'>('chat');
+  const [view, setView] = useState<'chat' | 'home' | 'agents' | 'skills' | 'lab' | 'servers' | 'settings'>('chat');
   const [toast, setToast] = useState('');
   const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; conv: Conversation } | null>(null);
   /** 有新版本时右上角出现的更新入口 */
@@ -649,7 +649,6 @@ export default function App() {
   const [inviteExternalUser, setInviteExternalUser] = useState('');
   const [lanPeers, setLanPeers] = useState<LanPeer[]>([]);
   const [manualOpen, setManualOpen] = useState(false);
-  const [sshOpen, setSshOpen] = useState(false);
   const [intro, setIntro] = useState<ChatIntro | null>(null);
   const [introLoading, setIntroLoading] = useState(false);
   const [permissionReq, setPermissionReq] = useState<{
@@ -2543,7 +2542,7 @@ export default function App() {
           <button className={`rail-btn ${view === 'lab' ? 'active' : ''}`} title="实验室" onClick={() => setView('lab')}>
             <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><path d="M9.5 2.8h5" /><path d="M10.6 2.8v6.4L5.2 18.4A2 2 0 0 0 6.9 21.4h10.2a2 2 0 0 0 1.7-3L13.4 9.2V2.8" /><path d="M7.6 15.4h8.8" /></svg>
           </button>
-          <button className="rail-btn" title="服务器维护" onClick={() => setSshOpen(true)}>
+          <button className={`rail-btn ${view === 'servers' ? 'active' : ''}`} title="服务器维护" onClick={() => setView('servers')}>
             <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><rect x="3" y="3.5" width="18" height="7" rx="1.6" /><rect x="3" y="13.5" width="18" height="7" rx="1.6" /><circle cx="7" cy="7" r="0.9" fill="currentColor" /><circle cx="7" cy="17" r="0.9" fill="currentColor" /></svg>
           </button>
           <div className="spacer" />
@@ -2560,7 +2559,7 @@ export default function App() {
 
         <aside
           className="sidebar"
-          style={{ display: view === 'agents' || view === 'skills' || view === 'lab' || view === 'settings' ? 'none' : 'flex' }}
+          style={{ display: view === 'agents' || view === 'skills' || view === 'lab' || view === 'servers' || view === 'settings' ? 'none' : 'flex' }}
         >
           <div className="side-head">
             <h1>消息</h1>
@@ -2904,6 +2903,8 @@ export default function App() {
                 onOpenSettings={() => setView('settings')}
               />
             </Suspense>
+          ) : view === 'servers' ? (
+            <ServersPage onToast={showToast} />
           ) : view === 'settings' ? (
             <SettingsPage
               onToast={showToast}
@@ -3393,7 +3394,6 @@ export default function App() {
         />
       )}
       {manualOpen && <ManualDialog onClose={() => setManualOpen(false)} />}
-      <SshConnect open={sshOpen} onClose={() => setSshOpen(false)} onToast={showToast} />
       {inviteExternalOpen && (
         <MattermostInviteDialog
           username={inviteExternalUser}

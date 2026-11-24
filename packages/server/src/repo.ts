@@ -633,8 +633,7 @@ export function ensureDm(agentId: string): Conversation {
 }
 
 /** 和真人的单聊（模拟真人也能聊） */
-export function ensureHumanDm(humanId: string): Conversation {
-  const existing = listConversations().find(
+export function ensureHumanDm(humanId: string): Conversation {  const existing = listConversations().find(
     (c) => c.type === 'dm' && c.members.some((m) => m.memberId === humanId),
   );
   if (existing) return existing;
@@ -652,6 +651,109 @@ export function ensureHumanDm(humanId: string): Conversation {
   ).run(id, humanId);
 
   return getConversation(id)!;
+}
+
+/* ---------- 服务器维护 ---------- */
+
+export interface ServerInfo {
+  id: string;
+  name: string;
+  host: string;
+  port: number;
+  username: string;
+  keyPath: string;
+  keyName: string;
+  note: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+const mapServer = (r: any): ServerInfo => ({
+  id: r.id,
+  name: r.name ?? '',
+  host: r.host ?? '',
+  port: Number(r.port ?? 22),
+  username: r.username ?? '',
+  keyPath: r.key_path ?? '',
+  keyName: r.key_name ?? '',
+  note: r.note ?? '',
+  createdAt: r.created_at,
+  updatedAt: r.updated_at,
+});
+
+export function listServers(): ServerInfo[] {
+  return (db.prepare('SELECT * FROM servers ORDER BY updated_at DESC').all() as any[]).map(mapServer);
+}
+
+export function getServer(id: string): ServerInfo | null {
+  const row = db.prepare('SELECT * FROM servers WHERE id = ?').get(id) as any;
+  return row ? mapServer(row) : null;
+}
+
+export function createServer(input: {
+  name: string;
+  host: string;
+  port: number;
+  username: string;
+  keyPath?: string;
+  keyName?: string;
+  note?: string;
+}): ServerInfo {
+  const id = `srv_${Date.now().toString(36)}`;
+  const now = Date.now();
+  db.prepare(
+    'INSERT INTO servers (id, name, host, port, username, key_path, key_name, note, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+  ).run(
+    id,
+    input.name,
+    input.host,
+    input.port,
+    input.username,
+    input.keyPath ?? '',
+    input.keyName ?? '',
+    input.note ?? '',
+    now,
+    now,
+  );
+  return getServer(id)!;
+}
+
+export function updateServer(
+  id: string,
+  patch: {
+    name?: string;
+    host?: string;
+    port?: number;
+    username?: string;
+    keyPath?: string;
+    keyName?: string;
+    note?: string;
+  },
+): void {
+  const map: Record<string, unknown> = {
+    name: patch.name,
+    host: patch.host,
+    port: patch.port,
+    username: patch.username,
+    key_path: patch.keyPath,
+    key_name: patch.keyName,
+    note: patch.note,
+    updated_at: Date.now(),
+  };
+  const fields: string[] = [];
+  const values: Array<string | number | null> = [];
+  for (const [k, v] of Object.entries(map)) {
+    if (v === undefined) continue;
+    fields.push(`${k} = ?`);
+    values.push(v as string | number | null);
+  }
+  if (!fields.length) return;
+  values.push(id);
+  db.prepare(`UPDATE servers SET ${fields.join(', ')} WHERE id = ?`).run(...values);
+}
+
+export function deleteServer(id: string): void {
+  db.prepare('DELETE FROM servers WHERE id = ?').run(id);
 }
 
 /* ---------- 设置 ---------- */
