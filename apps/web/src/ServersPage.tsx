@@ -177,13 +177,23 @@ export default function ServersPage({ onToast }: Props) {
       onToast('先保存服务器');
       return;
     }
-    if (!form.hasPassword && !form.keyPath) {
-      onToast('先保存密码或私钥，再给智能体配置密钥');
+    if (!form.password && !form.hasPassword && !form.keyPath && !form.keyContent) {
+      onToast('先填密码或上传私钥，再给智能体配置密钥');
       return;
     }
     if (!window.confirm('会用保存的密码登录一次，把公钥写入服务器 ~/.ssh/authorized_keys，之后智能体就能非交互连接。继续？')) return;
     setBusy(true);
     try {
+      // 刚填的密码还没保存：先落库，否则装密钥时用的还是旧密码
+      if (form.password || form.passphrase || form.clearPassword || form.clearPassphrase) {
+        await updateServer(form.id, {
+          password: form.password || undefined,
+          passphrase: form.passphrase || undefined,
+          clearPassword: form.clearPassword,
+          clearPassphrase: form.clearPassphrase,
+        });
+        setForm((f) => ({ ...f, hasPassword: f.hasPassword || !!f.password, password: '', passphrase: '', clearPassword: false, clearPassphrase: false }));
+      }
       const s = await installAgentKey(form.id);
       onToast('已给智能体配置密钥');
       await refresh(s.id);
