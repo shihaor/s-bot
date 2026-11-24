@@ -1,10 +1,11 @@
 import { serve } from '@hono/node-server';
 import { serveStatic } from '@hono/node-server/serve-static';
 import { createConnection } from 'node:net';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { Readable } from 'node:stream';
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, relative, resolve } from 'node:path';
+import { homedir } from 'node:os';
 import { Hono } from 'hono';
 import { cors } from 'hono/cors';
 import { streamSSE } from 'hono/streaming';
@@ -95,7 +96,7 @@ import {
 import { deleteDocuments, listChunks, listDatasets, listDocuments, ragflowStatus, retrieve, updateChunk, uploadDocuments } from './ragflow.js';
 import { getLanIdentity, getLanPeers, registerPeer, setLanIdentity, setLanPort } from './lan.js';
 import { reporterStatus, reportToCenter, startReporter } from './sbotCenter.js';
-import { ensureBrowserMcpStarted } from './browserMcp.js';
+import { browserToolkitInfo, ensureBrowserMcpStarted, openBrowserDir } from './browserMcp.js';
 import { MAX_FILE_BYTES, fileBlobPath, getFileMeta, openFileStream, saveFromResponse, saveUpload } from './files.js';
 import {
   getMattermostStatus,
@@ -436,13 +437,74 @@ app.patch('/api/settings', async (c) => {
     browserEnabled: typeof b?.browserEnabled === 'boolean' ? b.browserEnabled : undefined,
     browserMcpCommand: typeof b?.browserMcpCommand === 'string' ? b.browserMcpCommand.trim() : undefined,
     browserMcpDir: typeof b?.browserMcpDir === 'string' ? b.browserMcpDir.trim() : undefined,
+    browserPath: typeof b?.browserPath === 'string' ? b.browserPath.trim() : undefined,
   });
-  if (b?.browserEnabled !== undefined || b?.browserMcpCommand !== undefined || b?.browserMcpDir !== undefined) {
+  if (b?.browserEnabled !== undefined || b?.browserMcpCommand !== undefined || b?.browserMcpDir !== undefined || b?.browserPath !== undefined) {
     restartSidecar();
     ensureBrowserMcpStarted();
   }
   resetBinaryCache();
   return c.json({ data: getSettings() });
+});
+
+/** 浏览器离线包 / 本机浏览器检测（设置页给出可选项） */
+app.get('/api/browser/info', (c) => c.json({ data: browserToolkitInfo() }));
+
+/** 在资源管理器里打开离线包目录 */
+app.post('/api/browser/open-dir', (c) => c.json({ data: { ok: openBrowserDir() } }));
+
+/* ---------- SSH 终端（Windows 上智能体做不了交互式登录，给用户开个真实终端） ---------- */
+
+app.get('/api/ssh/status', (c) => {
+  let available = false;
+  let version = '';
+  try {
+    const r = spawnSync('ssh', ['-V'], { encoding: 'utf8' });
+    version = `${r.stderr || ''}${r.stdout || ''}`.trim();
+    available = r.status === 0 || !!version;
+  } catch { /* ignore */ }
+  if (!available) {
+    try {
+      spawnSync(process.platform === 'win32' ? 'where' : 'which', ['ssh'], { stdio: 'ignore' });
+      available = true;
+    } catch { /* ignore */ }
+  }
+  let keys: string[] = [];
+  try {
+    const dir = join(homedir(), '.ssh');
+    if (existsSync(dir)) {
+      keys = readdirSync(dir)
+        .filter((n) => /^id_[^/\\]+$/.test(n) && !n.endsWith('.pub'))
+        .map((n) => join(dir, n));
+    }
+  } catch { /* ignore */ }
+  return c.json({ data: { available, version, keys } });
+});
+
+app.post('/api/ssh/open', async (c) => {
+  const b = await c.req.json().catch(() => ({} as any));
+  const host = String(b?.host ?? '').trim();
+  const user = String(b?.user ?? '').trim();
+  const keyPath = String(b?.keyPath ?? '').trim();
+  const port = Number(b?.port ?? 22);
+  if (!/^[A-Za-z0-9._:-]+$/.test(host)) return c.json({ error: '主机地址不合法（只支持 IP / 域名）' }, 400);
+  if (user && !/^[A-Za-z0-9._-]+$/.test(user)) return c.json({ error: '用户名不合法' }, 400);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) return c.json({ error: '端口不合法' }, 400);
+  if (keyPath && !existsSync(keyPath)) return c.json({ error: '密钥文件不存在' }, 400);
+  if (process.platform !== 'win32') return c.json({ error: '当前系统不支持自动打开终端' }, 400);
+
+  const target = user ? `${user}@${host}` : host;
+  const args = ['-p', String(port), ...(keyPath ? ['-i', keyPath] : []), target];
+  try {
+    const child = spawn('cmd.exe', ['/c', 'start', '', 'ssh', ...args], {
+      stdio: 'ignore',
+      windowsHide: false,
+    });
+    child.unref();
+    return c.json({ data: { ok: true, target } });
+  } catch (e) {
+    return c.json({ error: '打开终端失败：' + String((e as Error).message ?? e) }, 500);
+  }
 });
 
 app.post('/api/opencode/install', async (c) => {

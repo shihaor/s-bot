@@ -677,6 +677,8 @@ export interface AppSettings {
   browserMcpCommand: string;
   /** 离线包目录（默认 C:\Users\Public\offline-kit） */
   browserMcpDir: string;
+  /** 浏览器可执行文件路径（留空用离线包自带浏览器 / 系统 Edge） */
+  browserPath: string;
 }
 
 export const DEFAULT_OPENCODE_URL = 'http://10.201.1.19:80/artifactory/installer/opencode/OpenCode.zip';
@@ -747,6 +749,7 @@ export function getSettings(): AppSettings {
       : (map.browser_enabled === '1' || map.browser_enabled === 'true'),
     browserMcpCommand: map.browser_mcp_command ?? '',
     browserMcpDir: map.browser_mcp_dir ?? '',
+    browserPath: map.browser_path ?? '',
   };
 }
 
@@ -769,6 +772,7 @@ export function saveSettings(next: Partial<AppSettings>): void {
   if (next.browserEnabled !== undefined) stmt.run('browser_enabled', next.browserEnabled ? '1' : '0');
   if (next.browserMcpCommand !== undefined) stmt.run('browser_mcp_command', next.browserMcpCommand);
   if (next.browserMcpDir !== undefined) stmt.run('browser_mcp_dir', next.browserMcpDir);
+  if (next.browserPath !== undefined) stmt.run('browser_path', next.browserPath);
 }
 
 /* ---------- 会话维护 ---------- */

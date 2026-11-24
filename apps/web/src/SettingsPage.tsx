@@ -8,6 +8,8 @@ import {
   fetchKbDatasets,
   fetchRagflowDocuments,
   fetchRagflowChunks,
+  fetchBrowserInfo,
+  openBrowserDir,
   fetchKbStatus,
   fetchImportableModels,
   fetchMattermostStatus,
@@ -36,6 +38,7 @@ import {
   type OpencodeCandidate,
   type RagflowChunk,
   type RagflowDocument,
+  type BrowserToolkitInfo,
   type OpencodeModel,
   type OpencodeStatusData,
   type SbotReportStatus,
@@ -147,6 +150,9 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onConfirm 
   const [browserEnabled, setBrowserEnabled] = useState(false);
   const [browserCmd, setBrowserCmd] = useState('');
   const [browserDir, setBrowserDir] = useState('');
+  const [browserPath, setBrowserPath] = useState('');
+  const [browserInfo, setBrowserInfo] = useState<BrowserToolkitInfo | null>(null);
+  const [browserDetecting, setBrowserDetecting] = useState(false);
   const [browserBusy, setBrowserBusy] = useState(false);
 
   /* ---- 软件更新（详细内容在右上角弹窗里，这里只保留版本号和手动检查） ---- */
@@ -262,6 +268,7 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onConfirm 
       setBrowserEnabled(s.browserEnabled === true);
       setBrowserCmd(s.browserMcpCommand ?? '');
       setBrowserDir(s.browserMcpDir ?? '');
+      setBrowserPath(s.browserPath ?? '');
       setOcStatus(oc);
       void fetchSbotReportStatus().then(setSbotStatus).catch(() => { /* ignore */ });
     } catch (e) {
@@ -1229,13 +1236,66 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onConfirm 
           />
         </div>
         <label className="field" style={{ marginTop: 12 }}>
-          <span>离线包目录（留空用默认）</span>
+          <span>浏览器插件目录（离线包，留空用默认）</span>
           <input
             className="input"
             value={browserDir}
             onChange={(e) => setBrowserDir(e.target.value)}
             placeholder="C:\Users\Public\offline-kit"
           />
+        </label>
+        <div className="settings-actions" style={{ marginTop: 8 }}>
+          <button
+            className="btn"
+            disabled={browserDetecting}
+            onClick={async () => {
+              setBrowserDetecting(true);
+              try {
+                setBrowserInfo(await fetchBrowserInfo());
+                onToast('已检测本机浏览器和离线包');
+              } catch (e) {
+                onToast(String((e as Error).message ?? e));
+              } finally {
+                setBrowserDetecting(false);
+              }
+            }}
+          >
+            {browserDetecting ? '检测中…' : '自动检测'}
+          </button>
+          <button
+            className="btn"
+            onClick={async () => {
+              const ok = await openBrowserDir();
+              if (!ok) onToast('离线包目录不存在，先解压到该目录');
+            }}
+          >
+            打开插件目录
+          </button>
+          {browserInfo && (
+            <span className="sub" style={{ margin: 0 }}>
+              {browserInfo.kitReady ? '离线包已就绪' : '未找到 node / MCP CLI'}
+            </span>
+          )}
+        </div>
+        {browserInfo && (
+          <p className="sub" style={{ margin: '6px 0 0', wordBreak: 'break-all' }}>
+            插件：{browserInfo.cli}
+          </p>
+        )}
+        <label className="field">
+          <span>浏览器位置（留空用离线包自带浏览器或系统 Edge）</span>
+          <input
+            className="input"
+            list="sbot-browser-paths"
+            value={browserPath}
+            onChange={(e) => setBrowserPath(e.target.value)}
+            placeholder="C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"
+          />
+          <datalist id="sbot-browser-paths">
+            {(browserInfo?.candidates ?? []).map((c) => (
+              <option key={c.path} value={c.path}>{c.name}</option>
+            ))}
+          </datalist>
         </label>
         <label className="field">
           <span>启动命令（留空自动使用离线包里的 node + MCP CLI）</span>
@@ -1247,7 +1307,7 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onConfirm 
           />
         </label>
         <p className="sub" style={{ margin: '6px 0 0' }}>
-          离线包目录默认 `C:\Users\Public\offline-kit`；目录里有 `node\node.exe` 和 `mcp\...\cli.js` 时优先用它们（自带浏览器），否则退回 `npx @playwright/mcp`。启动时执行 `import.ps1` 只用于把配置**合并**进你本机 OpenCode 的配置，不会覆盖已有内容。
+          离线包目录默认 `C:\Users\Public\offline-kit`；目录里有 `node\node.exe` 和 `mcp\...\cli.js` 时优先用它们，浏览器位置留空时用离线包自带浏览器，填了就用指定的 Edge/Chrome。启动时执行 `import.ps1` 只用于把配置**合并**进你本机 OpenCode 的配置，不会覆盖已有内容。
         </p>
         <div className="settings-actions">
           <button
@@ -1260,6 +1320,7 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onConfirm 
                   browserEnabled,
                   browserMcpCommand: browserCmd.trim(),
                   browserMcpDir: browserDir.trim(),
+                  browserPath: browserPath.trim(),
                 });
                 onToast(browserEnabled ? '已开启浏览器操作，执行引擎正在重启' : '已关闭浏览器操作，执行引擎正在重启');
               } catch (e) {

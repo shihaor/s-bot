@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
-import { browserMcpLauncher, DEFAULT_BROWSER_MCP_DIR } from './opencode.js';
+import { browserMcpDir, browserMcpLauncher, DEFAULT_BROWSER_MCP_DIR } from './opencode.js';
 import { getSettings } from './repo.js';
 
 /**
@@ -16,6 +16,66 @@ const markerFile = join(dataDir, 'browser-mcp.json');
 function alive(pid: number): boolean {
   try {
     process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** 离线包 / 本机浏览器的检测信息，设置页用来给出可选项 */
+export function browserToolkitInfo(): {
+  dir: string;
+  node: string;
+  cli: string;
+  browsers: string;
+  kitReady: boolean;
+  candidates: Array<{ name: string; path: string }>;
+} {
+  const dir = browserMcpDir();
+  const node = join(dir, 'node', 'node.exe');
+  const cli = join(dir, 'mcp', 'node_modules', '@playwright', 'mcp', 'cli.js');
+  const browsers = join(dir, 'browsers');
+
+  const candidates: Array<{ name: string; path: string }> = [];
+  const add = (name: string, file?: string) => {
+    if (!file || !existsSync(file)) return;
+    if (candidates.some((c) => c.path.toLowerCase() === file.toLowerCase())) return;
+    candidates.push({ name, path: file });
+  };
+  const pf = process.env['ProgramFiles'] ?? 'C:\\Program Files';
+  const pf86 = process.env['ProgramFiles(x86)'] ?? 'C:\\Program Files (x86)';
+  const local = process.env['LOCALAPPDATA'] ?? '';
+  add('Microsoft Edge', join(pf86, 'Microsoft', 'Edge', 'Application', 'msedge.exe'));
+  add('Microsoft Edge', join(pf, 'Microsoft', 'Edge', 'Application', 'msedge.exe'));
+  add('Google Chrome', join(pf, 'Google', 'Chrome', 'Application', 'chrome.exe'));
+  add('Google Chrome', join(pf86, 'Google', 'Chrome', 'Application', 'chrome.exe'));
+  add('Google Chrome', local ? join(local, 'Google', 'Chrome', 'Application', 'chrome.exe') : undefined);
+
+  if (existsSync(browsers)) {
+    try {
+      for (const d of readdirSync(browsers, { withFileTypes: true })) {
+        if (!d.isDirectory()) continue;
+        add(`离线包 ${d.name}`, join(browsers, d.name, 'chrome-win', 'chrome.exe'));
+      }
+    } catch { /* ignore */ }
+  }
+
+  return {
+    dir,
+    node,
+    cli,
+    browsers,
+    kitReady: existsSync(node) && existsSync(cli),
+    candidates,
+  };
+}
+
+/** 在资源管理器里打开离线包目录 */
+export function openBrowserDir(): boolean {
+  const dir = browserMcpDir();
+  if (!existsSync(dir)) return false;
+  try {
+    spawn('explorer.exe', [dir], { detached: true, stdio: 'ignore' }).unref();
     return true;
   } catch {
     return false;

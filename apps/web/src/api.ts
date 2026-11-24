@@ -963,6 +963,7 @@ export interface AppSettingsData {
   browserEnabled: boolean;
   browserMcpCommand: string;
   browserMcpDir: string;
+  browserPath: string;
 }
 
 export async function fetchSettings(): Promise<AppSettingsData> {
@@ -1001,6 +1002,49 @@ export async function reportToCenterNow(): Promise<{ ok: boolean; error?: string
 export async function fetchSbotReportStatus(): Promise<SbotReportStatus> {
   const r = await getJson<{ data: SbotReportStatus }>('/api/sbot/report-status');
   return r.data;
+}
+
+/* ---------- 浏览器离线包 / SSH ---------- */
+
+export interface BrowserToolkitInfo {
+  dir: string;
+  node: string;
+  cli: string;
+  browsers: string;
+  kitReady: boolean;
+  candidates: Array<{ name: string; path: string }>;
+}
+
+export async function fetchBrowserInfo(): Promise<BrowserToolkitInfo> {
+  const r = await getJson<{ data: BrowserToolkitInfo }>('/api/browser/info');
+  return r.data;
+}
+
+export async function openBrowserDir(): Promise<boolean> {
+  const res = await apiFetch('/api/browser/open-dir', { method: 'POST' });
+  const body = (await res.json().catch(() => ({}))) as { data?: { ok: boolean } };
+  return body.data?.ok === true;
+}
+
+export interface SshStatus {
+  available: boolean;
+  version: string;
+  keys: string[];
+}
+
+export async function fetchSshStatus(): Promise<SshStatus> {
+  const r = await getJson<{ data: SshStatus }>('/api/ssh/status');
+  return r.data;
+}
+
+export async function openSshTerminal(input: { host: string; port: number; user: string; keyPath: string }): Promise<void> {
+  const res = await apiFetch('/api/ssh/open', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(input),
+  });
+  const body = (await res.json().catch(() => ({}))) as { error?: string };
+  if (!res.ok) throw new Error(body.error || '打开终端失败');
 }
 
 export async function installOpencodeRuntime(url: string): Promise<{

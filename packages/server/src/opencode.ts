@@ -489,6 +489,7 @@ function browserMcpConfig(): Record<string, unknown> | null {
   }
 
   const kit = browserMcpLauncher();
+  const browserPath = (settings.browserPath ?? '').trim();
   if (kit) {
     const node = join(kit.dir, 'node', 'node.exe');
     const cli = join(kit.dir, 'mcp', 'node_modules', '@playwright', 'mcp', 'cli.js');
@@ -497,7 +498,7 @@ function browserMcpConfig(): Record<string, unknown> | null {
       return {
         type: 'local',
         // 默认显示浏览器窗口，方便围观操作；需要无头时在自定义命令里加 --headless
-        command: [node, cli, '--isolated'],
+        command: [node, cli, '--isolated', ...(browserPath ? ['--executable-path', browserPath] : [])],
         environment: { PLAYWRIGHT_BROWSERS_PATH: browsers },
         timeout: { startup: 60000 },
         enabled: true,
@@ -505,7 +506,10 @@ function browserMcpConfig(): Record<string, unknown> | null {
     }
   }
 
-  const parts = ['npx', '-y', '@playwright/mcp@latest', '--browser', 'msedge', '--isolated'];
+  const parts = [
+    'npx', '-y', '@playwright/mcp@latest', '--isolated',
+    ...(browserPath ? ['--executable-path', browserPath] : ['--browser', 'msedge']),
+  ];
   return {
     type: 'local',
     command: process.platform === 'win32' ? ['cmd', '/c', ...parts] : parts,

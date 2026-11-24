@@ -78,6 +78,7 @@ import SettingsPage from './SettingsPage';
 import WorkflowEditor from './WorkflowEditor';
 import WorkflowCoach from './WorkflowCoach';
 import ManualDialog from './ManualDialog';
+import SshConnect from './SshConnect';
 import { Markdown } from './markdown';
 import { ColleagueSearchDialog, MattermostInviteDialog } from './Colleagues';
 import { animateDrawer, animateIntro, animateOverlay, animatePanel, animateToast } from './anim';
@@ -648,6 +649,7 @@ export default function App() {
   const [inviteExternalUser, setInviteExternalUser] = useState('');
   const [lanPeers, setLanPeers] = useState<LanPeer[]>([]);
   const [manualOpen, setManualOpen] = useState(false);
+  const [sshOpen, setSshOpen] = useState(false);
   const [intro, setIntro] = useState<ChatIntro | null>(null);
   const [introLoading, setIntroLoading] = useState(false);
   const [permissionReq, setPermissionReq] = useState<{
@@ -2510,6 +2512,7 @@ export default function App() {
             {runtime || '本地'}
           </span>
           <button className="help-btn" title="使用手册" onClick={() => setManualOpen(true)}>?</button>
+          <button className="help-btn" title="连接服务器（SSH 终端）" onClick={() => setSshOpen(true)}>⌨</button>
         </div>
         <div className="title-actions" style={{ marginRight: isElectron ? 140 : 0 }}>
           {updateInfo?.hasUpdate && (
@@ -3388,6 +3391,7 @@ export default function App() {
         />
       )}
       {manualOpen && <ManualDialog onClose={() => setManualOpen(false)} />}
+      <SshConnect open={sshOpen} onClose={() => setSshOpen(false)} onToast={showToast} />
       {inviteExternalOpen && (
         <MattermostInviteDialog
           username={inviteExternalUser}
