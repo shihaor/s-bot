@@ -3,6 +3,7 @@ import {
   createServer,
   deleteServer,
   fetchServers,
+  installAgentKey,
   openSshTerminal,
   testServerConnection,
   updateServer,
@@ -171,8 +172,29 @@ export default function ServersPage({ onToast }: Props) {
     }
   }
 
-  async function testConnection() {
-    if (!form.host.trim()) {
+  async function installKey() {
+    if (!form.id) {
+      onToast('先保存服务器');
+      return;
+    }
+    if (!form.hasPassword && !form.keyPath) {
+      onToast('先保存密码或私钥，再给智能体配置密钥');
+      return;
+    }
+    if (!window.confirm('会用保存的密码登录一次，把公钥写入服务器 ~/.ssh/authorized_keys，之后智能体就能非交互连接。继续？')) return;
+    setBusy(true);
+    try {
+      const s = await installAgentKey(form.id);
+      onToast('已给智能体配置密钥');
+      await refresh(s.id);
+    } catch (e) {
+      onToast(String((e as Error).message ?? e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function testConnection() {    if (!form.host.trim()) {
       onToast('先填服务器地址');
       return;
     }
@@ -286,6 +308,15 @@ export default function ServersPage({ onToast }: Props) {
                   移除
                 </button>
               )}
+              <button
+                className="btn"
+                type="button"
+                disabled={busy || !form.id}
+                onClick={() => void installKey()}
+                title="用保存的密码登录一次，把公钥写到服务器，之后智能体可非交互连接"
+              >
+                为智能体配置密钥
+              </button>
             </div>
           </label>
           <div className="two">
@@ -323,7 +354,7 @@ export default function ServersPage({ onToast }: Props) {
           </div>
 
           <p className="sub" style={{ margin: '6px 0 0' }}>
-            私钥只保存在本机数据目录，不会上传到服务端。智能体连接时会自动带上 `StrictHostKeyChecking=accept-new` 和 `BatchMode=yes`，不会卡在交互提示。
+            私钥只保存在本机数据目录，不会上传到服务端。只有密码的服务器：保存密码后点「为智能体配置密钥」，会用密码登录一次、自动把公钥写进服务器的 ~/.ssh/authorized_keys，之后智能体就能非交互连接（密码不会给模型）。
           </p>
 
           <div className="settings-actions">

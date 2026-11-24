@@ -1150,6 +1150,14 @@ export async function deleteServer(id: string): Promise<void> {
   }
 }
 
+/** 用保存的密码登录一次，给智能体生成并安装密钥 */
+export async function installAgentKey(serverId: string): Promise<ServerInfo> {
+  const res = await apiFetch(`/api/servers/${encodeURIComponent(serverId)}/agent-key`, { method: 'POST' });
+  const body = (await res.json().catch(() => ({}))) as { data?: ServerInfo; error?: string };
+  if (!res.ok || !body.data) throw new Error(body.error || '配置密钥失败');
+  return body.data;
+}
+
 export async function installOpencodeRuntime(url: string): Promise<{
   ok: boolean;
   version?: string;

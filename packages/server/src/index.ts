@@ -103,7 +103,7 @@ import { deleteDocuments, listChunks, listDatasets, listDocuments, ragflowStatus
 import { getLanIdentity, getLanPeers, registerPeer, setLanIdentity, setLanPort } from './lan.js';
 import { reporterStatus, reportToCenter, startReporter } from './sbotCenter.js';
 import { browserToolkitInfo, ensureBrowserMcpStarted, openBrowserDir } from './browserMcp.js';
-import { testSshConnection } from './sshTest.js';
+import { generateAgentKeyPair, runSshCommand, testSshConnection } from './sshTest.js';
 import { MAX_FILE_BYTES, fileBlobPath, getFileMeta, openFileStream, saveFromResponse, saveUpload } from './files.js';
 import {
   getMattermostStatus,
@@ -596,6 +596,64 @@ app.delete('/api/servers/:id', (c) => {
     try { unlinkSync(old.keyPath); } catch { /* ignore */ }
   }
   return c.json({ data: true });
+});
+
+/**
+ * 只有密码的服务器：用密码登录一次，自动生成密钥对并把公钥写进 authorized_keys，
+ * 这样智能体就能用私钥非交互连接（密码不会交给模型）。
+ */
+app.post('/api/servers/:id/agent-key', async (c) => {
+  const id = c.req.param('id');
+  const server = getServer(id);
+  if (!server) return c.json({ error: '服务器不存在' }, 404);
+  const creds = getServerCredentials(id);
+  if (!creds.password && !server.keyPath) {
+    return c.json({ error: '需要先保存密码或私钥，才能给智能体配置密钥' }, 400);
+  }
+
+  const pair = generateAgentKeyPair();
+  const pub = pair.publicKey.replace(/'/g, '');
+  const command = [
+    'mkdir -p ~/.ssh',
+    'chmod 700 ~/.ssh',
+    'touch ~/.ssh/authorized_keys',
+    'chmod 600 ~/.ssh/authorized_keys',
+    `grep -qF '${pub}' ~/.ssh/authorized_keys 2>/dev/null || printf '%s\\n' '${pub}' >> ~/.ssh/authorized_keys`,
+  ].join(' && ');
+
+  const installed = await runSshCommand(
+    {
+      host: server.host,
+      port: server.port,
+      username: server.username,
+      password: creds.password,
+      privateKeyPath: server.keyPath || undefined,
+      passphrase: creds.passphrase,
+    },
+    command,
+  );
+  if (!installed.ok) {
+    return c.json({ error: '写入公钥失败：' + (installed.error || installed.output || '未知错误') }, 502);
+  }
+
+  mkdirSync(sshKeyDir, { recursive: true });
+  const file = join(sshKeyDir, `${Date.now().toString(36)}_${server.host}_agent_ed25519`);
+  writeFileSync(file, pair.privateKey, { mode: 0o600 });
+  try { chmodSync(file, 0o600); } catch { /* ignore */ }
+
+  const check = await testSshConnection({
+    host: server.host,
+    port: server.port,
+    username: server.username,
+    privateKeyPath: file,
+  });
+  if (!check.ok) {
+    try { unlinkSync(file); } catch { /* ignore */ }
+    return c.json({ error: '公钥已写入，但用新私钥连接失败：' + (check.error || '未知错误') }, 502);
+  }
+
+  updateServer(id, { keyPath: file, keyName: `${server.host}_agent_ed25519` });
+  return c.json({ data: getServer(id) });
 });
 
 /** 拉起独立的 SSH 终端进程（ssh2，不依赖 Windows 自带 ssh.exe） */
