@@ -616,16 +616,29 @@ function spawnSshTerminal(input: {
     SSH_KEY: input.keyPath,
     SSH_PASSPHRASE: input.passphrase,
   };
-  // 打包后：apps/desktop/server/ssh-term.cjs；开发时：packages/server/src/sshTerm.ts
+  // 打包后：apps/desktop/server/ssh-term.cjs（在 asar 里，外部进程不能直接执行）；
+  // 先复制到数据目录再拉起。开发时：packages/server/src/sshTerm.ts
   const declaredDir = typeof __dirname === 'string' ? __dirname : '';
   const bundled = declaredDir ? join(declaredDir, 'ssh-term.cjs') : '';
+  const sbotData = resolve(process.env.SBOT_DATA_DIR ?? dirname(process.env.SBOT_DB ?? './data/sbot.db'));
   let script: string;
   let args: string[];
   let cwd: string;
   if (bundled && existsSync(bundled)) {
-    script = bundled;
-    args = [bundled];
-    cwd = dirname(bundled);
+    script = join(sbotData, 'ssh-term.cjs');
+    try {
+      const srcSize = statSync(bundled).size;
+      const dstSize = existsSync(script) ? statSync(script).size : -1;
+      if (dstSize !== srcSize) {
+        mkdirSync(sbotData, { recursive: true });
+        writeFileSync(script, readFileSync(bundled));
+      }
+    } catch {
+      // 复制失败就直接用 asar 里的路径，至少给个机会
+      script = bundled;
+    }
+    args = [script];
+    cwd = sbotData;
     env.ELECTRON_RUN_AS_NODE = '1';
   } else {
     script = join(process.cwd(), 'src', 'sshTerm.ts');
