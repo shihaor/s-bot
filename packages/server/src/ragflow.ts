@@ -133,7 +133,7 @@ function mapDocument(d: any): RfDocument {
 
 export async function listDocuments(datasetId: string): Promise<RfDocument[]> {
   const json = await rf(
-    `/api/v1/datasets/${encodeURIComponent(datasetId)}/documents?page=1&page_size=200&orderby=create_time&desc=true`,
+    `/api/v1/datasets/${encodeURIComponent(datasetId)}/documents?page=1&page_size=100&orderby=create_time&desc=true`,
     {},
     15000,
   );
@@ -217,7 +217,7 @@ export interface RfChunk {
 
 export async function listChunks(datasetId: string, documentId: string): Promise<RfChunk[]> {
   const json = await rf(
-    `/api/v1/datasets/${encodeURIComponent(datasetId)}/documents/${encodeURIComponent(documentId)}/chunks?page=1&page_size=200`,
+    `/api/v1/datasets/${encodeURIComponent(datasetId)}/documents/${encodeURIComponent(documentId)}/chunks?page=1&page_size=100`,
     {},
     20000,
   );
@@ -272,7 +272,7 @@ export async function retrieve(question: string, datasetIds: string[], timeout =
           dataset_ids: ids,
           top_k: 6,
           similarity_threshold: 0.2,
-          page_size: 10,
+          page_size: 100,
         }),
       },
       timeout,
