@@ -1255,7 +1255,15 @@ html { transition: background-color 0.16s ease, color 0.16s ease; }
 /* ---------- 软件更新 ---------- */
 .update-box { margin-top: 12px; border: 1px solid var(--border-soft); border-radius: 10px; padding: 10px 12px; background: rgba(91,140,255,0.04); }
 .update-notes-toggle { background: none; border: none; color: var(--accent); font-size: 12px; padding: 0; cursor: pointer; }
-.update-notes { margin: 8px 0 0; max-height: 240px; overflow: auto; white-space: pre-wrap; word-break: break-word; font-size: 11.5px; line-height: 1.6; color: var(--text-dim); background: #0e1218; border: 1px solid var(--border-soft); border-radius: 8px; padding: 10px; }
+.update-notes { margin: 8px 0 0; max-height: 240px; overflow: auto; word-break: break-word; font-size: 11.5px; line-height: 1.6; color: var(--text-dim); background: #0e1218; border: 1px solid var(--border-soft); border-radius: 8px; padding: 10px; }
+.update-notes p { margin: 0 0 6px; }
+.update-notes p:last-child { margin-bottom: 0; }
+.update-notes ul, .update-notes ol { margin: 0 0 6px; padding-left: 18px; }
+.update-notes li { margin: 3px 0; }
+.update-notes h1, .update-notes h2, .update-notes h3, .update-notes h4 { font-size: 12.5px; margin: 10px 0 4px; color: var(--text); }
+.update-notes strong { color: var(--text); font-weight: 600; }
+.update-notes code { font-size: 11px; }
+.update-notes blockquote { margin: 6px 0; }
 .update-progress { margin-top: 10px; display: flex; align-items: center; gap: 10px; font-size: 11px; color: var(--text-faint); font-variant-numeric: tabular-nums; }
 .up-bar { flex: 1; height: 6px; border-radius: 999px; background: rgba(255,255,255,0.08); overflow: hidden; }
 .up-bar i { display: block; height: 100%; background: var(--accent); transition: width 0.2s linear; }

@@ -2512,7 +2512,6 @@ export default function App() {
             {runtime || '本地'}
           </span>
           <button className="help-btn" title="使用手册" onClick={() => setManualOpen(true)}>?</button>
-          <button className="help-btn" title="连接服务器（SSH 终端）" onClick={() => setSshOpen(true)}>⌨</button>
         </div>
         <div className="title-actions" style={{ marginRight: isElectron ? 140 : 0 }}>
           {updateInfo?.hasUpdate && (
@@ -2543,6 +2542,9 @@ export default function App() {
           </button>
           <button className={`rail-btn ${view === 'lab' ? 'active' : ''}`} title="实验室" onClick={() => setView('lab')}>
             <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><path d="M9.5 2.8h5" /><path d="M10.6 2.8v6.4L5.2 18.4A2 2 0 0 0 6.9 21.4h10.2a2 2 0 0 0 1.7-3L13.4 9.2V2.8" /><path d="M7.6 15.4h8.8" /></svg>
+          </button>
+          <button className="rail-btn" title="服务器维护" onClick={() => setSshOpen(true)}>
+            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><rect x="3" y="3.5" width="18" height="7" rx="1.6" /><rect x="3" y="13.5" width="18" height="7" rx="1.6" /><circle cx="7" cy="7" r="0.9" fill="currentColor" /><circle cx="7" cy="17" r="0.9" fill="currentColor" /></svg>
           </button>
           <div className="spacer" />
           <button className={`rail-btn ${view === 'settings' ? 'active' : ''}`} title="设置" onClick={() => setView('settings')}>

@@ -5,6 +5,7 @@ import AgentCoach from './AgentCoach';
 import { previewGroupWorkflow } from './api';
 import WorkflowEditor from './WorkflowEditor';
 import WorkflowCoach from './WorkflowCoach';
+import { Markdown } from './markdown';
 
 export interface MenuItem {
   label: string;
@@ -1195,7 +1196,9 @@ export function UpdateDialog({ info, onClose }: { info: UpdateInfo; onClose: () 
           </p>
         </div>
         <div className="sheet-body">
-          <pre className="update-notes">{info.notes || '这一版没有写更新说明。'}</pre>
+          <div className="update-notes">
+            <Markdown text={info.notes || '这一版没有写更新说明。'} />
+          </div>
           {progress && (
             <div className="update-progress">
               <div className="up-bar"><i style={{ width: `${percent || 3}%` }} /></div>
