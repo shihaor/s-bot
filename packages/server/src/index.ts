@@ -92,7 +92,7 @@ import {
   steerSession,
   syncModelConfig,
 } from './opencode.js';
-import { listDatasets, ragflowStatus, retrieve } from './ragflow.js';
+import { deleteDocuments, listDatasets, listDocuments, ragflowStatus, retrieve, uploadDocuments } from './ragflow.js';
 import { getLanIdentity, getLanPeers, registerPeer, setLanIdentity, setLanPort } from './lan.js';
 import { reporterStatus, reportToCenter, startReporter } from './sbotCenter.js';
 import { ensureBrowserMcpStarted } from './browserMcp.js';
@@ -468,6 +468,49 @@ app.patch('/api/kb/enabled', async (c) => {
   const ids = Array.isArray(b?.ids) ? b.ids.map(String) : [];
   saveSettings({ ragflowEnabledKbs: ids });
   return c.json({ data: ids });
+});
+
+/** 某个知识库（数据集）里的文件列表 */
+app.get('/api/kb/datasets/:id/documents', async (c) => {
+  try {
+    return c.json({ data: await listDocuments(c.req.param('id')) });
+  } catch (e) {
+    return c.json({ error: String((e as Error).message ?? e), data: [] }, 502);
+  }
+});
+
+/** 上传文件到知识库，上传后自动触发解析 */
+app.post('/api/kb/datasets/:id/documents', async (c) => {
+  try {
+    const body = await c.req.parseBody({ all: true });
+    const raw = (body as Record<string, unknown>)['file'];
+    const files = (Array.isArray(raw) ? raw : [raw]).filter(
+      (f): f is File => typeof f === 'object' && f !== null && typeof (f as File).arrayBuffer === 'function',
+    );
+    if (!files.length) return c.json({ error: '没有收到文件' }, 400);
+    const payload = await Promise.all(files.map(async (f) => ({
+      name: f.name || 'upload.bin',
+      type: f.type,
+      buffer: Buffer.from(await f.arrayBuffer()),
+    })));
+    const result = await uploadDocuments(c.req.param('id'), payload);
+    return c.json({ data: result }, 201);
+  } catch (e) {
+    return c.json({ error: String((e as Error).message ?? e) }, 502);
+  }
+});
+
+/** 删除知识库里的文件 */
+app.delete('/api/kb/datasets/:id/documents', async (c) => {
+  try {
+    const b = await c.req.json().catch(() => ({} as any));
+    const ids = Array.isArray(b?.ids) ? b.ids.map(String) : [];
+    if (!ids.length) return c.json({ error: '没有指定要删除的文件' }, 400);
+    await deleteDocuments(c.req.param('id'), ids);
+    return c.json({ data: ids });
+  } catch (e) {
+    return c.json({ error: String((e as Error).message ?? e) }, 502);
+  }
 });
 
 /* ---------- 真人 / 推送 ---------- */

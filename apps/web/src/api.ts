@@ -1080,6 +1080,52 @@ export async function fetchKbDatasets(): Promise<KbDataset[]> {
   return body.data ?? [];
 }
 
+export interface RagflowDocument {
+  id: string;
+  name: string;
+  size: number;
+  /** RAGFlow run 状态：0 未解析 / 1 解析中 / 2 已取消 / 3 完成 / 4 失败 */
+  status: number;
+  progress: number;
+  chunks: number;
+  createdAt: number;
+  error?: string;
+}
+
+export async function fetchRagflowDocuments(datasetId: string): Promise<RagflowDocument[]> {
+  const res = await apiFetch(`/api/kb/datasets/${encodeURIComponent(datasetId)}/documents`);
+  const body = (await res.json().catch(() => ({}))) as { data?: RagflowDocument[]; error?: string };
+  if (!res.ok) throw new Error(body.error ?? '读取文件列表失败');
+  return body.data ?? [];
+}
+
+export async function uploadRagflowDocuments(
+  datasetId: string,
+  files: File[],
+): Promise<{ uploaded: RagflowDocument[]; parsed: number }> {
+  const form = new FormData();
+  for (const f of files) form.append('file', f);
+  const res = await apiFetch(`/api/kb/datasets/${encodeURIComponent(datasetId)}/documents`, {
+    method: 'POST',
+    body: form,
+  });
+  const body = (await res.json().catch(() => ({}))) as { data?: { uploaded: RagflowDocument[]; parsed: number }; error?: string };
+  if (!res.ok || !body.data) throw new Error(body.error ?? '上传失败');
+  return body.data;
+}
+
+export async function deleteRagflowDocuments(datasetId: string, ids: string[]): Promise<void> {
+  const res = await apiFetch(`/api/kb/datasets/${encodeURIComponent(datasetId)}/documents`, {
+    method: 'DELETE',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ ids }),
+  });
+  if (!res.ok) {
+    const body = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(body.error ?? '删除失败');
+  }
+}
+
 export async function saveEnabledKbs(ids: string[]): Promise<void> {
   const res = await apiFetch('/api/kb/enabled', {
     method: 'PATCH',

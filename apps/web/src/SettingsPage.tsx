@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { ModelInfo } from '@sbot/shared';
 import { getThemeMode, setThemeMode, type ThemeMode } from './theme';
 import {
@@ -6,6 +6,7 @@ import {
   deleteModel,
   detectOpencode,
   fetchKbDatasets,
+  fetchRagflowDocuments,
   fetchKbStatus,
   fetchImportableModels,
   fetchMattermostStatus,
@@ -24,11 +25,14 @@ import {
   syncModelsToOpencode,
   testModel,
   updateModel,
+  uploadRagflowDocuments,
+  deleteRagflowDocuments,
   type AppSettingsData,
   type ImportableModel,
   type KbDataset,
   type MattermostMeta,
   type OpencodeCandidate,
+  type RagflowDocument,
   type OpencodeModel,
   type OpencodeStatusData,
   type SbotReportStatus,
@@ -100,6 +104,12 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onConfirm 
   const [kbStatus, setKbStatus] = useState<{ ok: boolean; configured: boolean; baseUrl: string; error?: string; datasets?: number } | null>(null);
   const [kbs, setKbs] = useState<KbDataset[]>([]);
   const [kbBusy, setKbBusy] = useState(false);
+  /* ---- 知识库文件管理 ---- */
+  const [docKb, setDocKb] = useState<KbDataset | null>(null);
+  const [docs, setDocs] = useState<RagflowDocument[]>([]);
+  const [docsBusy, setDocsBusy] = useState(false);
+  const [docBusy, setDocBusy] = useState(false);
+  const docFileRef = useRef<HTMLInputElement>(null);
   const [rfUrl, setRfUrl] = useState('http://10.200.25.16:8080');
   const [rfKey, setRfKey] = useState('');
   const [importables, setImportables] = useState<ImportableModel[]>([]);
@@ -317,6 +327,65 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onConfirm 
       setKbBusy(false);
     }
   }
+
+  async function openDocs(kb: KbDataset) {
+    setDocKb(kb);
+    setDocs([]);
+    await refreshDocs(kb.id);
+  }
+
+  async function refreshDocs(datasetId: string) {
+    setDocsBusy(true);
+    try {
+      setDocs(await fetchRagflowDocuments(datasetId));
+    } catch (e) {
+      onToast(String((e as Error).message ?? e));
+    } finally {
+      setDocsBusy(false);
+    }
+  }
+
+  async function uploadDocs(files: FileList | null) {
+    if (!docKb || !files || !files.length) return;
+    setDocBusy(true);
+    try {
+      const r = await uploadRagflowDocuments(docKb.id, Array.from(files));
+      onToast(r.parsed ? `已上传 ${r.uploaded.length} 个文件，已开始解析` : `已上传 ${r.uploaded.length} 个文件`);
+      await refreshDocs(docKb.id);
+      void loadKb(false);
+    } catch (e) {
+      onToast(String((e as Error).message ?? e));
+    } finally {
+      setDocBusy(false);
+      if (docFileRef.current) docFileRef.current.value = '';
+    }
+  }
+
+  async function removeDoc(doc: RagflowDocument) {
+    if (!docKb) return;
+    if (!window.confirm(`删除「${doc.name}」？删除后不可恢复。`)) return;
+    setDocBusy(true);
+    try {
+      await deleteRagflowDocuments(docKb.id, [doc.id]);
+      onToast('已删除');
+      await refreshDocs(docKb.id);
+      void loadKb(false);
+    } catch (e) {
+      onToast(String((e as Error).message ?? e));
+    } finally {
+      setDocBusy(false);
+    }
+  }
+
+  // 有文件还在解析时，每 3 秒自动刷新一次状态
+  useEffect(() => {
+    if (!docKb) return;
+    if (!docs.some((d) => d.status === 0 || d.status === 1)) return;
+    const timer = window.setInterval(() => {
+      void refreshDocs(docKb.id);
+    }, 3000);
+    return () => window.clearInterval(timer);
+  }, [docKb, docs]);
 
   useEffect(() => {
     void refresh();
@@ -933,9 +1002,11 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onConfirm 
             </div>
           )}
           {kbs.map((k) => (
-            <button
+            <div
               key={k.id}
               className={`kb-item ${k.enabled ? 'sel' : ''}`}
+              role="button"
+              tabIndex={0}
               onClick={async () => {
                 const next = kbs.map((x) => (x.id === k.id ? { ...x, enabled: !x.enabled } : x));
                 setKbs(next);
@@ -954,8 +1025,18 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onConfirm 
                 <span className="kb-name">{k.name}</span>
                 <span className="kb-sub">{k.description || '—'} · {k.documentCount} 文档 · {k.chunkCount} chunks</span>
               </span>
+              <button
+                className="btn"
+                style={{ padding: '2px 8px', marginRight: 8 }}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  void openDocs(k);
+                }}
+              >
+                文件
+              </button>
               <span className="tick">{k.enabled ? '✓' : ''}</span>
-            </button>
+            </div>
           ))}
         </div>
       </div>
@@ -1317,6 +1398,75 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onConfirm 
             <div className="sheet-foot">
               <button className="btn" onClick={() => setForm(null)}>取消</button>
               <button className="btn primary" disabled={busy} onClick={() => void saveModel()}>保存</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {docKb && (
+        <div className="overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) setDocKb(null); }}>
+          <div className="sheet">
+            <div className="sheet-head">
+              <h3>{docKb.name} · 文件</h3>
+              <p>上传后自动解析；解析状态和分块数会在这里显示。</p>
+            </div>
+            <div className="sheet-body">
+              <div className="settings-actions">
+                <input
+                  ref={docFileRef}
+                  type="file"
+                  multiple
+                  style={{ display: 'none' }}
+                  onChange={(e) => void uploadDocs(e.target.files)}
+                />
+                <button className="btn primary" disabled={docBusy} onClick={() => docFileRef.current?.click()}>
+                  {docBusy ? '处理中…' : '上传文件'}
+                </button>
+                <button className="btn" disabled={docsBusy} onClick={() => void refreshDocs(docKb.id)}>
+                  {docsBusy ? '读取中…' : '刷新'}
+                </button>
+                <span className="sub" style={{ margin: 0 }}>{docs.length} 个文件</span>
+              </div>
+
+              {docs.length === 0 ? (
+                <div className="kb-empty">{docsBusy ? '读取中…' : '还没有文件，点「上传文件」添加'}</div>
+              ) : (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 12, maxHeight: '52vh', overflow: 'auto' }}>
+                  {docs.map((d) => {
+                    const status = d.status === 3
+                      ? { label: '已完成', color: '#22c55e' }
+                      : d.status === 1
+                        ? { label: `解析中 ${Math.round((d.progress || 0) * 100)}%`, color: '#f59e0b' }
+                        : d.status === 4
+                          ? { label: '解析失败', color: '#ef4444' }
+                          : d.status === 2
+                            ? { label: '已取消', color: '#8b93a6' }
+                            : { label: '待解析', color: '#8b93a6' };
+                    const size = d.size > 1024 * 1024
+                      ? `${(d.size / 1024 / 1024).toFixed(1)} MB`
+                      : `${Math.max(1, Math.round(d.size / 1024))} KB`;
+                    return (
+                      <div
+                        key={d.id}
+                        style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '8px 10px', border: '1px solid rgba(127,127,127,0.25)', borderRadius: 8 }}
+                      >
+                        <div style={{ minWidth: 0, flex: 1 }}>
+                          <div style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={d.name}>{d.name}</div>
+                          <div className="sub" style={{ margin: '2px 0 0', fontSize: 12 }}>
+                            {size} · <span style={{ color: status.color }}>{status.label}</span>
+                            {d.status === 3 ? ` · ${d.chunks} chunks` : ''}
+                            {d.status === 4 && d.error ? ` · ${d.error.slice(0, 60)}` : ''}
+                          </div>
+                        </div>
+                        <button className="btn" disabled={docBusy} onClick={() => void removeDoc(d)}>删除</button>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+            <div className="sheet-foot">
+              <button className="btn" onClick={() => setDocKb(null)}>关闭</button>
             </div>
           </div>
         </div>
