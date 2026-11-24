@@ -1,5 +1,6 @@
 import { db } from './db.js';
 import { broadcast } from './events.js';
+import { decryptSecret, encryptSecret } from './secrets.js';
 import type { Agent, Conversation, GroupWorkflow, Member, Message, ModelInfo, Task } from '@sbot/shared';
 
 const mapAgent = (r: any): Agent => ({
@@ -663,6 +664,8 @@ export interface ServerInfo {
   username: string;
   keyPath: string;
   keyName: string;
+  hasPassword: boolean;
+  hasPassphrase: boolean;
   note: string;
   createdAt: number;
   updatedAt: number;
@@ -676,6 +679,8 @@ const mapServer = (r: any): ServerInfo => ({
   username: r.username ?? '',
   keyPath: r.key_path ?? '',
   keyName: r.key_name ?? '',
+  hasPassword: !!r.password_enc,
+  hasPassphrase: !!r.passphrase_enc,
   note: r.note ?? '',
   createdAt: r.created_at,
   updatedAt: r.updated_at,
@@ -697,12 +702,14 @@ export function createServer(input: {
   username: string;
   keyPath?: string;
   keyName?: string;
+  password?: string;
+  passphrase?: string;
   note?: string;
 }): ServerInfo {
   const id = `srv_${Date.now().toString(36)}`;
   const now = Date.now();
   db.prepare(
-    'INSERT INTO servers (id, name, host, port, username, key_path, key_name, note, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+    'INSERT INTO servers (id, name, host, port, username, key_path, key_name, password_enc, passphrase_enc, note, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
   ).run(
     id,
     input.name,
@@ -711,6 +718,8 @@ export function createServer(input: {
     input.username,
     input.keyPath ?? '',
     input.keyName ?? '',
+    encryptSecret(input.password ?? ''),
+    encryptSecret(input.passphrase ?? ''),
     input.note ?? '',
     now,
     now,
@@ -727,6 +736,8 @@ export function updateServer(
     username?: string;
     keyPath?: string;
     keyName?: string;
+    password?: string;
+    passphrase?: string;
     note?: string;
   },
 ): void {
@@ -737,6 +748,8 @@ export function updateServer(
     username: patch.username,
     key_path: patch.keyPath,
     key_name: patch.keyName,
+    password_enc: patch.password === undefined ? undefined : encryptSecret(patch.password),
+    passphrase_enc: patch.passphrase === undefined ? undefined : encryptSecret(patch.passphrase),
     note: patch.note,
     updated_at: Date.now(),
   };
@@ -750,6 +763,15 @@ export function updateServer(
   if (!fields.length) return;
   values.push(id);
   db.prepare(`UPDATE servers SET ${fields.join(', ')} WHERE id = ?`).run(...values);
+}
+
+/** 取解密后的密码 / 私钥口令（只在服务端使用，不返回给接口） */
+export function getServerCredentials(id: string): { password: string; passphrase: string } {
+  const row = db.prepare('SELECT password_enc, passphrase_enc FROM servers WHERE id = ?').get(id) as any;
+  return {
+    password: decryptSecret(row?.password_enc ?? ''),
+    passphrase: decryptSecret(row?.passphrase_enc ?? ''),
+  };
 }
 
 export function deleteServer(id: string): void {

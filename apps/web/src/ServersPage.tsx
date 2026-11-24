@@ -3,11 +3,10 @@ import {
   createServer,
   deleteServer,
   fetchServers,
-  fetchSshStatus,
   openSshTerminal,
+  testServerConnection,
   updateServer,
   type ServerInfo,
-  type SshStatus,
 } from './api';
 
 interface Props {
@@ -25,6 +24,12 @@ interface Form {
   keyName: string;
   keyContent?: string;
   clearKey: boolean;
+  password: string;
+  passphrase: string;
+  hasPassword: boolean;
+  hasPassphrase: boolean;
+  clearPassword: boolean;
+  clearPassphrase: boolean;
 }
 
 const EMPTY: Form = {
@@ -37,18 +42,23 @@ const EMPTY: Form = {
   keyName: '',
   keyContent: undefined,
   clearKey: false,
+  password: '',
+  passphrase: '',
+  hasPassword: false,
+  hasPassphrase: false,
+  clearPassword: false,
+  clearPassphrase: false,
 };
 
 export default function ServersPage({ onToast }: Props) {
   const [servers, setServers] = useState<ServerInfo[]>([]);
   const [form, setForm] = useState<Form>({ ...EMPTY });
   const [busy, setBusy] = useState(false);
-  const [ssh, setSsh] = useState<SshStatus | null>(null);
+  const [testing, setTesting] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     void refresh();
-    void fetchSshStatus().then(setSsh).catch(() => { /* ignore */ });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -64,6 +74,12 @@ export default function ServersPage({ onToast }: Props) {
       keyName: s.keyName,
       keyContent: undefined,
       clearKey: false,
+      password: '',
+      passphrase: '',
+      hasPassword: s.hasPassword,
+      hasPassphrase: s.hasPassphrase,
+      clearPassword: false,
+      clearPassphrase: false,
     });
   }
 
@@ -110,6 +126,10 @@ export default function ServersPage({ onToast }: Props) {
         keyContent: form.keyContent,
         keyName: form.keyName || undefined,
         clearKey: form.clearKey,
+        password: form.password ? form.password : undefined,
+        passphrase: form.passphrase ? form.passphrase : undefined,
+        clearPassword: form.clearPassword,
+        clearPassphrase: form.clearPassphrase,
       };
       const saved = form.id ? await updateServer(form.id, base) : await createServer(base);
       onToast(form.id ? '已保存' : '已添加服务器');
@@ -145,9 +165,34 @@ export default function ServersPage({ onToast }: Props) {
     }
     try {
       await openSshTerminal({ serverId: form.id });
-      onToast('已打开 SSH 终端，密码在终端窗口里输入');
+      onToast('已打开 SSH 终端');
     } catch (e) {
       onToast(String((e as Error).message ?? e));
+    }
+  }
+
+  async function testConnection() {
+    if (!form.host.trim()) {
+      onToast('先填服务器地址');
+      return;
+    }
+    setTesting(true);
+    try {
+      const r = await testServerConnection({
+        serverId: form.id,
+        host: form.host.trim(),
+        port: Number(form.port) || 22,
+        user: form.username.trim(),
+        password: form.password || undefined,
+        passphrase: form.passphrase || undefined,
+        keyPath: form.clearKey ? '' : form.keyPath,
+        keyContent: form.keyContent,
+      });
+      onToast(r.ok ? '连接成功，可以保存了' : '连接失败：' + (r.error || '未知错误'));
+    } catch (e) {
+      onToast('连接失败：' + String((e as Error).message ?? e));
+    } finally {
+      setTesting(false);
     }
   }
 
@@ -162,12 +207,6 @@ export default function ServersPage({ onToast }: Props) {
           <button className="btn primary" onClick={() => setForm({ ...EMPTY })}>+ 新增服务器</button>
         </div>
       </div>
-
-      {ssh && !ssh.available && (
-        <div className="skill-error">
-          <span>没有检测到 ssh：Windows 10 需要在「设置 → 应用 → 可选功能」里安装 OpenSSH 客户端。</span>
-        </div>
-      )}
 
       <div style={{ display: 'flex', gap: 16, alignItems: 'flex-start' }}>
         <div style={{ width: 290, flex: '0 0 290px' }}>
@@ -186,6 +225,7 @@ export default function ServersPage({ onToast }: Props) {
                   <span className="kb-sub">
                     {s.username ? `${s.username}@` : ''}{s.host}:{s.port}
                     {s.keyName ? ' · 密钥' : ''}
+                    {s.hasPassword ? ' · 密码' : ''}
                   </span>
                 </span>
                 <span className="tick">{form.id === s.id ? '✓' : ''}</span>
@@ -235,7 +275,7 @@ export default function ServersPage({ onToast }: Props) {
                   ? `待保存：${form.keyName}`
                   : form.keyPath
                     ? `已有：${form.keyName || '私钥'}`
-                    : '未上传（只能手动用密码登录）'}
+                    : '未上传（用密码连接）'}
               </span>
               {(form.keyPath || form.keyContent) && (
                 <button
@@ -248,19 +288,56 @@ export default function ServersPage({ onToast }: Props) {
               )}
             </div>
           </label>
+          <div className="two">
+            <label className="field">
+              <span>密码（保存后可直接连接）</span>
+              <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                <input
+                  className="input"
+                  type="password"
+                  value={form.password}
+                  onChange={(e) => setForm({ ...form, password: e.target.value, clearPassword: false })}
+                  placeholder={form.hasPassword && !form.clearPassword ? '已保存密码，留空不修改' : '服务器登录密码'}
+                />
+                {form.hasPassword && !form.clearPassword && (
+                  <button
+                    className="btn"
+                    type="button"
+                    onClick={() => setForm({ ...form, clearPassword: true, password: '' })}
+                  >
+                    清除
+                  </button>
+                )}
+              </div>
+            </label>
+            <label className="field">
+              <span>私钥口令（可选）</span>
+              <input
+                className="input"
+                type="password"
+                value={form.passphrase}
+                onChange={(e) => setForm({ ...form, passphrase: e.target.value, clearPassphrase: false })}
+                placeholder={form.hasPassphrase && !form.clearPassphrase ? '已保存口令，留空不修改' : '私钥有口令时填写'}
+              />
+            </label>
+          </div>
+
           <p className="sub" style={{ margin: '6px 0 0' }}>
             私钥只保存在本机数据目录，不会上传到服务端。智能体连接时会自动带上 `StrictHostKeyChecking=accept-new` 和 `BatchMode=yes`，不会卡在交互提示。
           </p>
 
           <div className="settings-actions">
-            <button className="btn primary" disabled={busy} onClick={() => void save()}>
+            <button className="btn" disabled={testing || busy} onClick={() => void testConnection()}>
+              {testing ? '测试中…' : '测试连接'}
+            </button>
+            <button className="btn primary" disabled={busy || testing} onClick={() => void save()}>
               {busy ? '保存中…' : form.id ? '保存修改' : '保存'}
             </button>
             <button className="btn" disabled={busy || !form.id} onClick={() => void connect()}>打开 SSH 终端</button>
             <button className="btn" disabled={busy || !form.id} onClick={() => void remove()}>删除</button>
           </div>
           <p className="sub" style={{ margin: '8px 0 0' }}>
-            「打开 SSH 终端」会在这台电脑上弹出系统终端窗口，**密码在窗口里输入**（输入时不显示）；没有私钥的服务器只能这样手动登录，智能体连接需要私钥。
+            保存前可以先点「测试连接」验证密码/私钥；「打开 SSH 终端」会用独立终端进程直接连接（不依赖 Windows 自带的 ssh.exe），保存了密码就自动登录。智能体连接仍需要私钥。
           </p>
         </div>
       </div>

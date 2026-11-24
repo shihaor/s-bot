@@ -1,7 +1,7 @@
 import { serve } from '@hono/node-server';
 import { serveStatic } from '@hono/node-server/serve-static';
 import { createConnection } from 'node:net';
-import { spawn, spawnSync } from 'node:child_process';
+import { exec, spawn, spawnSync } from 'node:child_process';
 import { Readable } from 'node:stream';
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, relative, resolve } from 'node:path';
@@ -39,6 +39,7 @@ import {
   lastAgentMessageAt,
   getAgent,
   getServer,
+  getServerCredentials,
   getConversation,
   getDefaultModel,
   getModel,
@@ -102,6 +103,7 @@ import { deleteDocuments, listChunks, listDatasets, listDocuments, ragflowStatus
 import { getLanIdentity, getLanPeers, registerPeer, setLanIdentity, setLanPort } from './lan.js';
 import { reporterStatus, reportToCenter, startReporter } from './sbotCenter.js';
 import { browserToolkitInfo, ensureBrowserMcpStarted, openBrowserDir } from './browserMcp.js';
+import { testSshConnection } from './sshTest.js';
 import { MAX_FILE_BYTES, fileBlobPath, getFileMeta, openFileStream, saveFromResponse, saveUpload } from './files.js';
 import {
   getMattermostStatus,
@@ -538,6 +540,8 @@ app.post('/api/servers', async (c) => {
     username: v.username,
     keyPath,
     keyName,
+    password: typeof b?.password === 'string' ? b.password : undefined,
+    passphrase: typeof b?.passphrase === 'string' ? b.passphrase : undefined,
     note: String(b?.note ?? ''),
   });
   return c.json({ data: server }, 201);
@@ -574,6 +578,8 @@ app.patch('/api/servers/:id', async (c) => {
     note: typeof b?.note === 'string' ? b.note : undefined,
     keyPath,
     keyName,
+    password: b?.clearPassword === true ? '' : typeof b?.password === 'string' && b.password ? b.password : undefined,
+    passphrase: b?.clearPassphrase === true ? '' : typeof b?.passphrase === 'string' && b.passphrase ? b.passphrase : undefined,
   });
   if (keyPath && old.keyPath && old.keyPath !== keyPath && old.keyPath.startsWith(sshKeyDir)) {
     try { unlinkSync(old.keyPath); } catch { /* ignore */ }
@@ -592,6 +598,84 @@ app.delete('/api/servers/:id', (c) => {
   return c.json({ data: true });
 });
 
+/** 拉起独立的 SSH 终端进程（ssh2，不依赖 Windows 自带 ssh.exe） */
+function spawnSshTerminal(input: {
+  host: string;
+  port: number;
+  username: string;
+  keyPath: string;
+  password: string;
+  passphrase: string;
+}): void {
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    SSH_HOST: input.host,
+    SSH_PORT: String(input.port),
+    SSH_USER: input.username,
+    SSH_PASSWORD: input.password,
+    SSH_KEY: input.keyPath,
+    SSH_PASSPHRASE: input.passphrase,
+  };
+  // 打包后：apps/desktop/server/ssh-term.cjs；开发时：packages/server/src/sshTerm.ts
+  const declaredDir = typeof __dirname === 'string' ? __dirname : '';
+  const bundled = declaredDir ? join(declaredDir, 'ssh-term.cjs') : '';
+  let script: string;
+  let args: string[];
+  let cwd: string;
+  if (bundled && existsSync(bundled)) {
+    script = bundled;
+    args = [bundled];
+    cwd = dirname(bundled);
+    env.ELECTRON_RUN_AS_NODE = '1';
+  } else {
+    script = join(process.cwd(), 'src', 'sshTerm.ts');
+    if (!existsSync(script)) throw new Error('找不到 ssh 终端脚本');
+    args = ['--import', 'tsx', script];
+    cwd = process.cwd();
+  }
+  const cmd = `start "" "${process.execPath}" ${args.map((a) => `"${a}"`).join(' ')}`;
+  exec(cmd, { env, cwd, windowsHide: false }, () => { /* start 返回后不关心 */ });
+}
+
+app.post('/api/ssh/test', async (c) => {
+  const b = await c.req.json().catch(() => ({} as any));
+  const serverId = String(b?.serverId ?? '').trim();
+  let host = String(b?.host ?? '').trim();
+  let user = String(b?.user ?? '').trim();
+  let port = Number(b?.port ?? 22);
+  let password = typeof b?.password === 'string' ? b.password : '';
+  let passphrase = typeof b?.passphrase === 'string' ? b.passphrase : '';
+  let keyPath = typeof b?.keyPath === 'string' ? b.keyPath : '';
+  const keyContent = typeof b?.keyContent === 'string' ? String(b.keyContent) : '';
+
+  if (serverId) {
+    const saved = getServer(serverId);
+    if (!saved) return c.json({ error: '服务器不存在' }, 404);
+    const creds = getServerCredentials(serverId);
+    if (!host) host = saved.host;
+    if (!user) user = saved.username;
+    if (!b?.port) port = saved.port;
+    if (!password) password = creds.password;
+    if (!passphrase) passphrase = creds.passphrase;
+    if (!keyPath) keyPath = saved.keyPath;
+  }
+  if (!/^[A-Za-z0-9._:-]+$/.test(host)) return c.json({ error: '主机地址不合法（只支持 IP / 域名）' }, 400);
+  if (user && !/^[A-Za-z0-9._-]+$/.test(user)) return c.json({ error: '用户名不合法' }, 400);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) return c.json({ error: '端口不合法' }, 400);
+  if (!keyContent && keyPath && !existsSync(keyPath)) return c.json({ error: '密钥文件不存在' }, 400);
+
+  const result = await testSshConnection({
+    host,
+    port,
+    username: user,
+    password,
+    privateKeyContent: keyContent || undefined,
+    privateKeyPath: keyContent ? undefined : keyPath,
+    passphrase,
+  });
+  return c.json({ data: result }, result.ok ? 200 : 400);
+});
+
 app.post('/api/ssh/open', async (c) => {
   const b = await c.req.json().catch(() => ({} as any));
   const serverId = String(b?.serverId ?? '').trim();
@@ -599,35 +683,30 @@ app.post('/api/ssh/open', async (c) => {
   let user = String(b?.user ?? '').trim();
   let keyPath = String(b?.keyPath ?? '').trim();
   let port = Number(b?.port ?? 22);
+  let password = typeof b?.password === 'string' ? b.password : '';
+  let passphrase = typeof b?.passphrase === 'string' ? b.passphrase : '';
 
   if (serverId) {
     const saved = getServer(serverId);
     if (!saved) return c.json({ error: '服务器不存在' }, 404);
+    const creds = getServerCredentials(serverId);
     host = saved.host;
     user = saved.username;
     keyPath = saved.keyPath;
     port = saved.port;
+    password = creds.password;
+    passphrase = creds.passphrase;
   }
   if (!/^[A-Za-z0-9._:-]+$/.test(host)) return c.json({ error: '主机地址不合法（只支持 IP / 域名）' }, 400);
   if (user && !/^[A-Za-z0-9._-]+$/.test(user)) return c.json({ error: '用户名不合法' }, 400);
   if (!Number.isInteger(port) || port < 1 || port > 65535) return c.json({ error: '端口不合法' }, 400);
   if (keyPath && !existsSync(keyPath)) return c.json({ error: '密钥文件不存在' }, 400);
   if (process.platform !== 'win32') return c.json({ error: '当前系统不支持自动打开终端' }, 400);
+  if (!keyPath && !password) return c.json({ error: '这台服务器还没有保存密码或私钥，先在页面里补上' }, 400);
 
-  const target = user ? `${user}@${host}` : host;
-  const args = [
-    '-o', 'StrictHostKeyChecking=accept-new',
-    '-p', String(port),
-    ...(keyPath ? ['-i', keyPath] : []),
-    target,
-  ];
   try {
-    const child = spawn('cmd.exe', ['/c', 'start', '', 'ssh', ...args], {
-      stdio: 'ignore',
-      windowsHide: false,
-    });
-    child.unref();
-    return c.json({ data: { ok: true, target } });
+    spawnSshTerminal({ host, port, username: user, keyPath, password, passphrase });
+    return c.json({ data: { ok: true, target: user ? `${user}@${host}` : host } });
   } catch (e) {
     return c.json({ error: '打开终端失败：' + String((e as Error).message ?? e) }, 500);
   }

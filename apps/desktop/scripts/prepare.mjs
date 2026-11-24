@@ -25,6 +25,18 @@ await esbuild.build({
   logLevel: 'info',
 });
 
+console.log('[prepare] bundle ssh terminal');
+await esbuild.build({
+  entryPoints: [path.join(repo, 'packages/server/src/sshTerm.ts')],
+  bundle: true,
+  platform: 'node',
+  format: 'cjs',
+  target: 'node22',
+  outfile: path.join(desktop, 'server/ssh-term.cjs'),
+  external: ['node:*'],
+  logLevel: 'info',
+});
+
 console.log('[prepare] copy web dist');
 rmSync(path.join(desktop, 'web'), { recursive: true, force: true });
 cpSync(path.join(repo, 'apps/web/dist'), path.join(desktop, 'web'), { recursive: true });

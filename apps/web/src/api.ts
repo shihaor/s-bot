@@ -1037,14 +1037,33 @@ export async function fetchSshStatus(): Promise<SshStatus> {
   return r.data;
 }
 
+export async function testServerConnection(input: {
+  serverId?: string;
+  host?: string;
+  port?: number;
+  user?: string;
+  password?: string;
+  passphrase?: string;
+  keyPath?: string;
+  keyContent?: string;
+}): Promise<{ ok: boolean; error?: string }> {
+  const res = await apiFetch('/api/ssh/test', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(input),
+  });
+  const body = (await res.json().catch(() => ({}))) as { data?: { ok: boolean; error?: string }; error?: string };
+  if (!res.ok) throw new Error(body.data?.error || body.error || '连接失败');
+  return body.data ?? { ok: false, error: '连接失败' };
+}
+
 export async function openSshTerminal(input: {
   serverId?: string;
   host?: string;
   port?: number;
   user?: string;
   keyPath?: string;
-}): Promise<void> {
-  const res = await apiFetch('/api/ssh/open', {
+}): Promise<void> {  const res = await apiFetch('/api/ssh/open', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(input),
@@ -1063,6 +1082,8 @@ export interface ServerInfo {
   username: string;
   keyPath: string;
   keyName: string;
+  hasPassword: boolean;
+  hasPassphrase: boolean;
   note: string;
   createdAt: number;
   updatedAt: number;
@@ -1081,6 +1102,8 @@ export async function createServer(input: {
   note?: string;
   keyName?: string;
   keyContent?: string;
+  password?: string;
+  passphrase?: string;
 }): Promise<ServerInfo> {
   const res = await apiFetch('/api/servers', {
     method: 'POST',
@@ -1103,6 +1126,10 @@ export async function updateServer(
     keyName?: string;
     keyContent?: string;
     clearKey?: boolean;
+    password?: string;
+    passphrase?: string;
+    clearPassword?: boolean;
+    clearPassphrase?: boolean;
   },
 ): Promise<ServerInfo> {
   const res = await apiFetch(`/api/servers/${encodeURIComponent(id)}`, {

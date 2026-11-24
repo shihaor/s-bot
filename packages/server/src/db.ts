@@ -151,6 +151,8 @@ CREATE TABLE IF NOT EXISTS servers (
   username TEXT NOT NULL DEFAULT '',
   key_path TEXT NOT NULL DEFAULT '',
   key_name TEXT NOT NULL DEFAULT '',
+  password_enc TEXT NOT NULL DEFAULT '',
+  passphrase_enc TEXT NOT NULL DEFAULT '',
   note TEXT NOT NULL DEFAULT '',
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
@@ -180,6 +182,8 @@ ensureColumn('agents', 'owner_id', 'owner_id TEXT');
 ensureColumn('agents', 'agent_group', "agent_group TEXT NOT NULL DEFAULT ''");
 ensureColumn('agents', 'tags', "tags TEXT NOT NULL DEFAULT '[]'");
 ensureColumn('humans', 'simulated', 'simulated INTEGER NOT NULL DEFAULT 0');
+ensureColumn('servers', 'password_enc', "password_enc TEXT NOT NULL DEFAULT ''");
+ensureColumn('servers', 'passphrase_enc', "passphrase_enc TEXT NOT NULL DEFAULT ''");
 /** 是否共享到技术组件中心（默认不共享） */
 ensureColumn('agents', 'shared', 'shared INTEGER NOT NULL DEFAULT 0');
 ensureColumn('tasks', 'assignee_id', 'assignee_id TEXT');
