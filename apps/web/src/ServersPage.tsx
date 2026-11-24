@@ -248,6 +248,7 @@ export default function ServersPage({ onToast }: Props) {
                     {s.username ? `${s.username}@` : ''}{s.host}:{s.port}
                     {s.keyName ? ' · 密钥' : ''}
                     {s.hasPassword ? ' · 密码' : ''}
+                    {s.keyPath ? ' · 智能体可连接' : ' · 智能体不可用（未配密钥）'}
                   </span>
                 </span>
                 <span className="tick">{form.id === s.id ? '✓' : ''}</span>
@@ -353,6 +354,11 @@ export default function ServersPage({ onToast }: Props) {
             </label>
           </div>
 
+          {!form.keyPath && !form.keyContent && (
+            <p className="sub" style={{ margin: '6px 0 0', color: 'var(--warn)' }}>
+              智能体还连不了这台服务器：上传私钥，或保存密码后点「为智能体配置密钥」。
+            </p>
+          )}
           <p className="sub" style={{ margin: '6px 0 0' }}>
             私钥只保存在本机数据目录，不会上传到服务端。只有密码的服务器：保存密码后点「为智能体配置密钥」，会用密码登录一次、自动把公钥写进服务器的 ~/.ssh/authorized_keys，之后智能体就能非交互连接（密码不会给模型）。
           </p>
