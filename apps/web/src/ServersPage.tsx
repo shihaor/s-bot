@@ -235,7 +235,7 @@ export default function ServersPage({ onToast }: Props) {
                   ? `待保存：${form.keyName}`
                   : form.keyPath
                     ? `已有：${form.keyName || '私钥'}`
-                    : '未上传（用密码登录）'}
+                    : '未上传（只能手动用密码登录）'}
               </span>
               {(form.keyPath || form.keyContent) && (
                 <button
@@ -259,6 +259,9 @@ export default function ServersPage({ onToast }: Props) {
             <button className="btn" disabled={busy || !form.id} onClick={() => void connect()}>打开 SSH 终端</button>
             <button className="btn" disabled={busy || !form.id} onClick={() => void remove()}>删除</button>
           </div>
+          <p className="sub" style={{ margin: '8px 0 0' }}>
+            「打开 SSH 终端」会在这台电脑上弹出系统终端窗口，**密码在窗口里输入**（输入时不显示）；没有私钥的服务器只能这样手动登录，智能体连接需要私钥。
+          </p>
         </div>
       </div>
     </div>
