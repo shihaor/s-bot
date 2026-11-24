@@ -7,6 +7,7 @@ import {
   detectOpencode,
   fetchKbDatasets,
   fetchRagflowDocuments,
+  fetchRagflowChunks,
   fetchKbStatus,
   fetchImportableModels,
   fetchMattermostStatus,
@@ -27,11 +28,13 @@ import {
   updateModel,
   uploadRagflowDocuments,
   deleteRagflowDocuments,
+  updateRagflowChunk,
   type AppSettingsData,
   type ImportableModel,
   type KbDataset,
   type MattermostMeta,
   type OpencodeCandidate,
+  type RagflowChunk,
   type RagflowDocument,
   type OpencodeModel,
   type OpencodeStatusData,
@@ -110,6 +113,14 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onConfirm 
   const [docsBusy, setDocsBusy] = useState(false);
   const [docBusy, setDocBusy] = useState(false);
   const docFileRef = useRef<HTMLInputElement>(null);
+  /* ---- 分块查看/编辑 ---- */
+  const [chunkDoc, setChunkDoc] = useState<RagflowDocument | null>(null);
+  const [chunks, setChunks] = useState<RagflowChunk[]>([]);
+  const [chunksBusy, setChunksBusy] = useState(false);
+  const [chunkBusy, setChunkBusy] = useState(false);
+  const [editingChunk, setEditingChunk] = useState<RagflowChunk | null>(null);
+  const [editContent, setEditContent] = useState('');
+  const [editKeywords, setEditKeywords] = useState('');
   const [rfUrl, setRfUrl] = useState('http://10.200.25.16:8080');
   const [rfKey, setRfKey] = useState('');
   const [importables, setImportables] = useState<ImportableModel[]>([]);
@@ -374,6 +385,54 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onConfirm 
       onToast(String((e as Error).message ?? e));
     } finally {
       setDocBusy(false);
+    }
+  }
+
+  async function openChunks(doc: RagflowDocument) {
+    setChunkDoc(doc);
+    setChunks([]);
+    setEditingChunk(null);
+    await refreshChunks(doc.id);
+  }
+
+  async function refreshChunks(documentId: string) {
+    if (!docKb) return;
+    setChunksBusy(true);
+    try {
+      setChunks(await fetchRagflowChunks(docKb.id, documentId));
+    } catch (e) {
+      onToast(String((e as Error).message ?? e));
+    } finally {
+      setChunksBusy(false);
+    }
+  }
+
+  function startEditChunk(c: RagflowChunk) {
+    setEditingChunk(c);
+    setEditContent(c.content);
+    setEditKeywords(c.keywords.join('，'));
+  }
+
+  async function saveChunk() {
+    if (!docKb || !chunkDoc || !editingChunk) return;
+    const content = editContent.trim();
+    if (!content) {
+      onToast('分块内容不能为空');
+      return;
+    }
+    setChunkBusy(true);
+    try {
+      await updateRagflowChunk(docKb.id, chunkDoc.id, editingChunk.id, {
+        content,
+        keywords: editKeywords.split(/[,，]/).map((s) => s.trim()).filter(Boolean),
+      });
+      onToast('分块已保存');
+      setEditingChunk(null);
+      await refreshChunks(chunkDoc.id);
+    } catch (e) {
+      onToast(String((e as Error).message ?? e));
+    } finally {
+      setChunkBusy(false);
     }
   }
 
@@ -1448,7 +1507,14 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onConfirm 
                     return (
                       <div
                         key={d.id}
-                        style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '8px 10px', border: '1px solid rgba(127,127,127,0.25)', borderRadius: 8 }}
+                        role="button"
+                        tabIndex={0}
+                        style={{
+                          display: 'flex', alignItems: 'center', gap: 10, padding: '8px 10px',
+                          border: '1px solid rgba(127,127,127,0.25)', borderRadius: 8, cursor: 'pointer',
+                        }}
+                        onClick={() => void openChunks(d)}
+                        title="点击查看分块"
                       >
                         <div style={{ minWidth: 0, flex: 1 }}>
                           <div style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={d.name}>{d.name}</div>
@@ -1456,9 +1522,19 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onConfirm 
                             {size} · <span style={{ color: status.color }}>{status.label}</span>
                             {d.status === 3 ? ` · ${d.chunks} chunks` : ''}
                             {d.status === 4 && d.error ? ` · ${d.error.slice(0, 60)}` : ''}
+                            {d.status === 3 ? ' · 点击查看分块' : ''}
                           </div>
                         </div>
-                        <button className="btn" disabled={docBusy} onClick={() => void removeDoc(d)}>删除</button>
+                        <button
+                          className="btn"
+                          disabled={docBusy}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void removeDoc(d);
+                          }}
+                        >
+                          删除
+                        </button>
                       </div>
                     );
                   })}
@@ -1467,6 +1543,84 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onConfirm 
             </div>
             <div className="sheet-foot">
               <button className="btn" onClick={() => setDocKb(null)}>关闭</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {chunkDoc && (
+        <div
+          className="overlay"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget) {
+              setChunkDoc(null);
+              setEditingChunk(null);
+            }
+          }}
+        >
+          <div className="sheet">
+            <div className="sheet-head">
+              <h3>{chunkDoc.name} · 分块</h3>
+              <p>{chunks.length} 个分块 · 点「编辑」修改内容和关键词，保存后立即生效。</p>
+            </div>
+            <div className="sheet-body">
+              <div className="settings-actions">
+                <button className="btn" disabled={chunksBusy} onClick={() => void refreshChunks(chunkDoc.id)}>
+                  {chunksBusy ? '读取中…' : '刷新'}
+                </button>
+              </div>
+
+              {chunks.length === 0 ? (
+                <div className="kb-empty">{chunksBusy ? '读取中…' : '没有分块（文档可能还没解析完）'}</div>
+              ) : (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 12, maxHeight: '56vh', overflow: 'auto' }}>
+                  {chunks.map((c, idx) => (
+                    <div key={c.id} style={{ border: '1px solid rgba(127,127,127,0.25)', borderRadius: 8, padding: '8px 10px' }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 6 }}>
+                        <b>#{idx + 1}</b>
+                        <span className="sub" style={{ margin: 0, fontSize: 12 }}>
+                          {c.tokens} tokens
+                          {c.keywords.length ? ` · ${c.keywords.join('，')}` : ''}
+                          {c.available ? '' : ' · 已禁用'}
+                        </span>
+                        <button className="btn" style={{ marginLeft: 'auto' }} onClick={() => startEditChunk(c)}>
+                          {editingChunk?.id === c.id ? '编辑中' : '编辑'}
+                        </button>
+                      </div>
+                      {editingChunk?.id === c.id ? (
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                          <textarea
+                            className="input"
+                            rows={8}
+                            value={editContent}
+                            onChange={(e) => setEditContent(e.target.value)}
+                            style={{ resize: 'vertical' }}
+                          />
+                          <input
+                            className="input"
+                            value={editKeywords}
+                            onChange={(e) => setEditKeywords(e.target.value)}
+                            placeholder="关键词（逗号分隔，可留空）"
+                          />
+                          <div className="settings-actions" style={{ marginTop: 0 }}>
+                            <button className="btn primary" disabled={chunkBusy} onClick={() => void saveChunk()}>
+                              {chunkBusy ? '保存中…' : '保存'}
+                            </button>
+                            <button className="btn" disabled={chunkBusy} onClick={() => setEditingChunk(null)}>取消</button>
+                          </div>
+                        </div>
+                      ) : (
+                        <div style={{ whiteSpace: 'pre-wrap', fontSize: 13, lineHeight: 1.6, maxHeight: 180, overflow: 'auto' }}>
+                          {c.content}
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+            <div className="sheet-foot">
+              <button className="btn" onClick={() => { setChunkDoc(null); setEditingChunk(null); }}>返回文件</button>
             </div>
           </div>
         </div>

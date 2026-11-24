@@ -1126,6 +1126,43 @@ export async function deleteRagflowDocuments(datasetId: string, ids: string[]): 
   }
 }
 
+export interface RagflowChunk {
+  id: string;
+  content: string;
+  keywords: string[];
+  tokens: number;
+  available: boolean;
+}
+
+export async function fetchRagflowChunks(datasetId: string, documentId: string): Promise<RagflowChunk[]> {
+  const res = await apiFetch(
+    `/api/kb/datasets/${encodeURIComponent(datasetId)}/documents/${encodeURIComponent(documentId)}/chunks`,
+  );
+  const body = (await res.json().catch(() => ({}))) as { data?: RagflowChunk[]; error?: string };
+  if (!res.ok) throw new Error(body.error ?? '读取分块失败');
+  return body.data ?? [];
+}
+
+export async function updateRagflowChunk(
+  datasetId: string,
+  documentId: string,
+  chunkId: string,
+  input: { content: string; keywords: string[] },
+): Promise<void> {
+  const res = await apiFetch(
+    `/api/kb/datasets/${encodeURIComponent(datasetId)}/documents/${encodeURIComponent(documentId)}/chunks/${encodeURIComponent(chunkId)}`,
+    {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(input),
+    },
+  );
+  if (!res.ok) {
+    const body = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(body.error ?? '保存分块失败');
+  }
+}
+
 export async function saveEnabledKbs(ids: string[]): Promise<void> {
   const res = await apiFetch('/api/kb/enabled', {
     method: 'PATCH',

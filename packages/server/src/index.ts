@@ -92,7 +92,7 @@ import {
   steerSession,
   syncModelConfig,
 } from './opencode.js';
-import { deleteDocuments, listDatasets, listDocuments, ragflowStatus, retrieve, uploadDocuments } from './ragflow.js';
+import { deleteDocuments, listChunks, listDatasets, listDocuments, ragflowStatus, retrieve, updateChunk, uploadDocuments } from './ragflow.js';
 import { getLanIdentity, getLanPeers, registerPeer, setLanIdentity, setLanPort } from './lan.js';
 import { reporterStatus, reportToCenter, startReporter } from './sbotCenter.js';
 import { ensureBrowserMcpStarted } from './browserMcp.js';
@@ -508,6 +508,34 @@ app.delete('/api/kb/datasets/:id/documents', async (c) => {
     if (!ids.length) return c.json({ error: '没有指定要删除的文件' }, 400);
     await deleteDocuments(c.req.param('id'), ids);
     return c.json({ data: ids });
+  } catch (e) {
+    return c.json({ error: String((e as Error).message ?? e) }, 502);
+  }
+});
+
+/** 文档的分块列表 */
+app.get('/api/kb/datasets/:id/documents/:docId/chunks', async (c) => {
+  try {
+    const data = await listChunks(c.req.param('id'), c.req.param('docId'));
+    return c.json({ data });
+  } catch (e) {
+    return c.json({ error: String((e as Error).message ?? e), data: [] }, 502);
+  }
+});
+
+/** 编辑分块内容 / 关键词 */
+app.put('/api/kb/datasets/:id/documents/:docId/chunks/:chunkId', async (c) => {
+  try {
+    const b = await c.req.json().catch(() => ({} as any));
+    const content = String(b?.content ?? '').trim();
+    if (!content) return c.json({ error: '分块内容不能为空' }, 400);
+    const keywords = Array.isArray(b?.keywords) ? b.keywords.map((k: unknown) => String(k).trim()).filter(Boolean) : [];
+    await updateChunk(c.req.param('id'), c.req.param('docId'), c.req.param('chunkId'), {
+      content,
+      keywords,
+      available: typeof b?.available === 'boolean' ? b.available : undefined,
+    });
+    return c.json({ data: true });
   } catch (e) {
     return c.json({ error: String((e as Error).message ?? e) }, 502);
   }

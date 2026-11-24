@@ -205,6 +205,56 @@ export async function deleteDocuments(datasetId: string, ids: string[]): Promise
   );
 }
 
+/* ---------- 文档分块（chunk） ---------- */
+
+export interface RfChunk {
+  id: string;
+  content: string;
+  keywords: string[];
+  tokens: number;
+  available: boolean;
+}
+
+export async function listChunks(datasetId: string, documentId: string): Promise<RfChunk[]> {
+  const json = await rf(
+    `/api/v1/datasets/${encodeURIComponent(datasetId)}/documents/${encodeURIComponent(documentId)}/chunks?page=1&page_size=200`,
+    {},
+    20000,
+  );
+  const list: any[] = Array.isArray(json?.data?.chunks)
+    ? json.data.chunks
+    : Array.isArray(json?.data)
+      ? json.data
+      : [];
+  return list
+    .map((c) => ({
+      id: String(c?.id ?? ''),
+      content: String(c?.content ?? c?.content_with_weight ?? ''),
+      keywords: Array.isArray(c?.important_keywords) ? c.important_keywords.map(String) : [],
+      tokens: Number(c?.token_num ?? c?.token_count ?? 0),
+      available: c?.available === undefined ? true : !!c.available,
+    }))
+    .filter((c) => c.id);
+}
+
+export async function updateChunk(
+  datasetId: string,
+  documentId: string,
+  chunkId: string,
+  input: { content: string; keywords?: string[]; available?: boolean },
+): Promise<void> {
+  const body: Record<string, unknown> = {
+    content: input.content,
+    important_keywords: input.keywords ?? [],
+  };
+  if (input.available !== undefined) body.available = input.available;
+  await rf(
+    `/api/v1/datasets/${encodeURIComponent(datasetId)}/documents/${encodeURIComponent(documentId)}/chunks/${encodeURIComponent(chunkId)}`,
+    { method: 'PUT', body: JSON.stringify(body) },
+    30000,
+  );
+}
+
 /** 从 RAGFlow 取分块，按内容去重；失败/超时返回空数组，不影响发言 */
 export async function retrieve(question: string, datasetIds: string[], timeout = 800): Promise<Citation[]> {
   const ids = datasetIds.filter(Boolean);
