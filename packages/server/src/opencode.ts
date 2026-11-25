@@ -966,8 +966,14 @@ function startPump() {
   (async () => {
     try {
       for await (const event of client!.event.subscribe()) {
-        const sid = (event as { data?: { sessionID?: string } }).data?.sessionID;
+        const data = (event as { data?: { sessionID?: string; form?: { sessionID?: string }; permission?: { sessionID?: string } } }).data;
+        // 表单/审批事件有时把 sessionID 放在 data.form / data.permission 里，
+        // 只认 data.sessionID 会把这类事件丢掉，导致智能体问完话后一直卡着不返回。
+        const sid = data?.sessionID ?? data?.form?.sessionID ?? data?.permission?.sessionID;
         if (sid) channelOf(sid).push(event);
+        if (process.env.SBOT_DEBUG_EVENTS === '1' && /form|permission/i.test(String((event as { type?: string }).type ?? ''))) {
+          console.log('[opencode:event]', (event as { type?: string }).type, JSON.stringify(data).slice(0, 600));
+        }
       }
     } catch {
       /* sidecar 没了 */
@@ -1215,7 +1221,7 @@ export function resolvePermission(requestID: string, decision: 'once' | 'always'
 }
 
 /** 审批最长等 3 分钟：没人应答就拒绝，免得把整个会话挂住半小时 */
-function waitPermission(sessionId: string, requestID: string, timeout = 3 * 60 * 1000): Promise<'once' | 'always' | 'reject'> {
+function waitPermission(sessionId: string, requestID: string, timeout = 10 * 60 * 1000): Promise<'once' | 'always' | 'reject'> {
   return new Promise((res) => {
     const timer = setTimeout(() => {
       pendingPermissions.delete(requestID);
@@ -1243,7 +1249,7 @@ export function resolveForm(formID: string, answer: Record<string, any>): boolea
   return true;
 }
 
-function waitForm(sessionId: string, formID: string, form: any, timeout = 120000): Promise<Record<string, any>> {
+function waitForm(sessionId: string, formID: string, form: any, timeout = 10 * 60 * 1000): Promise<Record<string, any>> {
   return new Promise((res) => {
     const timer = setTimeout(() => {
       pendingForms.delete(formID);
