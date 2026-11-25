@@ -161,6 +161,9 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onConfirm 
   /* ---- Office 工具 ---- */
   const [office, setOffice] = useState<OfficeStatus | null>(null);
   const [officeBusy, setOfficeBusy] = useState(false);
+  /* ---- 配置项搜索 ---- */
+  const [settingQuery, setSettingQuery] = useState('');
+  const settingsPaneRef = useRef<HTMLDivElement>(null);
 
   /* ---- 软件更新（详细内容在右上角弹窗里，这里只保留版本号和手动检查） ---- */
   const [appVersion, setAppVersion] = useState('');
@@ -473,6 +476,22 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onConfirm 
     void fetchMattermostStatus().then(setMmStatus).catch(() => setMmStatus({ configured: false, ok: false }));
   }, []);
 
+  /* 按关键词过滤配置卡片；卡片内容会随设置变化，所以每次输入都重新算一遍 */
+  useEffect(() => {
+    const pane = settingsPaneRef.current;
+    if (!pane) return;
+    const q = settingQuery.trim().toLowerCase();
+    let visible = 0;
+    for (const card of pane.querySelectorAll<HTMLElement>('.set-card')) {
+      const text = (card.textContent ?? '').toLowerCase();
+      const hit = !q || text.includes(q);
+      card.style.display = hit ? '' : 'none';
+      if (hit) visible += 1;
+    }
+    const empty = pane.querySelector<HTMLElement>('[data-settings-empty]');
+    if (empty) empty.style.display = q && visible === 0 ? '' : 'none';
+  }, [settingQuery]);
+
   async function fetchModelIdList() {
     if (!form) return;
     if (!form.baseUrl.trim() || !form.apiKey.trim()) {
@@ -595,9 +614,23 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onConfirm 
   }
 
   return (
-    <div className="page settings">
+    <div className="page settings" ref={settingsPaneRef}>
       <div className="page-head">
         <div><h2>设置</h2><p>{isRemote ? '服务器模式，配置由服务端管理。' : '本地模式，配置存在本机数据库里。'}</p></div>
+        <label className="settings-search">
+          <span aria-hidden="true">🔍</span>
+          <input
+            className="input"
+            value={settingQuery}
+            onChange={(e) => setSettingQuery(e.target.value)}
+            onKeyDown={(e) => { if (e.key === 'Escape') setSettingQuery(''); }}
+            placeholder="搜索设置项，如：RAGFlow、服务器、Office"
+            aria-label="搜索设置项"
+          />
+          {settingQuery && (
+            <button className="settings-search-clear" onClick={() => setSettingQuery('')} title="清空">✕</button>
+          )}
+        </label>
       </div>
 
       <div className="set-card">
@@ -1412,6 +1445,10 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onConfirm 
           数据库和 RAGFlow 的 Key 不会放在客户端配置里——本地版写在本机，接入服务器版后由服务端统一管理。
         </p>
       </div>
+
+      <p className="settings-empty" data-settings-empty style={{ display: 'none' }}>
+        没有匹配的设置项，换个关键词试试。
+      </p>
 
       {ocModelsOpen && (
         <div className="overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) setOcModelsOpen(false); }}>

@@ -433,9 +433,16 @@ textarea.input { height: auto; padding: 9px 11px; line-height: 1.6; resize: vert
 
 /* ---------- 设置页 ---------- */
 .settings { padding: 26px 22px; }
-.settings .page-head { max-width: 760px; margin-left: auto; margin-right: auto; }
+.settings .page-head { max-width: 760px; margin-left: auto; margin-right: auto; align-items: center; flex-wrap: wrap; }
+.settings-search { position: relative; display: flex; align-items: center; gap: 6px; width: 260px; max-width: 46vw; }
+.settings-search > span { position: absolute; left: 9px; font-size: 11px; opacity: 0.5; pointer-events: none; }
+.settings-search .input { height: 32px; font-size: 12.5px; padding-left: 27px; padding-right: 26px; }
+.settings-search-clear { position: absolute; right: 5px; border: 0; background: transparent; color: var(--text-faint); font-size: 11px; cursor: pointer; padding: 2px 4px; border-radius: 4px; }
+.settings-search-clear:hover { color: var(--text); background: var(--bg-soft); }
+.settings-empty { max-width: 760px; margin: 0 auto; padding: 30px 0; text-align: center; color: var(--text-faint); font-size: 12px; }
 @media (max-width: 840px) {
   .settings { padding: 16px 14px; }
+  .settings-search { width: 100%; max-width: none; }
 }
 .settings .set-card { max-width: 760px; margin-left: auto; margin-right: auto; background: var(--bg-elev); border: 1px solid var(--border-soft); border-radius: 12px; padding: 18px 20px; margin-bottom: 14px; }
 .set-card h3 { font-size: 13px; font-weight: 600; margin-bottom: 4px; }
