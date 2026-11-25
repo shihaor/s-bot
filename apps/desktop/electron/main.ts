@@ -67,6 +67,10 @@ async function startServer(): Promise<number> {
   process.env.SBOT_DB = path.join(app.getPath('userData'), 'sbot.db');
   // 上报技术组件中心时显示真实版本
   process.env.SBOT_APP_VERSION = app.getVersion();
+  // Office 工具资源（插件/内置 Python/wheels/技能）
+  process.env.SBOT_OFFICE_DIR = isDev
+    ? path.join(__dirname, '../resources/office')
+    : path.join(process.resourcesPath, 'office');
 
   const require = createRequire(import.meta.url);
   require('../server/index.cjs');

@@ -7,6 +7,7 @@ import { dirname, join, resolve } from 'node:path';
 import { OpenCode } from '@opencode/client';
 import type { Agent, ModelInfo } from '@sbot/shared';
 import { getAgentSession, getDefaultModel, getSettings, listModels, saveAgentSession, saveSettings } from './repo.js';
+import { officePluginDir } from './office.js';
 
 const isWin = process.platform === 'win32';
 const exeName = isWin ? 'opencode.exe' : 'opencode';
@@ -594,6 +595,16 @@ function writeConfig(preferred?: ModelInfo | null) {
     }
     if (!Object.keys(config.mcp as any).length) delete config.mcp;
   }
+
+  // Office 工具：开关打开时把插件目录注册给引擎
+  const officePlugin = officePluginDir();
+  const normalize = (p: string) => p.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+  const plugins = Array.isArray(config.plugins)
+    ? (config.plugins as string[]).filter((p) => normalize(String(p)) !== normalize(officePlugin))
+    : [];
+  if (getSettings().officeEnabled) plugins.push(officePlugin);
+  if (plugins.length) config.plugins = plugins;
+  else delete config.plugins;
 
   const json = JSON.stringify(config, null, 2);
   if (json === lastConfig) return;

@@ -1046,8 +1046,7 @@ export async function testServerConnection(input: {
   passphrase?: string;
   keyPath?: string;
   keyContent?: string;
-}): Promise<{ ok: boolean; error?: string }> {
-  const res = await apiFetch('/api/ssh/test', {
+}): Promise<{ ok: boolean; error?: string }> {  const res = await apiFetch('/api/ssh/test', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(input),
@@ -1156,6 +1155,38 @@ export async function installAgentKey(serverId: string): Promise<ServerInfo> {
   const body = (await res.json().catch(() => ({}))) as { data?: ServerInfo; error?: string };
   if (!res.ok || !body.data) throw new Error(body.error || '配置密钥失败');
   return body.data;
+}
+
+/* ---------- Office 工具 ---------- */
+
+export interface OfficeStatus {
+  enabled: boolean;
+  officeDir: string;
+  pluginPath: string;
+  pluginReady: boolean;
+  pythonReady: boolean;
+  venvReady: boolean;
+  skillReady: boolean;
+  error?: string;
+}
+
+export async function fetchOfficeStatus(): Promise<OfficeStatus> {
+  const r = await getJson<{ data: OfficeStatus }>('/api/office/status');
+  return r.data;
+}
+
+export async function installOfficeTool(): Promise<OfficeStatus> {
+  const res = await apiFetch('/api/office/install', { method: 'POST' });
+  const body = (await res.json().catch(() => ({}))) as { data?: OfficeStatus; error?: string };
+  if (!res.ok) throw new Error(body.error || '安装失败');
+  return body.data ?? (await fetchOfficeStatus());
+}
+
+export async function disableOfficeTool(): Promise<OfficeStatus> {
+  const res = await apiFetch('/api/office/disable', { method: 'POST' });
+  const body = (await res.json().catch(() => ({}))) as { data?: OfficeStatus; error?: string };
+  if (!res.ok) throw new Error(body.error || '停用失败');
+  return body.data ?? (await fetchOfficeStatus());
 }
 
 export async function installOpencodeRuntime(url: string): Promise<{

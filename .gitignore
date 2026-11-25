@@ -12,3 +12,6 @@ apps/desktop/web/
 apps/desktop/.test/
 node_modules/
 
+
+# Office 工具二进制资源（Python/wheels/插件，构建时从离线包获取）
+apps/desktop/resources/office/

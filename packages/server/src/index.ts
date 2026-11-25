@@ -104,6 +104,7 @@ import { getLanIdentity, getLanPeers, registerPeer, setLanIdentity, setLanPort }
 import { reporterStatus, reportToCenter, startReporter } from './sbotCenter.js';
 import { browserToolkitInfo, ensureBrowserMcpStarted, openBrowserDir } from './browserMcp.js';
 import { generateAgentKeyPair, runSshCommand, testSshConnection } from './sshTest.js';
+import { installOffice, officeStatus } from './office.js';
 import { MAX_FILE_BYTES, fileBlobPath, getFileMeta, openFileStream, saveFromResponse, saveUpload } from './files.js';
 import {
   getMattermostStatus,
@@ -459,6 +460,23 @@ app.get('/api/browser/info', (c) => c.json({ data: browserToolkitInfo() }));
 
 /** 在资源管理器里打开离线包目录 */
 app.post('/api/browser/open-dir', (c) => c.json({ data: { ok: openBrowserDir() } }));
+
+/* ---------- Office 工具（docx/pptx，不用 LibreOffice 渲染） ---------- */
+
+app.get('/api/office/status', (c) => c.json({ data: officeStatus() }));
+
+app.post('/api/office/install', (c) => {
+  const result = installOffice();
+  if (!result.ok) return c.json({ error: result.error ?? '安装失败', data: result.status }, 500);
+  restartSidecar();
+  return c.json({ data: result.status });
+});
+
+app.post('/api/office/disable', (c) => {
+  saveSettings({ officeEnabled: false });
+  restartSidecar();
+  return c.json({ data: officeStatus() });
+});
 
 /* ---------- SSH 终端（Windows 上智能体做不了交互式登录，给用户开个真实终端） ---------- */
 

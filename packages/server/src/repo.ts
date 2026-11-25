@@ -803,6 +803,8 @@ export interface AppSettings {
   browserMcpDir: string;
   /** 浏览器可执行文件路径（留空用离线包自带浏览器 / 系统 Edge） */
   browserPath: string;
+  /** 是否启用 Office 工具（docx/pptx） */
+  officeEnabled: boolean;
 }
 
 export const DEFAULT_OPENCODE_URL = 'http://10.201.1.19:80/artifactory/installer/opencode/OpenCode.zip';
@@ -874,6 +876,7 @@ export function getSettings(): AppSettings {
     browserMcpCommand: map.browser_mcp_command ?? '',
     browserMcpDir: map.browser_mcp_dir ?? '',
     browserPath: map.browser_path ?? '',
+    officeEnabled: map.office_enabled === '1' || map.office_enabled === 'true',
   };
 }
 
@@ -897,6 +900,7 @@ export function saveSettings(next: Partial<AppSettings>): void {
   if (next.browserMcpCommand !== undefined) stmt.run('browser_mcp_command', next.browserMcpCommand);
   if (next.browserMcpDir !== undefined) stmt.run('browser_mcp_dir', next.browserMcpDir);
   if (next.browserPath !== undefined) stmt.run('browser_path', next.browserPath);
+  if (next.officeEnabled !== undefined) stmt.run('office_enabled', next.officeEnabled ? '1' : '0');
 }
 
 /* ---------- 会话维护 ---------- */

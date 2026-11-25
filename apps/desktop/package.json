@@ -37,6 +37,10 @@
         "to": "manual"
       },
       {
+        "from": "resources/office",
+        "to": "office"
+      },
+      {
         "from": "../../CHANGELOG.md",
         "to": "CHANGELOG.md"
       }

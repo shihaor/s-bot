@@ -10,6 +10,9 @@ import {
   fetchRagflowChunks,
   fetchBrowserInfo,
   openBrowserDir,
+  fetchOfficeStatus,
+  installOfficeTool,
+  disableOfficeTool,
   fetchKbStatus,
   fetchImportableModels,
   fetchMattermostStatus,
@@ -39,6 +42,7 @@ import {
   type RagflowChunk,
   type RagflowDocument,
   type BrowserToolkitInfo,
+  type OfficeStatus,
   type OpencodeModel,
   type OpencodeStatusData,
   type SbotReportStatus,
@@ -154,6 +158,9 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onConfirm 
   const [browserInfo, setBrowserInfo] = useState<BrowserToolkitInfo | null>(null);
   const [browserDetecting, setBrowserDetecting] = useState(false);
   const [browserBusy, setBrowserBusy] = useState(false);
+  /* ---- Office 工具 ---- */
+  const [office, setOffice] = useState<OfficeStatus | null>(null);
+  const [officeBusy, setOfficeBusy] = useState(false);
 
   /* ---- 软件更新（详细内容在右上角弹窗里，这里只保留版本号和手动检查） ---- */
   const [appVersion, setAppVersion] = useState('');
@@ -269,6 +276,7 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onConfirm 
       setBrowserCmd(s.browserMcpCommand ?? '');
       setBrowserDir(s.browserMcpDir ?? '');
       setBrowserPath(s.browserPath ?? '');
+      void fetchOfficeStatus().then(setOffice).catch(() => { /* ignore */ });
       setOcStatus(oc);
       void fetchSbotReportStatus().then(setSbotStatus).catch(() => { /* ignore */ });
     } catch (e) {
@@ -1333,6 +1341,64 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onConfirm 
             {browserBusy ? '保存中…' : '保存并重启引擎'}
           </button>
           <span className="sub" style={{ margin: 0 }}>保存会重启执行引擎，正在跑的任务会中断。</span>
+        </div>
+      </div>
+
+      <div className="set-card">
+        <div className="card-head">
+          <div>
+            <h3>Office 工具（docx / pptx）</h3>
+            <p className="sub" style={{ marginBottom: 0 }}>
+              随安装包附带 Word / PowerPoint 的读取、编辑、创建能力；不做渲染预览，不需要 LibreOffice。
+            </p>
+          </div>
+          <b className={office?.enabled && office?.venvReady ? 'ok-text' : 'warn-text'}>
+            {office?.enabled ? (office?.venvReady ? '● 已启用' : '● 需修复') : '● 未启用'}
+          </b>
+        </div>
+        <p className="sub" style={{ margin: '8px 0 0' }}>
+          插件：{office?.pluginReady ? '已就绪' : '缺失'} · 内置 Python：{office?.pythonReady ? '已就绪' : '缺失'} · 运行环境：{office?.venvReady ? '已就绪' : '未安装'} · 技能：{office?.skillReady ? '已就绪' : '未安装'}
+        </p>
+        {office?.error && <p className="sub" style={{ margin: '6px 0 0', color: 'var(--warn)' }}>{office.error}</p>}
+        <div className="settings-actions">
+          <button
+            className="btn primary"
+            disabled={officeBusy}
+            onClick={async () => {
+              setOfficeBusy(true);
+              try {
+                const st = await installOfficeTool();
+                setOffice(st);
+                onToast('Office 工具已启用（执行引擎正在重启）');
+              } catch (e) {
+                onToast(String((e as Error).message ?? e));
+                void fetchOfficeStatus().then(setOffice).catch(() => { /* ignore */ });
+              } finally {
+                setOfficeBusy(false);
+              }
+            }}
+          >
+            {officeBusy ? '安装中…' : office?.enabled ? '重新安装' : '加载并安装'}
+          </button>
+          <button
+            className="btn"
+            disabled={officeBusy || !office?.enabled}
+            onClick={async () => {
+              setOfficeBusy(true);
+              try {
+                const st = await disableOfficeTool();
+                setOffice(st);
+                onToast('已停用 Office 工具');
+              } catch (e) {
+                onToast(String((e as Error).message ?? e));
+              } finally {
+                setOfficeBusy(false);
+              }
+            }}
+          >
+            停用
+          </button>
+          <span className="sub" style={{ margin: 0 }}>首次安装会释放内置 Python 并建 venv，约 1–2 分钟；不做渲染。</span>
         </div>
       </div>
 
