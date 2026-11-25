@@ -249,17 +249,17 @@ function FileToolChip({ tool }: { tool: ToolChip }) {
   );
 }
 
-function ToolRow({ tools, collapsible = false }: { tools: ToolChip[]; collapsible?: boolean }) {
+function ToolRow({ tools, collapsible = true }: { tools: ToolChip[]; collapsible?: boolean }) {
   const [openId, setOpenId] = useState<string | null>(null);
-  // 已完成的回复默认收起执行过程，只留一行摘要，点一下再展开
-  const [expanded, setExpanded] = useState(!collapsible || tools.length < 2);
+  // 默认收起执行过程，只留一行摘要：否则工具卡片会把智能体正在输出的内容顶下去
+  const [expanded, setExpanded] = useState(false);
   if (!tools.length) return null;
   const open = expanded && openId ? tools.find((t) => t.toolId === openId) : null;
   const failed = tools.some((t) => t.status === 'failed');
   const running = tools.some((t) => t.status === 'running');
   return (
     <>
-      {collapsible && tools.length >= 2 && (
+      {collapsible && (
         <button
           className={`tool-toggle ${expanded ? 'open' : ''}`}
           onClick={() => { setExpanded((v) => !v); if (expanded) setOpenId(null); }}
