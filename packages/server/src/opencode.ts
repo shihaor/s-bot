@@ -1,4 +1,5 @@
 import { spawn, execFileSync, type ChildProcess } from 'node:child_process';
+import { release } from 'node:os';
 import { createServer } from 'node:net';
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync, chmodSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -42,6 +43,10 @@ export interface OpencodeStatus {
   tooLowVersion?: string;
   /** 需要的最低版本 */
   minVersion?: string;
+  /** 系统版本过低（缺少 ConPTY），内置引擎无法运行 */
+  incompatibleOs?: string;
+  /** 最近一次探测执行引擎失败的原因 */
+  probeError?: string;
   dataDir?: string;
   sidecarDir?: string;
   configFile?: string;
@@ -125,12 +130,34 @@ interface ProbeResult {
 function probeVersion(bin: string): ProbeResult | null {
   try {
     const out = execFileSync(bin, ['--version'], { timeout: 8000, encoding: 'utf8' }).trim();
+    lastProbeError = null;
+    lastIncompatibleOs = null;
     const m = out.match(/(\d+)\.(\d+)\.(\d+)/);
     if (!m) return null;
     return { version: m[0], tooLow: Number(m[1]) < 2 };
-  } catch {
+  } catch (e) {
+    const err = e as { message?: string; stderr?: Buffer | string; stdout?: Buffer | string; status?: number };
+    const text = [err.message, err.stderr?.toString(), err.stdout?.toString()].filter(Boolean).join('\n');
+    lastProbeError = text.slice(0, 400) || '执行引擎启动失败';
+    // ClosePseudoConsole 是 ConPTY 的入口点：Windows 10 1809 / Server 2019 之前没有。
+    // 老系统上进程会直接以 0xC0000139（找不到入口点）/ 0xC0000135（找不到 DLL）退出，
+    // 系统版本也能直接判断，两个条件任一命中都算系统版本过低。
+    const entryPointMissing = err.status === -1073741511 || err.status === 3221225785 || err.status === -1073741515;
+    if (entryPointMissing || /ClosePseudoConsole|ConPTY|CreatePseudoConsole|entry point|入口点|0xc0000139/i.test(text) || osTooOldForConpty()) {
+      lastIncompatibleOs = 'conpty';
+    }
     return null;
   }
+}
+
+/** Windows 10 1809（build 17763）之前没有 ConPTY */
+function osTooOldForConpty(): boolean {
+  if (process.platform !== 'win32') return false;
+  const m = release().match(/^(\d+)\.(\d+)\.(\d+)/);
+  if (!m) return false;
+  const major = Number(m[1]);
+  const build = Number(m[3]);
+  return major < 10 || (major === 10 && build < 17763);
 }
 
 function probe(bin: string): { version: string } | null {
@@ -141,6 +168,10 @@ function probe(bin: string): { version: string } | null {
 
 /** 最近一次扫描里发现的「版本太低」的引擎，用于给用户明确提示 */
 let lastTooLowVersion: string | null = null;
+/** 最近一次探测失败的原因（例如系统缺 ClosePseudoConsole/ConPTY），用于给用户明确提示 */
+let lastProbeError: string | null = null;
+/** 系统版本过低、缺少 ConPTY 时记录，设置页单独提示 */
+let lastIncompatibleOs: string | null = null;
 
 
 /** 上次进程如果崩了，按 pid 文件把残留的 sidecar 收掉 */
@@ -670,11 +701,15 @@ export function getStatus(): OpencodeStatus {
     running: !!proc && !!client,
     tooLowVersion: tooLow ?? undefined,
     minVersion: MIN_OPENCODE_VERSION,
+    incompatibleOs: bin ? undefined : (lastIncompatibleOs ?? undefined),
+    probeError: bin ? undefined : (lastProbeError ?? undefined),
     error: bin
       ? started.error
       : tooLow
         ? `检测到执行引擎 ${tooLow}，版本太低（需要 ${MIN_OPENCODE_VERSION} 及以上），请升级后重试`
-        : started.error,
+        : lastIncompatibleOs
+          ? '当前 Windows 版本过低：内置执行引擎依赖 ConPTY（ClosePseudoConsole），需要 Windows 10 1809 / Windows Server 2019 及以上'
+          : started.error,
     ...getOpencodePaths(),
   };
 }

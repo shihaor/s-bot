@@ -596,6 +596,10 @@ export interface OpencodeStatusData {
   tooLowVersion?: string;
   /** 需要的最低版本 */
   minVersion?: string;
+  /** 系统版本过低（缺少 ConPTY） */
+  incompatibleOs?: string;
+  /** 最近一次探测失败原因 */
+  probeError?: string;
   dataDir?: string;
   sidecarDir?: string;
   configFile?: string;

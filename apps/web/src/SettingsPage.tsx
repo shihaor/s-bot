@@ -828,11 +828,20 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onConfirm 
           <b className={ocStatus?.available ? 'ok-text' : 'warn-text'}>
             {ocStatus?.available
               ? `● 可用 ${ocStatus.version ?? ''}`
-              : ocStatus?.tooLowVersion
-                ? `● 版本太低（${ocStatus.tooLowVersion}）`
-                : '● 未找到'}
+              : ocStatus?.incompatibleOs
+                ? '● 系统版本过低'
+                : ocStatus?.tooLowVersion
+                  ? `● 版本太低（${ocStatus.tooLowVersion}）`
+                  : '● 未找到'}
           </b>
         </div>
+
+        {!ocStatus?.available && ocStatus?.incompatibleOs && (
+          <p className="sub" style={{ margin: '8px 0 0', color: 'var(--warn)' }} title={ocStatus.probeError}>
+            当前系统缺少 ConPTY（ClosePseudoConsole）：内置执行引擎需要 <b>Windows 10 1809</b> 或 <b>Windows Server 2019</b> 及以上。
+            这台机器上智能体只能用纯模型模式（没有工具）；可以升级系统，或在「运行方式」里连接另一台可用的 S-BOT。
+          </p>
+        )}
 
         {!ocStatus?.available && ocStatus?.tooLowVersion && (
           <p className="sub" style={{ margin: '8px 0 0', color: 'var(--warn)' }}>
