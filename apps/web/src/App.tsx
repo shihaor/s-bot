@@ -80,6 +80,7 @@ import WorkflowCoach from './WorkflowCoach';
 import ManualDialog from './ManualDialog';
 import ServersPage from './ServersPage';
 import NetworkPage from './NetworkPage';
+import ChatTasksDialog from './ChatTasksDialog';
 import { Markdown } from './markdown';
 import { ColleagueSearchDialog, MattermostInviteDialog } from './Colleagues';
 import { animateDrawer, animateIntro, animateOverlay, animatePanel, animateToast } from './anim';
@@ -627,6 +628,7 @@ export default function App() {
   const [kbs, setKbs] = useState<KbDataset[]>([]);
   const [tasks, setTasks] = useState<Task[]>([]);
   const [taskDialog, setTaskDialog] = useState<{ task: Task | null } | null>(null);
+  const [chatTasksOpen, setChatTasksOpen] = useState(false);
   /** 实验室：新建任务成功后 +1，触发“进门领任务”动画 */
   const [labTaskSignal, setLabTaskSignal] = useState(0);
   /** 实验室人员管理里的“新增成员” → 对话式创建智能体 */
@@ -1058,7 +1060,7 @@ export default function App() {
   }, []);
 
   // GSAP：弹窗渐显、抽屉滑入、开场白、toast
-  const dialogKey = `${loginOpen}|${newGroupOpen}|${findColleaguesOpen}|${inviteExternalOpen}|${!!taskDialog}|${!!permissionReq}|${!!formReq}|${!!renameTarget}|${!!selectedCitation}|${!!ocSetup}|${manualOpen}`;
+  const dialogKey = `${loginOpen}|${newGroupOpen}|${findColleaguesOpen}|${inviteExternalOpen}|${!!taskDialog}|${chatTasksOpen}|${!!permissionReq}|${!!formReq}|${!!renameTarget}|${!!selectedCitation}|${!!ocSetup}|${manualOpen}`;
   useEffect(() => {
     const overlays = document.querySelectorAll('.overlay');
     animateOverlay((overlays[overlays.length - 1] as HTMLElement) ?? null);
@@ -2940,6 +2942,27 @@ export default function App() {
                 </div>
                 <div className="spacer" />
                 <div className="chip">{runtime || '本地'}</div>
+                {(() => {
+                  const list = tasks.filter((t) => t.conversationId === active.id);
+                  const doing = list.filter((t) => t.status !== 'done').length;
+                  return (
+                    <button
+                      className={`task-bubble ${doing ? 'live' : ''}`}
+                      title={doing ? `${doing} 个任务进行中` : '任务列表'}
+                      onClick={() => {
+                        setChatTasksOpen(true);
+                        void refreshTasks();
+                      }}
+                    >
+                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+                        <path d="M9 5h9M9 12h9M9 19h9" />
+                        <path d="M4 5.5 5.2 6.7 7 4.6M4 12.5l1.2 1.2L7 11.6M4 19.5l1.2 1.2L7 18.6" />
+                      </svg>
+                      <span>任务</span>
+                      <b>{doing}</b>
+                    </button>
+                  );
+                })()}
                 {active.type === 'group' && (
                   <button className="members-pill" title="成员 / 群聊设置" onClick={() => setDrawerOpen(true)}>
                     <span className="stack">
@@ -3442,6 +3465,18 @@ export default function App() {
           onCancel={() => setTaskDialog(null)}
           onSave={(input) => void saveTask(input)}
           onHireDraft={createAgentFromDraft}
+        />
+      )}
+      {chatTasksOpen && active && (
+        <ChatTasksDialog
+          tasks={tasks.filter((t) => t.conversationId === active.id)}
+          agents={agents}
+          onClose={() => setChatTasksOpen(false)}
+          onToggle={(t) => void toggleTaskDone(t)}
+          onEdit={(t) => {
+            setChatTasksOpen(false);
+            setTaskDialog({ task: t });
+          }}
         />
       )}
       {labCoachOpen && (
