@@ -555,6 +555,18 @@ export async function replyForm(formID: string, answer: Record<string, unknown>)
   if (!res.ok) throw new Error('表单回复失败');
 }
 
+/* ---------- 待处理的提问 / 审批（重连后补拉） ---------- */
+
+export interface PendingInteraction {
+  forms: Array<{ formID: string; conversationId: string; agentId: string; messageId?: string; title: string; fields: FormField[] }>;
+  permissions: Array<{ requestID: string; conversationId: string; agentId: string; messageId?: string; action: string; resources: string[] }>;
+}
+
+export async function fetchPendingInteractions(): Promise<PendingInteraction> {
+  const r = await getJson<{ data: PendingInteraction }>('/api/pending/interactions');
+  return r.data;
+}
+
 /** 预览文件内容 */
 export async function previewFile(path: string): Promise<{ name: string; path: string; size: number; content?: string; truncated?: boolean; binary?: boolean }> {
   const r = await getJson<{ data: { name: string; path: string; size: number; content?: string; truncated?: boolean; binary?: boolean } }>(

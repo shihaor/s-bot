@@ -127,6 +127,45 @@ app.use('*', cors());
 const dataDir = resolve(process.env.SBOT_DATA_DIR ?? dirname(process.env.SBOT_DB ?? './data/sbot.db'));
 const artifactRoot = join(dataDir, 'artifacts');
 
+/**
+ * 智能体发起、还在等用户回答的提问 / 审批。
+ * 以前只通过「发起这条消息的那条 SSE」推给前端：切走会话、后台任务或刷新页面就看不到了。
+ * 现在存一份在服务端，同时广播到所有客户端，前端重连后还能补拉。
+ */
+interface PendingForm {
+  formID: string;
+  conversationId: string;
+  agentId: string;
+  messageId?: string;
+  title: string;
+  fields: unknown;
+  at: number;
+}
+interface PendingPermission {
+  requestID: string;
+  conversationId: string;
+  agentId: string;
+  messageId?: string;
+  action: string;
+  resources: string[];
+  at: number;
+}
+const pendingForms = new Map<string, PendingForm>();
+const pendingPermissions = new Map<string, PendingPermission>();
+const PENDING_TTL = 30 * 60 * 1000;
+
+function listPendingForms(): PendingForm[] {
+  const now = Date.now();
+  for (const [k, v] of pendingForms) if (now - v.at > PENDING_TTL) pendingForms.delete(k);
+  return [...pendingForms.values()];
+}
+
+function listPendingPermissions(): PendingPermission[] {
+  const now = Date.now();
+  for (const [k, v] of pendingPermissions) if (now - v.at > PENDING_TTL) pendingPermissions.delete(k);
+  return [...pendingPermissions.values()];
+}
+
 const toConfig = (m: ReturnType<typeof getModel>): ModelConfig | null =>
   m ? { baseUrl: m.baseUrl, apiKey: m.apiKey, model: m.model } : null;
 
@@ -412,6 +451,10 @@ app.post('/api/permissions/:requestID', async (c) => {
   const b = await c.req.json().catch(() => ({} as any));
   const decision = b?.decision === 'once' || b?.decision === 'always' || b?.decision === 'reject' ? b.decision : 'reject';
   const ok = resolvePermission(c.req.param('requestID'), decision);
+  if (ok) {
+    pendingPermissions.delete(c.req.param('requestID'));
+    broadcast('permission.resolved', { requestID: c.req.param('requestID') });
+  }
   return c.json({ ok });
 });
 
@@ -420,8 +463,20 @@ app.post('/api/forms/:formID', async (c) => {
   const b = await c.req.json().catch(() => ({} as any));
   const answer = b?.answer && typeof b.answer === 'object' ? b.answer : {};
   const ok = resolveForm(c.req.param('formID'), answer);
+  if (ok) {
+    pendingForms.delete(c.req.param('formID'));
+    broadcast('form.resolved', { formID: c.req.param('formID') });
+  }
   return c.json({ ok });
 });
+
+/** 还没处理的提问 / 审批：前端启动或重连时补拉，避免弹窗丢失 */
+app.get('/api/pending/interactions', (c) => c.json({
+  data: {
+    forms: listPendingForms(),
+    permissions: listPendingPermissions(),
+  },
+}));
 
 /* ---------- 设置 / 运行时安装 / 知识库 ---------- */
 
@@ -4709,27 +4764,29 @@ app.post('/api/conversations/:id/messages', async (c) => {
                 data: JSON.stringify({ id: messageId, agentId, on: ev.on }),
               });
             } else if (ev.type === 'permission') {
-              await stream.writeSSE({
-                event: 'permission.ask',
-                data: JSON.stringify({
-                  agentId,
-                  messageId,
-                  requestID: ev.requestID,
-                  action: ev.action,
-                  resources: ev.resources,
-                }),
-              });
+              const payload = {
+                agentId,
+                messageId,
+                requestID: ev.requestID,
+                action: ev.action,
+                resources: ev.resources,
+                conversationId: id,
+              };
+              pendingPermissions.set(ev.requestID, { ...payload, at: Date.now() });
+              broadcast('permission.ask', payload, id);
+              await stream.writeSSE({ event: 'permission.ask', data: JSON.stringify(payload) });
             } else if (ev.type === 'form') {
-              await stream.writeSSE({
-                event: 'form.ask',
-                data: JSON.stringify({
-                  agentId,
-                  messageId,
-                  formID: ev.formID,
-                  title: ev.title,
-                  fields: ev.fields,
-                }),
-              });
+              const payload = {
+                agentId,
+                messageId,
+                formID: ev.formID,
+                title: ev.title,
+                fields: ev.fields,
+                conversationId: id,
+              };
+              pendingForms.set(ev.formID, { ...payload, at: Date.now() });
+              broadcast('form.ask', payload, id);
+              await stream.writeSSE({ event: 'form.ask', data: JSON.stringify(payload) });
             } else if (ev.type === 'error') {
               if (!full && !sawEvent) {
                 // 一个字都没出、也没动过工具就失败 → 回退到普通模型

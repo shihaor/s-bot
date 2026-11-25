@@ -42,6 +42,7 @@ import {
   replyHumanWait,
   replyPermission,
   replyForm,
+  fetchPendingInteractions,
   previewFile,
   revealFile,
   startPullFile,
@@ -873,6 +874,22 @@ export default function App() {
             deadline: Date.now() + p.seconds * 1000,
           });
           setWaitReply('');
+        } else if (e.type === 'form.ask') {
+          const p = e.data as { formID: string; title: string; fields?: FormField[]; agentId: string };
+          setFormReq({ formID: p.formID, title: p.title, fields: Array.isArray(p.fields) ? p.fields : [], agentId: p.agentId });
+          const who = agents.find((a) => a.id === p.agentId)?.name ?? '智能体';
+          notifyDesktop(`${who} · 需要你确认`, '有表单待填写，切回 S-BOT 处理');
+        } else if (e.type === 'permission.ask') {
+          const p = e.data as { requestID: string; action: string; resources: string[]; agentId: string };
+          setPermissionReq({ requestID: p.requestID, action: p.action, resources: p.resources, agentId: p.agentId });
+          const who = agents.find((a) => a.id === p.agentId)?.name ?? '智能体';
+          notifyDesktop(`${who} · 需要你确认`, '有权限申请待审批，切回 S-BOT 处理');
+        } else if (e.type === 'form.resolved') {
+          const p = e.data as { formID: string };
+          setFormReq((cur) => (cur?.formID === p.formID ? null : cur));
+        } else if (e.type === 'permission.resolved') {
+          const p = e.data as { requestID: string };
+          setPermissionReq((cur) => (cur?.requestID === p.requestID ? null : cur));
         } else if (e.type === 'human.resume') {
           const p = e.data as { runId: string };
           setHumanWait((cur) => (cur?.runId === p.runId ? null : cur));
@@ -914,11 +931,27 @@ export default function App() {
     es.addEventListener('agents', onEvent);
     es.addEventListener('human.wait', onEvent);
     es.addEventListener('human.resume', onEvent);
+    es.addEventListener('form.ask', onEvent);
+    es.addEventListener('permission.ask', onEvent);
+    es.addEventListener('form.resolved', onEvent);
+    es.addEventListener('permission.resolved', onEvent);
     es.addEventListener('p2p.invite', onEvent);
     es.addEventListener('file.progress', onEvent);
     es.addEventListener('file.done', onEvent);
     es.addEventListener('file.failed', onEvent);
     return () => es.close();
+  }, []);
+
+  // 启动时补拉还没处理的提问 / 审批（比如页面刷新或切走会话后留下的）
+  useEffect(() => {
+    void fetchPendingInteractions()
+      .then((p) => {
+        const f = p.forms[0];
+        if (f) setFormReq({ formID: f.formID, title: f.title, fields: Array.isArray(f.fields) ? f.fields : [], agentId: f.agentId });
+        const perm = p.permissions[0];
+        if (perm) setPermissionReq({ requestID: perm.requestID, action: perm.action, resources: perm.resources, agentId: perm.agentId });
+      })
+      .catch(() => { /* ignore */ });
   }, []);
 
   // 启动时静默查一次新版本：有更新才在右上角出现入口
@@ -2269,8 +2302,6 @@ export default function App() {
               resources: e.resources,
               agentId: e.agentId,
             });
-            const who = agents.find((a) => a.id === e.agentId)?.name ?? '智能体';
-            notifyDesktop(`${who} · 需要你确认`, '有权限申请待审批，切回 S-BOT 处理');
           } else if (e.type === 'form.ask') {
             setFormReq({
               formID: e.formID,
@@ -2278,8 +2309,6 @@ export default function App() {
               fields: Array.isArray(e.fields) ? e.fields : [],
               agentId: e.agentId,
             });
-            const who = agents.find((a) => a.id === e.agentId)?.name ?? '智能体';
-            notifyDesktop(`${who} · 需要你确认`, '有表单待填写，切回 S-BOT 处理');
           } else if (e.type === 'human.wait') {
             setHumanWait({
               runId: e.runId,
@@ -2529,6 +2558,19 @@ export default function App() {
           {!isElectron && <div className="winbtns"><i>–</i><i>□</i><i>×</i></div>}
         </div>
       </div>
+
+      {humanWait && humanWait.conversationId !== activeId && (
+        <button
+          className="wait-global"
+          onClick={() => {
+            setView('chat');
+            setActiveId(humanWait.conversationId);
+          }}
+        >
+          <span className="wait-global-dot" />
+          {humanWait.name} 在「{conversations.find((c) => c.id === humanWait.conversationId)?.title ?? '会话'}」等你回复 · 点击去处理
+        </button>
+      )}
 
       <div className="body">
         <nav className="rail">
