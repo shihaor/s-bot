@@ -3724,9 +3724,13 @@ function buildOpencodePrompt(
   beforeAt: number,
   citations: Array<{ n: number; doc: string; text: string }> = [],
 ): string {
-  const recent = listMessages(conv.id, 30)
-    .filter((m) => m.createdAt < beforeAt && m.authorType === 'agent' && m.status === 'done' && m.authorId !== agent.id)
-    .slice(-6);
+  const isGroup = conv.type === 'group';
+  // 私聊不拉别的智能体的发言，避免上下文串味
+  const recent = isGroup
+    ? listMessages(conv.id, 30)
+      .filter((m) => m.createdAt < beforeAt && m.authorType === 'agent' && m.status === 'done' && m.authorId !== agent.id)
+      .slice(-6)
+    : [];
 
   const context = recent
     .map((m) => `${senderName(conv, m)}：${m.text}`)
@@ -3736,18 +3740,24 @@ function buildOpencodePrompt(
     ? citations.map((c) => `[${c.n}] ${c.doc}：${c.text}`).join('\n')
     : '';
 
-  const humans = conv.members
-    .filter((m) => m.memberType === 'human')
-    .map((m) => `${m.name}${m.role ? `（${m.role}）` : ''}`);
+  const humans = isGroup
+    ? conv.members
+      .filter((m) => m.memberType === 'human')
+      .map((m) => `${m.name}${m.role ? `（${m.role}）` : ''}`)
+    : [];
 
   const mentionedSelf = new RegExp(`@\\s*${agent.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`).test(text) || text.includes(agent.name);
   const persona = [
     `你是${agent.name}，${agent.role}。`,
     agent.systemPrompt,
-    '你在一个多人会话里，成员包括用户和其他智能体。只代表你自己发言，不要替别人说话，不要在开头加自己的名字。',
-    humans.length ? `群里还有真人同事：${humans.join('、')}。需要拍板时可以用 @名字 征求他们的意见。` : '',
-    `这条消息${mentionedSelf ? '点名了你，请务必回应' : '没有点名你，你可以自己判断要不要接话；如果与你的职责无关，可以简短说明不参与，不要硬接话'}。`,
-    '如果这件事需要别的智能体接手（比如你只出 SQL/方案、需要别人执行或评审），就在句末 @ 那个智能体的名字，把交接说清楚，不要只丢一句结论就没了。',
+    isGroup
+      ? '你在一个多人会话里，成员包括用户和其他智能体。只代表你自己发言，不要替别人说话，不要在开头加自己的名字。'
+      : '你在和用户一对一私聊，只回答用户本人的问题。不要提及其他智能体，也不要 @ 别人。',
+    isGroup && humans.length ? `群里还有真人同事：${humans.join('、')}。需要拍板时可以用 @名字 征求他们的意见。` : '',
+    isGroup
+      ? `这条消息${mentionedSelf ? '点名了你，请务必回应' : '没有点名你，你可以自己判断要不要接话；如果与你的职责无关，可以简短说明不参与，不要硬接话'}。`
+      : '用户直接发消息给你，请回应。',
+    isGroup ? '如果这件事需要别的智能体接手（比如你只出 SQL/方案、需要别人执行或评审），就在句末 @ 那个智能体的名字，把交接说清楚，不要只丢一句结论就没了。' : '',
     '根据问题需要给足细节，不要为了「简短」而省略关键判断。只有用户只是简单寒暄/指示（比如「以后大家听我安排」）时才简短确认；要你出方案、给判断、看代码时，该展开就展开，可以写完整代码、长分析和多步操作，不要怕长。',
     refs ? '如果用了下面的资料，请在句末用 [1][2] 这样的角标标出来。' : '',
   ].filter(Boolean).join('\n');
@@ -3759,9 +3769,7 @@ function buildOpencodePrompt(
     persona,
     ...(memory ? ['', memory] : []),
     ...(servers ? ['', servers] : []),
-    '',
-    `【${conv.type === 'group' ? '群聊' : '对话'}最近的发言】`,
-    context || '（还没有）',
+    ...(isGroup ? ['', '【群聊最近的发言】', context || '（还没有）'] : []),
     '',
     '【用户刚刚说】',
     text || '（发了附件）',
@@ -4763,7 +4771,8 @@ app.post('/api/conversations/:id/messages', async (c) => {
               references: citations.length
                 ? citations.map((c) => `[${c.n}] ${c.doc}：${c.text}`).join('\n')
                 : undefined,
-              humanNames: roundTargets.indexOf(agentId) === 0
+              group: conv.type === 'group',
+              humanNames: conv.type === 'group' && roundTargets.indexOf(agentId) === 0
                 ? conv.members
                     .filter((m) => m.memberType === 'human')
                     .map((m) => ({ name: m.name, simulated: !!getHuman(m.memberId)?.simulated }))
