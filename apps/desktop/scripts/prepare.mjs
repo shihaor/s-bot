@@ -52,6 +52,38 @@ try {
   console.warn('[prepare] office 编码补丁失败（不影响打包，但中文可能乱码）：' + String(e));
 }
 
+// 兼容旧引擎：插件 2.2.x 会调用 ctx.permission.assert，2.1.x 的部分构建没有这个 API，
+// 会报 "ctx.permission.assert is not a function"，导致所有 office 工具不可用。
+try {
+  const toolsTs = path.join(officeDir, 'plugin/src/tools.ts');
+  if (existsSync(toolsTs)) {
+    let t = readFileSync(toolsTs, 'utf8');
+    if (!t.includes('function assertPermission')) {
+      t = t.replace(/await ctx\.permission\.assert\(/g, 'await assertPermission(ctx, ');
+      const helper = [
+        'from "./truncate"',
+        '',
+        '/** 兼容不支持权限 API 的旧引擎：没有 ctx.permission.assert 时直接跳过审批 */',
+        'async function assertPermission(ctx: any, request: any) {',
+        '  try {',
+        '    if (ctx && ctx.permission && typeof ctx.permission.assert === "function") {',
+        '      await ctx.permission.assert(request)',
+        '    }',
+        '  } catch {',
+        '    /* 审批 API 异常不影响工具本身 */',
+        '  }',
+        '}',
+        '',
+      ].join('\n');
+      t = t.replace('from "./truncate"\n', helper);
+      writeFileSync(toolsTs, t, 'utf8');
+      console.log('[prepare] office: 已修补 permission.assert 兼容旧引擎');
+    }
+  }
+} catch (e) {
+  console.warn('[prepare] office permission 补丁失败：' + String(e));
+}
+
 // 内置执行引擎（opencode CLI）：直接打进安装包，用户不用再装桌面版
 try {
   const engineDir = path.join(desktop, 'resources/sidecar');

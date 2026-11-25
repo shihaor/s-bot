@@ -67,13 +67,15 @@ function pathCandidates(): string[] {
   const add = (p?: string | null) => { if (p) list.push(p); };
   add(process.env.SBOT_OPENCODE_BIN);
   add(getSettings().opencodeBin);
+  // 安装包内置的引擎优先于数据目录里旧版本下载的 sidecar：
+  // 旧引擎可能缺插件 API（例如 ctx.permission.assert），会让 Office 工具全部报错
+  const resourcesPath = (process as unknown as { resourcesPath?: string }).resourcesPath;
+  if (resourcesPath) add(join(resourcesPath, 'sidecar', exeName));
   add(join(sidecarDir, exeName));
   // 开发态：仓库根目录的 node_modules
   add(resolve(process.cwd(), 'node_modules/@opencode/cli/bin', exeName));
   add(resolve(process.cwd(), '../../node_modules/@opencode/cli/bin', exeName));
   add(resolve(process.cwd(), '../node_modules/@opencode/cli/bin', exeName));
-  const resourcesPath = (process as unknown as { resourcesPath?: string }).resourcesPath;
-  if (resourcesPath) add(join(resourcesPath, 'sidecar', exeName));
 
   const pathSep = isWin ? ';' : ':';
   for (const dir of (process.env.PATH ?? '').split(pathSep)) {
