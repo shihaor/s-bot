@@ -86,6 +86,7 @@ import {
   importSkill,
   installFromZip,
   listOpencodeModels,
+  listEnginePlugins,
   listSkills,
   openDataDir,
   resetBinaryCache,
@@ -464,6 +465,8 @@ app.post('/api/browser/open-dir', (c) => c.json({ data: { ok: openBrowserDir() }
 /* ---------- Office 工具（docx/pptx，不用 LibreOffice 渲染） ---------- */
 
 app.get('/api/office/status', (c) => c.json({ data: officeStatus() }));
+
+app.get('/api/office/engine-plugins', async (c) => c.json({ data: await listEnginePlugins() }));
 
 app.post('/api/office/install', (c) => {
   const result = installOffice();

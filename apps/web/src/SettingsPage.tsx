@@ -276,7 +276,6 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onConfirm 
       setBrowserCmd(s.browserMcpCommand ?? '');
       setBrowserDir(s.browserMcpDir ?? '');
       setBrowserPath(s.browserPath ?? '');
-      void fetchOfficeStatus().then(setOffice).catch(() => { /* ignore */ });
       setOcStatus(oc);
       void fetchSbotReportStatus().then(setSbotStatus).catch(() => { /* ignore */ });
     } catch (e) {
@@ -460,6 +459,11 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onConfirm 
     }, 3000);
     return () => window.clearInterval(timer);
   }, [docKb, docs]);
+
+  useEffect(() => {
+    // 单独取，不跟 opencode 状态绑定（检测引擎可能要等引擎启动，别拖慢 Office 卡片）
+    void fetchOfficeStatus().then(setOffice).catch(() => { /* ignore */ });
+  }, []);
 
   useEffect(() => {
     void refresh();

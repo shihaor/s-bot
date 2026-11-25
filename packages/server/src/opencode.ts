@@ -596,15 +596,21 @@ function writeConfig(preferred?: ModelInfo | null) {
     if (!Object.keys(config.mcp as any).length) delete config.mcp;
   }
 
-  // Office 工具：开关打开时把插件目录注册给引擎
+  // Office 工具：开关打开时把插件目录注册给引擎。
+  // 引擎 2.1.x 只认 `plugin`（单数），且本地目录必须写成 `file:` 包规格才会被加载；
+  // 直接写目录路径会被静默忽略，写包名会去 npm 拉旧版本。
   const officePlugin = officePluginDir();
-  const normalize = (p: string) => p.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
-  const plugins = Array.isArray(config.plugins)
-    ? (config.plugins as string[]).filter((p) => normalize(String(p)) !== normalize(officePlugin))
-    : [];
-  if (getSettings().officeEnabled) plugins.push(officePlugin);
-  if (plugins.length) config.plugins = plugins;
-  else delete config.plugins;
+  const spec = `file:${officePlugin.replace(/\\/g, '/')}`;
+  const normalize = (p: string) => String(p).replace(/\\/g, '/').replace(/^file:/i, '').replace(/\/+$/, '').toLowerCase();
+  const sameEntry = (p: string) => normalize(p) === normalize(officePlugin);
+  const merge = (current: unknown, value: string): string[] => {
+    const list = Array.isArray(current) ? (current as string[]).filter((p) => !sameEntry(p)) : [];
+    if (getSettings().officeEnabled) list.push(value);
+    return list;
+  };
+  const plugin = merge(config.plugin, spec);
+  if (plugin.length) config.plugin = plugin;
+  else delete config.plugin;
 
   const json = JSON.stringify(config, null, 2);
   if (json === lastConfig) return;
@@ -624,6 +630,16 @@ export function syncModelConfig(): { count: number; path: string } {
 
 export function resetBinaryCache(): void {
   binCache = undefined;
+}
+
+/** 排错用：读取执行引擎当前加载的插件列表 */
+export async function listEnginePlugins(): Promise<unknown> {
+  if (!client) return { error: '执行引擎还没启动' };
+  try {
+    return await client.plugin.list({});
+  } catch (e) {
+    return { error: String((e as Error).message ?? e) };
+  }
 }
 
 async function waitHealthy(baseUrl: string, authorization: string, timeout = 30000): Promise<boolean> {  const at = Date.now();

@@ -85,9 +85,9 @@ export function installOffice(): { ok: boolean; error?: string; status?: OfficeS
     return { ok: false, error: `安装包缺少内置 Python：${join(dir, 'python', 'python.exe')}` };
   }
 
-  // 1. 技能
-  const skillSrc = join(dir, 'skill', 'SKILL.md');
-  if (existsSync(skillSrc)) {
+  // 1. 技能（优先用单独复制的，缺失时回落到插件自带的）
+  const skillSrc = [join(dir, 'skill', 'SKILL.md'), join(officePluginDir(), 'skill', 'SKILL.md')].find((p) => existsSync(p));
+  if (skillSrc) {
     const target = officeSkillPath();
     mkdirSync(dirname(target), { recursive: true });
     cpSync(skillSrc, target);
