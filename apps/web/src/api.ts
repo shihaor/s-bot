@@ -1189,6 +1189,82 @@ export async function disableOfficeTool(): Promise<OfficeStatus> {
   return body.data ?? (await fetchOfficeStatus());
 }
 
+/* ---------- 网络监控 ---------- */
+
+export interface NetStatus {
+  capturing: boolean;
+  packets: number;
+  cycles: number;
+  startedAt?: number;
+  lastError?: string;
+  helperPid?: number;
+  admin: boolean;
+  workDir: string;
+}
+
+export interface NetPacket {
+  id: number;
+  ts: number;
+  len: number;
+  capLen: number;
+  proto: string;
+  src: string;
+  dst: string;
+  sport?: number;
+  dport?: number;
+  pid?: number;
+  process?: string;
+  summary: string;
+}
+
+export interface NetPacketDetail {
+  packet: Omit<NetPacket, 'frame'>;
+  ethernet?: { dstMac: string; srcMac: string; etherType: string };
+  ip?: { version: 4 | 6; src: string; dst: string; ttl?: number; protocol?: string; totalLength?: number; identification?: number; fragment?: string };
+  transport?: Record<string, string | number | string[]>;
+  arp?: Record<string, string>;
+  payload: { offset: number; length: number; hex: string; ascii: string; lines: string[] };
+  hexdump: string[];
+}
+
+export async function fetchNetworkStatus(): Promise<NetStatus> {
+  const r = await getJson<{ data: NetStatus }>('/api/network/status');
+  return r.data;
+}
+
+export async function startNetworkCapture(): Promise<NetStatus> {
+  const res = await apiFetch('/api/network/start', { method: 'POST' });
+  const body = (await res.json().catch(() => ({}))) as { data?: NetStatus; error?: string };
+  if (!res.ok) throw new Error(body.error || '抓包启动失败');
+  return body.data ?? (await fetchNetworkStatus());
+}
+
+export async function stopNetworkCapture(): Promise<NetStatus> {
+  const res = await apiFetch('/api/network/stop', { method: 'POST' });
+  const body = (await res.json().catch(() => ({}))) as { data?: NetStatus; error?: string };
+  if (!res.ok) throw new Error(body.error || '停止抓包失败');
+  return body.data ?? (await fetchNetworkStatus());
+}
+
+export async function clearNetworkPackets(): Promise<NetStatus> {
+  const res = await apiFetch('/api/network/clear', { method: 'POST' });
+  const body = (await res.json().catch(() => ({}))) as { data?: NetStatus; error?: string };
+  if (!res.ok) throw new Error(body.error || '清空失败');
+  return body.data ?? (await fetchNetworkStatus());
+}
+
+export async function fetchNetworkPackets(after: number, limit = 200): Promise<{ packets: NetPacket[]; total: number; lastId: number }> {
+  const r = await getJson<{ data: { packets: NetPacket[]; total: number; lastId: number } }>(
+    `/api/network/packets?after=${after}&limit=${limit}`,
+  );
+  return r.data;
+}
+
+export async function fetchNetworkPacketDetail(id: number): Promise<NetPacketDetail> {
+  const r = await getJson<{ data: NetPacketDetail }>(`/api/network/packets/${id}`);
+  return r.data;
+}
+
 export async function installOpencodeRuntime(url: string): Promise<{
   ok: boolean;
   version?: string;

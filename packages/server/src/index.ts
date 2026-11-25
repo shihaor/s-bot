@@ -107,6 +107,7 @@ import { reporterStatus, reportToCenter, startReporter } from './sbotCenter.js';
 import { browserToolkitInfo, ensureBrowserMcpStarted, openBrowserDir } from './browserMcp.js';
 import { generateAgentKeyPair, runSshCommand, testSshConnection } from './sshTest.js';
 import { installOffice, officeStatus } from './office.js';
+import { clearPackets, listPackets, netStatus, packetDetail, startCapture, stopCapture } from './network.js';
 import { MAX_FILE_BYTES, fileBlobPath, getFileMeta, openFileStream, saveFromResponse, saveUpload } from './files.js';
 import {
   getMattermostStatus,
@@ -482,6 +483,35 @@ app.post('/api/office/disable', (c) => {
   refreshConfig();
   restartSidecar();
   return c.json({ data: officeStatus() });
+});
+
+/* ---------- 网络监控（pktmon，需管理员授权） ---------- */
+
+app.get('/api/network/status', (c) => c.json({ data: netStatus() }));
+
+app.post('/api/network/start', async (c) => {
+  const r = await startCapture();
+  if (!r.ok) return c.json({ error: r.error ?? '抓包启动失败', data: r.status }, 500);
+  return c.json({ data: r.status });
+});
+
+app.post('/api/network/stop', async (c) => c.json({ data: await stopCapture() }));
+
+app.post('/api/network/clear', (c) => {
+  clearPackets();
+  return c.json({ data: netStatus() });
+});
+
+app.get('/api/network/packets', (c) => {
+  const after = Number(c.req.query('after') ?? 0) || 0;
+  const limit = Number(c.req.query('limit') ?? 200) || 200;
+  return c.json({ data: listPackets(after, limit) });
+});
+
+app.get('/api/network/packets/:id', (c) => {
+  const detail = packetDetail(Number(c.req.param('id')));
+  if (!detail) return c.json({ error: '报文不存在或已被清空' }, 404);
+  return c.json({ data: detail });
 });
 
 /* ---------- SSH 终端（Windows 上智能体做不了交互式登录，给用户开个真实终端） ---------- */
