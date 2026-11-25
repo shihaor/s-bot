@@ -90,6 +90,7 @@ import {
   listSkills,
   openDataDir,
   resetBinaryCache,
+  refreshConfig,
   resetSkillInventory,
   restartSidecar,
   resolveForm,
@@ -471,12 +472,14 @@ app.get('/api/office/engine-plugins', async (c) => c.json({ data: await listEngi
 app.post('/api/office/install', (c) => {
   const result = installOffice();
   if (!result.ok) return c.json({ error: result.error ?? '安装失败', data: result.status }, 500);
+  refreshConfig();
   restartSidecar();
   return c.json({ data: result.status });
 });
 
 app.post('/api/office/disable', (c) => {
   saveSettings({ officeEnabled: false });
+  refreshConfig();
   restartSidecar();
   return c.json({ data: officeStatus() });
 });

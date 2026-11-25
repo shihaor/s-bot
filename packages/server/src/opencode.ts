@@ -632,6 +632,12 @@ export function resetBinaryCache(): void {
   binCache = undefined;
 }
 
+/** 设置变更后立即重写引擎配置（不用等下次启动） */
+export function refreshConfig(): void {
+  lastConfig = '';
+  writeConfig();
+}
+
 /** 排错用：读取执行引擎当前加载的插件列表 */
 export async function listEnginePlugins(): Promise<unknown> {
   if (!client) return { error: '执行引擎还没启动' };
