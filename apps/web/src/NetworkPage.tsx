@@ -185,15 +185,15 @@ export default function NetworkPage({ onToast }: Props) {
       </div>
 
       <div className="net-table">
-        <div className="net-row net-header">
-          <span>时间</span>
-          <span>进程</span>
-          <span>协议</span>
-          <span>源</span>
-          <span>目的</span>
-          <span className="r">包大小</span>
-        </div>
         <div className="net-body">
+          <div className="net-row net-header">
+            <span>时间</span>
+            <span>进程</span>
+            <span>协议</span>
+            <span>源</span>
+            <span>目的</span>
+            <span className="r">包大小</span>
+          </div>
           {visible.length === 0 ? (
             <div className="net-empty">
               {status?.capturing ? '还没有报文，稍等一下…' : '点「开始抓包」后这里会列出经过本机的网络报文'}
