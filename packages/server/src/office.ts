@@ -91,6 +91,12 @@ export function installOffice(): { ok: boolean; error?: string; status?: OfficeS
     const target = officeSkillPath();
     mkdirSync(dirname(target), { recursive: true });
     cpSync(skillSrc, target);
+    // 补一条 Windows 权限约定：写到受保护目录会被系统拒绝，看起来像“没权限调用工具”
+    try {
+      const text = readFileSync(target, 'utf8');
+      const note = '\n\n## S-BOT 约定\n- 生成/修改的文件默认保存到当前会话工作区（当前目录）或用户文档目录；不要写到 Program Files、C:\\ 根目录、其他用户目录等需要管理员权限的位置。\n- 如果写入失败并提示 Permission denied / 拒绝访问，先换到工作区路径重试，再向用户说明是文件位置没有写权限。\n';
+      if (!text.includes('## S-BOT 约定')) writeFileSync(target, text + note, 'utf8');
+    } catch { /* ignore */ }
   }
 
   // 2. venv
