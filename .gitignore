@@ -15,3 +15,7 @@ node_modules/
 
 # Office 工具二进制资源（Python/wheels/插件，构建时从离线包获取）
 apps/desktop/resources/office/
+
+# 内置执行引擎（构建时从 node_modules 复制，体积大不入库）
+apps/desktop/resources/sidecar/opencode.exe
+

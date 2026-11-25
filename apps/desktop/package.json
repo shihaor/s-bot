@@ -1,6 +1,6 @@
 {
   "name": "@sbot/desktop",
-  "version": "0.2.36",
+  "version": "0.2.37",
   "private": true,
   "type": "module",
   "main": "dist/main.js",
@@ -39,6 +39,10 @@
       {
         "from": "resources/office",
         "to": "office"
+      },
+      {
+        "from": "resources/sidecar",
+        "to": "sidecar"
       },
       {
         "from": "../../CHANGELOG.md",

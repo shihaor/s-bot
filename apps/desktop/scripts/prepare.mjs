@@ -1,5 +1,5 @@
 import { execSync } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as esbuild from 'esbuild';
@@ -50,6 +50,27 @@ try {
   }
 } catch (e) {
   console.warn('[prepare] office 编码补丁失败（不影响打包，但中文可能乱码）：' + String(e));
+}
+
+// 内置执行引擎（opencode CLI）：直接打进安装包，用户不用再装桌面版
+try {
+  const engineDir = path.join(desktop, 'resources/sidecar');
+  mkdirSync(engineDir, { recursive: true });
+  const engineSrc = path.join(repo, 'node_modules/@opencode/cli-windows-x64/bin/opencode.exe');
+  if (existsSync(engineSrc)) {
+    const engineDst = path.join(engineDir, 'opencode.exe');
+    const changed = !existsSync(engineDst) || statSync(engineDst).size !== statSync(engineSrc).size;
+    if (changed) {
+      copyFileSync(engineSrc, engineDst);
+      console.log(`[prepare] 已内置执行引擎 opencode.exe（${(statSync(engineDst).size / 1024 / 1024).toFixed(0)} MB）`);
+    } else {
+      console.log('[prepare] 内置执行引擎已是最新');
+    }
+  } else {
+    console.warn('[prepare] 警告：找不到 node_modules/@opencode/cli-windows-x64，安装包将不含执行引擎');
+  }
+} catch (e) {
+  console.warn('[prepare] 内置执行引擎复制失败：' + String(e));
 }
 
 console.log('[prepare] build web');
