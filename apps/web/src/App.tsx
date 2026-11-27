@@ -754,6 +754,10 @@ export default function App() {
   const dmAgentTasks = dmAgent
     ? tasks.filter((t) => t.assigneeId === dmAgent.memberId && t.status !== 'done')
     : [];
+  /** 顶栏任务气泡：本会话的任务 + 私聊里指派给这个智能体的任务 */
+  const headerTasks = active
+    ? tasks.filter((t) => t.conversationId === active.id || (!!dmAgent && t.assigneeId === dmAgent.memberId))
+    : [];
   /** 当前会话是不是跨机 P2P：只有这种会话才需要把附件传到本机文件中心 */
   const p2pActive = !!(active && (active.p2pGroupId || active.p2pHostId));
   const filePercent = fileJob && fileJob.total > 0
@@ -2751,7 +2755,11 @@ export default function App() {
             <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><path d="M7 18h10a4 4 0 0 0 .6-7.96A6 6 0 0 0 6 9.5 4.5 4.5 0 0 0 7 18z" /><path d="M12 11v5M9.8 13.2 12 11l2.2 2.2" /></svg>
           </button>
           <div className="spacer" />
-          <button className={`rail-btn ${view === 'settings' ? 'active' : ''}`} title="设置" onClick={() => setView('settings')}>
+          <button
+            className={`rail-btn ${view === 'settings' ? 'active' : ''}`}
+            title={!profile.name || profile.name === '未知' ? '请先修改您的名称' : '设置'}
+            onClick={() => setView('settings')}
+          >
             <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="3" /><path d="M19.4 15a1.6 1.6 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.6 1.6 0 0 0-1.8-.3 1.6 1.6 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1A1.6 1.6 0 0 0 9 19.4a1.6 1.6 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.6 1.6 0 0 0 .3-1.8 1.6 1.6 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1A1.6 1.6 0 0 0 4.6 9a1.6 1.6 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.6 1.6 0 0 0 1.8.3H9a1.6 1.6 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.6 1.6 0 0 0 1 1.5 1.6 1.6 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.6 1.6 0 0 0-.3 1.8V9a1.6 1.6 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.6 1.6 0 0 0-1.5 1z" /></svg>
           </button>
           <div className="me" title={`${profile.name} · 个人资料 / 账号`} onClick={() => setLoginOpen(true)}>
@@ -3192,7 +3200,7 @@ export default function App() {
                 <div className="spacer" />
                 <div className="chip">{runtime || '本地'}</div>
                 {(() => {
-                  const list = tasks.filter((t) => t.conversationId === active.id);
+                  const list = headerTasks;
                   const doing = list.filter((t) => t.status !== 'done').length;
                   return (
                     <button
@@ -3734,7 +3742,7 @@ export default function App() {
       )}
       {chatTasksOpen && active && (
         <ChatTasksDialog
-          tasks={tasks.filter((t) => t.conversationId === active.id)}
+          tasks={headerTasks}
           agents={agents}
           onClose={() => setChatTasksOpen(false)}
           onToggle={(t) => void toggleTaskDone(t)}

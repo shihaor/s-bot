@@ -325,7 +325,7 @@ textarea { font-family: inherit; color: inherit; background: none; border: 0; ou
 .page-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; max-width: 1000px; margin-bottom: 22px; }
 .page-head h2 { font-size: 18px; font-weight: 600; }
 .page-head p { font-size: 12.5px; color: var(--text-dim); margin-top: 4px; }
-.agent-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 14px; max-width: 1000px; }
+.agent-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 14px; }
 .agent-card { background: var(--bg-elev); border: 1px solid var(--border-soft); border-radius: 10px; padding: 16px; cursor: pointer; transition: all 0.15s; }
 .agent-card:hover { border-color: #2c3444; transform: translateY(-1px); }
 .agent-top { display: flex; align-items: center; gap: 11px; margin-bottom: 12px; }
@@ -1539,3 +1539,7 @@ html { transition: background-color 0.16s ease, color 0.16s ease; }
 .chat-outline-list::-webkit-scrollbar-track { background: transparent; }
 .chat-outline-list::-webkit-scrollbar-thumb { background: transparent; border-radius: 4px; }
 .chat-outline:hover .chat-outline-list::-webkit-scrollbar-thumb { background: rgba(140, 150, 170, 0.35); }
+
+/* 智能体库 / 技能库占满内容区 */
+.page.agents .page-head,
+.page.skills .page-head { max-width: none; }
