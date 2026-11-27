@@ -155,10 +155,11 @@ export function startReporter(): void {
   timer.unref?.();
 }
 
-export function reporterStatus(): { configured: boolean; lastReportAt: number; lastError: string; target: string } {
+export function reporterStatus(): { configured: boolean; explicit: boolean; lastReportAt: number; lastError: string; target: string } {
   const settings = getSettings();
   return {
     configured: true,
+    explicit: !!String(settings.sbotCenterUrl ?? '').trim(),
     lastReportAt,
     lastError,
     target: normalizeCenterBase(settings.sbotCenterUrl ?? ''),

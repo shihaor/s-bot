@@ -101,20 +101,10 @@ export default function Home({
         <div className="greet">
           <div>
             <h1>{greet}，{userName ?? (localName && localName !== '未知' ? localName : '朋友')}</h1>
-            <p>{userName ? '和同事、智能体一起把事做完。' : '还没登录。现在可以先用 AI 干活，登录后能拉同事一起。'}</p>
+            <p>和同事、智能体一起把事做完。</p>
           </div>
           <div className="day">{date}</div>
         </div>
-
-        {!userName && (
-          <div className="home-banner">
-            <div>
-              <div className="bt">登录后可以邀请同事一起协作</div>
-              <div className="bd">发现同事 · 拉真人进群 · 多端同步</div>
-            </div>
-            <button className="btn primary" onClick={onInvite}>登录 / 邀请同事</button>
-          </div>
-        )}
 
         <div className="quick-grid">
           <button className="quick" onClick={onNewGroup}>

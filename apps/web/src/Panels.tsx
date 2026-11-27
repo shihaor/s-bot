@@ -198,16 +198,12 @@ const PROFILE_COLORS = ['#5B8CFF', '#3DDC97', '#F5A524', '#C77DFF', '#FF7A9C', '
 const STATUS_LABEL: Record<LocalProfile['status'], string> = { online: '在线', busy: '忙碌', away: '离开' };
 
 export function LoginDialog({
-  user,
   profile,
   onClose,
-  onLogout,
   onSaveProfile,
 }: {
-  user: { name: string; role: string; initial: string } | null;
   profile: LocalProfile;
   onClose: () => void;
-  onLogout: () => void;
   onSaveProfile: (next: LocalProfile) => void;
 }) {
   const [editing, setEditing] = useState(false);
@@ -237,7 +233,7 @@ export function LoginDialog({
       <div className="sheet profile-sheet">
         <div className="sheet-head">
           <h3>我</h3>
-          <p>本地身份用于内网发现和聊天；登录后解锁云端服务。</p>
+          <p>本地身份用于内网发现和聊天，资料只存在这台电脑。</p>
         </div>
 
         <div className="sheet-body">
@@ -258,41 +254,6 @@ export function LoginDialog({
               <div className="profile-local">
                 <b>本地身份</b>
                 <span>局域网可发现 · 资料只存在这台电脑</span>
-              </div>
-
-              <div className="profile-cloud">
-                <div className="profile-cloud-head">
-                  <b>{user ? '云端账号' : '登录享受更多服务'}</b>
-                  <span>{user ? `已登录：${user.name}` : '不登录也能继续用本地和内网功能'}</span>
-                </div>
-                <div className="cloud-list">
-                  {['云端智能体库', '跨设备同步', '团队通讯录'].map((item) => (
-                    <div key={item} className="cloud-row">
-                      <span>{item}</span>
-                      <em>即将上线</em>
-                    </div>
-                  ))}
-                </div>
-
-                {user ? (
-                  <div className="profile-account">
-                    <span>{user.name} · {user.role}</span>
-                    <button className="btn" onClick={onLogout}>退出登录</button>
-                  </div>
-                ) : (
-                  <>
-                    <div className="profile-actions">
-                      <button
-                        className="btn primary"
-                        onClick={() => setError('XABP OIDC 登录还在接入中，当前继续使用本地身份')}
-                      >
-                        使用 XABP OIDC 登录
-                      </button>
-                    </div>
-                    {error && <div className="profile-error">{error}</div>}
-                    <p className="profile-hint">全局登录后续统一走 XABP 服务的 OIDC 模式；当前先使用本地身份。</p>
-                  </>
-                )}
               </div>
             </>
           ) : (

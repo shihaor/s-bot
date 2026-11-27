@@ -103,7 +103,6 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onConfirm 
   const [modelIdOptions, setModelIdOptions] = useState<string[] | null>(null);
   const [modelIdBusy, setModelIdBusy] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [mode, setMode] = useState<'local' | 'remote'>(() => (localStorage.getItem('sbot.server') ? 'remote' : 'local'));
   const [testMsg, setTestMsg] = useState<Record<string, string>>({});
 
   const [settings, setSettings] = useState<AppSettingsData | null>(null);
@@ -139,9 +138,6 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onConfirm 
   const [ocModelsBusy, setOcModelsBusy] = useState(false);
   const [ocModelsOpen, setOcModelsOpen] = useState(false);
   const [ocPicked, setOcPicked] = useState<Set<string>>(new Set());
-  const [serverUrl, setServerUrl] = useState(localStorage.getItem('sbot.server') ?? '');
-  const [serverBusy, setServerBusy] = useState(false);
-  const [serverErr, setServerErr] = useState('');
   const [theme, setTheme] = useState<ThemeMode>(getThemeMode());
   const [mmUrl, setMmUrl] = useState('');
   const [mmToken, setMmToken] = useState('');
@@ -592,53 +588,13 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onConfirm 
     setTestMsg((s) => ({ ...s, [m.id]: r.ok ? `连接成功 · ${r.ms}ms` : `失败：${r.error ?? r.status}` }));
   }
 
-  const isRemote = mode === 'remote' || !!localStorage.getItem('sbot.server');
-
-  /** 连接前先确认对方确实是 S-BOT 服务，避免把技术组件中心/其它后端当成 S-BOT 导致全部列表失效 */
-  async function connectServer() {
-    setServerErr('');
-    let url = serverUrl.trim().replace(/\/+$/, '');
-    if (!url) {
-      localStorage.removeItem('sbot.server');
-      location.reload();
-      return;
-    }
-    if (!/^https?:\/\//i.test(url)) url = `http://${url}`;
-    setServerBusy(true);
-    try {
-      const res = await fetch(`${url}/api/health`, { signal: AbortSignal.timeout(5000) });
-      const body = await res.json().catch(() => null);
-      if (!res.ok || !body || body.ok !== true) {
-        // 常见误填：把技术组件中心（/item/sbot/...）当成 S-BOT 服务
-        let looksLikeCenter = false;
-        try {
-          const probe = await fetch(`${url}/item/sbot/terminal/listAll`, {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: '{"startPage":1,"limit":1}',
-            signal: AbortSignal.timeout(4000),
-          });
-          const pj = await probe.json().catch(() => null);
-          looksLikeCenter = !!pj && (pj.code !== undefined || pj.success !== undefined);
-        } catch { /* ignore */ }
-        setServerErr(looksLikeCenter
-          ? '这是 S-BOT 服务端的地址。上报服务端在下面的「服务端」里配置，这里只填另一台 S-BOT。'
-          : '这个地址不是 S-BOT 服务（/api/health 没有返回 ok）。请填另一台 S-BOT 的地址，默认端口 17070。');
-        return;
-      }
-      localStorage.setItem('sbot.server', url);
-      location.reload();
-    } catch {
-      setServerErr('连不上这个地址。确认对方电脑开着 S-BOT、端口没拦，并且地址填的是另一台 S-BOT。');
-    } finally {
-      setServerBusy(false);
-    }
-  }
+  /** 现在只保留本地模式 */
+  const isRemote = false;
 
   return (
     <div className="page settings" ref={settingsPaneRef}>
       <div className="page-head">
-        <div><h2>设置</h2><p>{isRemote ? '服务器模式，配置由服务端管理。' : '本地模式，配置存在本机数据库里。'}</p></div>
+        <div><h2>设置</h2><p>本地模式，配置存在本机数据库里。</p></div>
         <label className="settings-search">
           <span aria-hidden="true">🔍</span>
           <input
@@ -653,48 +609,6 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onConfirm 
             <button className="settings-search-clear" onClick={() => setSettingQuery('')} title="清空">✕</button>
           )}
         </label>
-      </div>
-
-      <div className="set-card">
-        <h3>运行方式</h3>
-        <p className="sub">本地模式数据只在这台电脑上；连接另一台 S-BOT 时，会话和智能体都存到那台机器上。上报给服务端的内容不受这里影响。</p>
-        <div className="mode-switch">
-          <button className={`mode-btn ${mode === 'local' ? 'on' : ''}`} onClick={() => setMode('local')}>
-            <div className="t">本地模式</div><div className="d">SQLite，无需配置数据库</div>
-          </button>
-          <button className={`mode-btn ${mode === 'remote' ? 'on' : ''}`} onClick={() => setMode('remote')}>
-            <div className="t">连接另一台 S-BOT</div><div className="d">多人共用一台 S-BOT 的数据</div>
-          </button>
-        </div>
-        {mode === 'remote' && (
-          <div className="remote-box">
-            <label className="field"><span>服务器地址</span>
-              <input className="input" value={serverUrl} onChange={(e) => setServerUrl(e.target.value)} placeholder="http://10.200.25.71:17070" />
-            </label>
-            <p className="sub" style={{ margin: '6px 0 0' }}>
-              填另一台 S-BOT 的地址（默认端口 17070）。只是把信息上报给服务端，不需要改这里。
-            </p>
-            {serverErr && <p className="sub" style={{ margin: '6px 0 0', color: 'var(--warn)' }}>{serverErr}</p>}
-            <div className="settings-actions">
-              <button
-                className="btn primary"
-                disabled={serverBusy}
-                onClick={() => void connectServer()}
-              >
-                {serverBusy ? '连接中…' : '保存并连接'}
-              </button>
-              <button
-                className="btn"
-                onClick={() => {
-                  localStorage.removeItem('sbot.server');
-                  location.reload();
-                }}
-              >
-                使用本地服务
-              </button>
-            </div>
-          </div>
-        )}
       </div>
 
       <div className="set-card">
@@ -861,7 +775,7 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onConfirm 
         {!ocStatus?.available && ocStatus?.incompatibleOs && (
           <p className="sub" style={{ margin: '8px 0 0', color: 'var(--warn)' }} title={ocStatus.probeError}>
             当前系统缺少 ConPTY（ClosePseudoConsole）：内置执行引擎需要 <b>Windows 10 1809</b> 或 <b>Windows Server 2019</b> 及以上。
-            这台机器上智能体只能用纯模型模式（没有工具）；可以升级系统，或在「运行方式」里连接另一台可用的 S-BOT。
+            这台机器上智能体只能用纯模型模式（没有工具）；建议升级系统后再使用执行引擎。
           </p>
         )}
 

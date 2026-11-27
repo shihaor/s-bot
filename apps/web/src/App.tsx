@@ -646,6 +646,8 @@ export default function App() {
   const [taskDecisions, setTaskDecisions] = useState<Record<string, 'done' | 'todo'>>({});
   const [newGroupOpen, setNewGroupOpen] = useState(false);
   const [loginOpen, setLoginOpen] = useState(false);
+  /** 默认中心地址连不上、且没有单独配置服务端时，提示去设置 */
+  const [centerIssue, setCenterIssue] = useState(false);
   const [p2pInvite, setP2pInvite] = useState<{
     inviteId: string;
     groupId: string;
@@ -977,6 +979,22 @@ export default function App() {
         if (perm) setPermissionReq({ requestID: perm.requestID, action: perm.action, resources: perm.resources, agentId: perm.agentId });
       })
       .catch(() => { /* ignore */ });
+  }, []);
+
+  // 默认中心连不上且没有单独配置服务端时，侧栏提示去设置
+  useEffect(() => {
+    let alive = true;
+    const check = async () => {
+      try {
+        const r = await fetch('/api/sbot/report-status');
+        const j = (await r.json()) as { data?: { explicit?: boolean; lastError?: string } };
+        if (!alive) return;
+        setCenterIssue(!!j.data?.lastError && !j.data?.explicit);
+      } catch { /* ignore */ }
+    };
+    void check();
+    const timer = window.setInterval(check, 15000);
+    return () => { alive = false; window.clearInterval(timer); };
   }, []);
 
   // 启动时静默查一次新版本：有更新才在右上角出现入口
@@ -2980,17 +2998,16 @@ export default function App() {
               <div className="side-empty">没有匹配的会话</div>
             )}
 
-            {!user && (
-              <div className="locked-row" onClick={() => setLoginOpen(true)}>
+            {centerIssue && (
+              <div className="locked-row" onClick={() => setView('settings')}>
                 <div className="lk">
-                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round">
-                    <rect x="4" y="10" width="16" height="10" rx="2" />
-                    <path d="M8 10V7a4 4 0 0 1 8 0v3" />
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M7 18h10a4 4 0 0 0 .6-7.96A6 6 0 0 0 6 9.5 4.5 4.5 0 0 0 7 18z" />
                   </svg>
                 </div>
                 <div>
-                  <div className="t">登录享受更多服务</div>
-                  <div className="s">云端智能体 · 跨设备同步 · 团队通讯录</div>
+                  <div className="t">请配置服务端体验更多服务</div>
+                  <div className="s">默认 10.201.2.38:8085 连接不上，可在设置 → 服务端里填写内网服务端地址</div>
                 </div>
               </div>
             )}
@@ -3648,17 +3665,9 @@ export default function App() {
       )}
       {loginOpen && (
         <LoginDialog
-          user={user}
           profile={profile}
           onSaveProfile={saveLocalProfile}
           onClose={() => setLoginOpen(false)}
-          onLogout={() => {
-            localStorage.removeItem('sbot.user');
-            localStorage.removeItem('sbot.userInfo');
-            setUser(null);
-            setLoginOpen(false);
-            showToast('已退出登录，本地身份和内网发现继续可用');
-          }}
         />
       )}
       {findColleaguesOpen && (
