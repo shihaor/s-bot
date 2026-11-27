@@ -720,6 +720,14 @@ export default function App() {
     reject: (e: Error) => void;
   }>());
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const msgWrapRef = useRef<HTMLDivElement | null>(null);
+  /** 用户是否停留在底部：是的话新消息自动跟随，否则不打扰阅读 */
+  const stickBottom = useRef(true);
+  /** 已经定位过底部的会话（消息加载完成后再定位，避免 activeId 早就设置好但消息晚到） */
+  const positionedConv = useRef<string | null>(null);
+  /** 屏幕够宽时，在左侧空白处显示对话目录 */
+  const [outlineOn, setOutlineOn] = useState(false);
+  const [outlineActive, setOutlineActive] = useState<string | null>(null);
 
   const active = useMemo(
     () => conversations.find((c) => c.id === activeId) ?? null,
@@ -1240,9 +1248,116 @@ export default function App() {
     };
   }, [activeId]);
 
+  /** 对话目录：只列用户自己发的问题，点一下跳到那条消息 */
+  const outlineItems = useMemo(
+    () => messages
+      .filter((m) => m.authorType === 'user' || (m.authorType === 'human' && m.authorId === user?.id))
+      .map((m) => ({
+        id: m.id,
+        text: ((m.text || '').replace(/\s+/g, ' ').trim() || '（附件）').slice(0, 60),
+      })),
+    [messages, user?.id],
+  );
+
+  // 聊天区比消息列宽 1.5 倍以上时，左侧空白足够放目录
   useEffect(() => {
-    if (scrollRef.current) scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
+    let raf = 0;
+    let tries = 0;
+    let ro: ResizeObserver | null = null;
+    let timer = 0;
+    const attempt = () => {
+      const el = scrollRef.current;
+      const wrap = msgWrapRef.current;
+      if (!el || !wrap) {
+        if (tries++ < 90) raf = requestAnimationFrame(attempt);
+        return;
+      }
+      const update = () => {
+        const wrapWidth = wrap.clientWidth || Math.min(el.clientWidth, 980);
+        setOutlineOn(el.clientWidth > wrapWidth * 1.5);
+      };
+      update();
+      ro = new ResizeObserver(update);
+      ro.observe(el);
+      ro.observe(wrap);
+      timer = window.setTimeout(update, 300);
+    };
+    attempt();
+    return () => {
+      cancelAnimationFrame(raf);
+      window.clearTimeout(timer);
+      ro?.disconnect();
+    };
+  }, [activeId, view, messages.length, !!active]);
+
+  // 滚动时高亮当前所在的目录项
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el || !outlineOn) return;
+    let raf = 0;
+    const update = () => {
+      raf = 0;
+      const top = el.getBoundingClientRect().top + 120;
+      let current: string | null = null;
+      for (const item of outlineItems) {
+        const node = document.getElementById(`m-${item.id}`);
+        if (!node) continue;
+        if (node.getBoundingClientRect().top <= top) current = item.id;
+      }
+      setOutlineActive(current);
+    };
+    update();
+    const onScroll = () => { if (!raf) raf = requestAnimationFrame(update); };
+    el.addEventListener('scroll', onScroll, { passive: true });
+    return () => {
+      el.removeEventListener('scroll', onScroll);
+      if (raf) cancelAnimationFrame(raf);
+    };
+  }, [outlineOn, outlineItems, activeId]);
+
+  useEffect(() => {
+    if (!stickBottom.current) return;
+    const el = scrollRef.current;
+    if (!el) return;
+    const jump = () => { el.scrollTop = el.scrollHeight; };
+    jump();
+    const raf = requestAnimationFrame(() => { jump(); requestAnimationFrame(jump); });
+    return () => cancelAnimationFrame(raf);
   }, [messages, streaming?.text]);
+
+  // 打开会话时强制回到最新消息（历史加载完后布局会变，补两帧再拉一次）
+  useEffect(() => {
+    if (!activeId) {
+      positionedConv.current = null;
+      return;
+    }
+    if (!messages.length) return;
+    if (positionedConv.current === activeId) return;
+    let raf = 0;
+    let tries = 0;
+    let t1 = 0;
+    let t2 = 0;
+    const attempt = () => {
+      const el = scrollRef.current;
+      if (!el) {
+        if (tries++ < 90) raf = requestAnimationFrame(attempt);
+        return;
+      }
+      positionedConv.current = activeId;
+      stickBottom.current = true;
+      const jump = () => { el.scrollTop = el.scrollHeight; };
+      jump();
+      raf = requestAnimationFrame(jump);
+      t1 = window.setTimeout(jump, 80);
+      t2 = window.setTimeout(jump, 260);
+    };
+    attempt();
+    return () => {
+      cancelAnimationFrame(raf);
+      window.clearTimeout(t1);
+      window.clearTimeout(t2);
+    };
+  }, [activeId, messages.length, !!active]);
 
   const groups = conversations.filter((c) => c.type === 'group' && matchQuery(c, searchQuery));
   const dms = conversations.filter(
@@ -2969,6 +3084,30 @@ export default function App() {
             <div className="empty">选一个会话开始</div>
           ) : (
             <>
+              {outlineOn && outlineItems.length > 0 && (
+                <aside className="chat-outline">
+                  <div className="chat-outline-head">
+                    对话目录
+                    <span>{outlineItems.length}</span>
+                  </div>
+                  <div className="chat-outline-list">
+                    {outlineItems.map((item, i) => (
+                      <button
+                        key={item.id}
+                        className={`chat-outline-item ${outlineActive === item.id ? 'on' : ''}`}
+                        title={item.text}
+                        onClick={() => {
+                          stickBottom.current = false;
+                          document.getElementById(`m-${item.id}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                        }}
+                      >
+                        <span className="n">{i + 1}</span>
+                        <span className="t">{item.text}</span>
+                      </button>
+                    ))}
+                  </div>
+                </aside>
+              )}
               <header className="chat-head">
                 <div>
                   <h2>{active.title}</h2>
@@ -3050,7 +3189,14 @@ export default function App() {
                 </div>
               )}
 
-              <div className={`messages ${messages.length === 0 ? 'with-intro' : ''}`} ref={scrollRef}>
+              <div
+                className={`messages ${messages.length === 0 ? 'with-intro' : ''}`}
+                ref={scrollRef}
+                onScroll={(e) => {
+                  const el = e.currentTarget;
+                  stickBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 140;
+                }}
+              >
                 {messages.length === 0 && !isRunning && (
                   <Intro
                     intro={intro}
@@ -3060,7 +3206,7 @@ export default function App() {
                     onStartTask={() => setTaskDialog({ task: null })}
                   />
                 )}
-                <div className="msg-wrap">
+                <div className="msg-wrap" ref={msgWrapRef}>
                   {messages.map((m, i) => {
                     if (m.authorType === 'system') {
                       return <div key={m.id} id={`m-${m.id}`} className="sys-line">{m.text}</div>;
