@@ -1518,3 +1518,13 @@ html { transition: background-color 0.16s ease, color 0.16s ease; }
 .cloud-asset-body h4 { font-size: 12px; margin: 12px 0 6px; color: var(--text); }
 .cloud-asset-body pre { margin: 0; padding: 10px 12px; border-radius: 8px; background: var(--bg-soft); border: 1px solid var(--border-soft); font-size: 11.5px; line-height: 1.6; white-space: pre-wrap; word-break: break-word; color: var(--text-dim); max-height: 46vh; overflow: auto; font-family: inherit; }
 .cloud-asset-note { font-size: 11.5px; color: var(--text-dim); margin: 0 0 4px; white-space: pre-wrap; }
+
+
+/* 私聊里指派给智能体的任务 */
+.dm-tasks { flex: 0 0 auto; padding: 8px 26px 0; display: flex; flex-direction: column; gap: 6px; }
+.dm-task { display: flex; align-items: flex-start; gap: 12px; border: 1px solid rgba(77,155,255,0.35); background: rgba(77,155,255,0.06); border-radius: 10px; padding: 8px 12px; }
+[data-theme="light"] .dm-task { background: rgba(77,155,255,0.08); }
+.dm-task-body { flex: 1; min-width: 0; }
+.dm-task-title { font-size: 12.5px; color: var(--text); }
+.dm-task-desc { font-size: 11.5px; color: var(--text-dim); margin-top: 3px; white-space: pre-wrap; }
+.dm-task-time { font-size: 10.5px; color: var(--text-faint); margin-top: 4px; }

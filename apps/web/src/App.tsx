@@ -139,6 +139,12 @@ function fmtTime(ts: number) {
   return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
 }
 
+function fmtTaskTime(ts: number) {
+  const d = new Date(ts);
+  const p = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
 function celebrate() {
   try {
     const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -741,6 +747,11 @@ export default function App() {
   );
   const aiCount = active ? active.members.filter((m) => m.memberType === 'agent').length : 0;
   const humanCount = active ? active.members.length - aiCount : 0;
+  /** 私聊里指派给这个智能体、还没完成的任务 */
+  const dmAgent = active?.type === 'dm' ? active.members.find((m) => m.memberType === 'agent') : null;
+  const dmAgentTasks = dmAgent
+    ? tasks.filter((t) => t.assigneeId === dmAgent.memberId && t.status !== 'done')
+    : [];
   /** 当前会话是不是跨机 P2P：只有这种会话才需要把附件传到本机文件中心 */
   const p2pActive = !!(active && (active.p2pGroupId || active.p2pHostId));
   const filePercent = fileJob && fileJob.total > 0
@@ -3209,6 +3220,21 @@ export default function App() {
                         </span>
                       ))}
                   </div>
+                </div>
+              )}
+
+              {dmAgentTasks.length > 0 && (
+                <div className="dm-tasks">
+                  {dmAgentTasks.map((t) => (
+                    <div key={t.id} className="dm-task">
+                      <div className="dm-task-body">
+                        <div className="dm-task-title">{t.title}</div>
+                        {t.description?.trim() && <div className="dm-task-desc">{t.description}</div>}
+                        <div className="dm-task-time">指派时间：{fmtTaskTime(t.createdAt)}</div>
+                      </div>
+                      <button className="btn primary" onClick={() => void toggleTaskDone(t)}>完成</button>
+                    </div>
+                  ))}
                 </div>
               )}
 
