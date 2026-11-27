@@ -1282,30 +1282,46 @@ export default function App() {
     return outlineItems.filter((item) => item.text.toLowerCase().includes(q));
   }, [outlineItems, outlineQuery]);
 
-  // 滚动时高亮当前所在的目录项
-  useEffect(() => {
+  // 根据消息滚动位置计算当前所在的目录项
+  const outlineActiveTimer = useRef(0);
+  function computeOutlineActive() {
     const el = scrollRef.current;
     if (!el) return;
-    let raf = 0;
-    const update = () => {
-      raf = 0;
-      const top = el.getBoundingClientRect().top + 120;
-      let current: string | null = null;
-      for (const item of outlineItems) {
-        const node = document.getElementById(`m-${item.id}`);
-        if (!node) continue;
-        if (node.getBoundingClientRect().top <= top) current = item.id;
-      }
-      setOutlineActive(current);
-    };
-    update();
-    const onScroll = () => { if (!raf) raf = requestAnimationFrame(update); };
-    el.addEventListener('scroll', onScroll, { passive: true });
-    return () => {
-      el.removeEventListener('scroll', onScroll);
-      if (raf) cancelAnimationFrame(raf);
-    };
+    const top = el.getBoundingClientRect().top + 120;
+    let current: string | null = null;
+    for (const item of outlineItems) {
+      const node = document.getElementById(`m-${item.id}`);
+      if (!node) continue;
+      if (node.getBoundingClientRect().top <= top) current = item.id;
+    }
+    setOutlineActive(current);
+  }
+
+  useEffect(() => {
+    const timer = window.setTimeout(computeOutlineActive, 80);
+    return () => window.clearTimeout(timer);
   }, [outlineItems, activeId]);
+
+  function scheduleOutlineActive() {
+    if (outlineActiveTimer.current) return;
+    outlineActiveTimer.current = window.setTimeout(() => {
+      outlineActiveTimer.current = 0;
+      computeOutlineActive();
+    }, 60);
+  }
+
+  // 目录跟随聊天滚动：当前条目保持在目录可视范围内
+  useEffect(() => {
+    if (!outlineActive) return;
+    const list = document.querySelector<HTMLElement>('.chat-outline-list');
+    if (!list) return;
+    const el = list.querySelector<HTMLElement>(`[data-outline-id="${outlineActive}"]`);
+    if (!el) return;
+    const top = el.offsetTop;
+    const bottom = top + el.offsetHeight;
+    if (top < list.scrollTop) list.scrollTop = Math.max(0, top - 6);
+    else if (bottom > list.scrollTop + list.clientHeight) list.scrollTop = bottom - list.clientHeight + 6;
+  }, [outlineActive]);
 
   useEffect(() => {
     if (!stickBottom.current) return;
@@ -3121,6 +3137,7 @@ export default function App() {
                     ) : outlineShown.map((item) => (
                       <button
                         key={item.id}
+                        data-outline-id={item.id}
                         className={`chat-outline-item ${outlineActive === item.id ? 'on' : ''}`}
                         title={item.text}
                         onClick={() => {
@@ -3244,6 +3261,7 @@ export default function App() {
                 onScroll={(e) => {
                   const el = e.currentTarget;
                   stickBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 140;
+                  if (outlineOpen) scheduleOutlineActive();
                 }}
               >
                 {messages.length === 0 && !isRunning && (
