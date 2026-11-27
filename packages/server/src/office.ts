@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { getSettings, saveSettings } from './repo.js';
@@ -175,18 +175,33 @@ function tail(text: string, n = 400): string {
   return text.replace(/\s+/g, ' ').trim().slice(-n);
 }
 
-/** 解压资源：优先用系统自带 tar（Win10 1809+），失败再退回 adm-zip */
+/** 解压资源：优先用系统自带 tar（Win10 1809+），失败再退回 adm-zip。
+ *  先解压到临时目录并校验，成功后再整体替换，避免解压失败留下半套文件。 */
 async function extractAssets(zip: string, dir: string): Promise<{ ok: boolean; detail?: string }> {
-  mkdirSync(dir, { recursive: true });
-  const tar = await run('tar', ['-xf', zip, '-C', dir], 300_000);
-  if (tar.code === 0) return { ok: true, detail: '已用 tar 解压' };
-  log('[extract] tar 失败，改用 adm-zip 再试一次…');
+  const tmp = `${dir}.extracting`;
+  rmSync(tmp, { recursive: true, force: true });
+  mkdirSync(tmp, { recursive: true });
+  const valid = () => existsSync(join(tmp, 'plugin', 'package.json')) && existsSync(join(tmp, 'python', 'python.exe'));
+  const swap = () => {
+    rmSync(dir, { recursive: true, force: true });
+    renameSync(tmp, dir);
+  };
+
+  const tar = await run('tar', ['-xf', zip, '-C', tmp], 300_000);
+  if (tar.code === 0 && valid()) {
+    swap();
+    return { ok: true, detail: '已解压' };
+  }
+  log('[extract] tar 解压失败，改用 adm-zip 再试一次…');
   try {
     const mod = await import('adm-zip');
     const AdmZip = (mod as unknown as { default: new (p: string) => { extractAllTo: (to: string, overwrite: boolean) => void } }).default;
-    new AdmZip(zip).extractAllTo(dir, true);
+    new AdmZip(zip).extractAllTo(tmp, true);
+    if (!valid()) throw new Error('解压后缺少 plugin 或 python');
+    swap();
     return { ok: true, detail: '已用 adm-zip 解压' };
   } catch (e) {
+    rmSync(tmp, { recursive: true, force: true });
     return { ok: false, detail: tail(`${tar.out}\n${String(e)}`) };
   }
 }
@@ -244,7 +259,6 @@ export function installOffice(onDone?: () => void): InstallOfficeResult {
       if (!hasPlugin || !hasPython) {
         step('extract', 'running');
         if (zip && existsSync(zip)) {
-          rmSync(dir, { recursive: true, force: true });
           const r = await extractAssets(zip, dir);
           if (!r.ok) {
             step('extract', 'failed', r.detail ?? '解压失败');
