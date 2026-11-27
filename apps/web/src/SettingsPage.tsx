@@ -11,7 +11,9 @@ import {
   fetchBrowserInfo,
   openBrowserDir,
   fetchOfficeStatus,
+  fetchOfficeInstallState,
   installOfficeTool,
+  type OfficeInstallState,
   disableOfficeTool,
   fetchKbStatus,
   fetchImportableModels,
@@ -161,6 +163,7 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onConfirm 
   /* ---- Office 工具 ---- */
   const [office, setOffice] = useState<OfficeStatus | null>(null);
   const [officeBusy, setOfficeBusy] = useState(false);
+  const [officeInstall, setOfficeInstall] = useState<OfficeInstallState | null>(null);
   /* ---- 配置项搜索 ---- */
   const [settingQuery, setSettingQuery] = useState('');
   const settingsPaneRef = useRef<HTMLDivElement>(null);
@@ -284,6 +287,18 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onConfirm 
     } catch (e) {
       onToast(String(e));
     }
+  }
+
+  /** 轮询 Office 安装进度，直到跑完 */
+  async function trackOfficeInstall() {
+    for (let i = 0; i < 900; i++) {
+      const st = await fetchOfficeInstallState().catch(() => null);
+      if (st) setOfficeInstall(st);
+      if (!st || !st.running) break;
+      await new Promise((r) => setTimeout(r, 800));
+    }
+    const s = await fetchOfficeStatus().catch(() => null);
+    if (s) setOffice(s);
   }
 
   async function copyText(text?: string) {
@@ -466,6 +481,13 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onConfirm 
   useEffect(() => {
     // 单独取，不跟 opencode 状态绑定（检测引擎可能要等引擎启动，别拖慢 Office 卡片）
     void fetchOfficeStatus().then(setOffice).catch(() => { /* ignore */ });
+    void fetchOfficeInstallState()
+      .then((st) => {
+        if (!st) return;
+        setOfficeInstall(st);
+        if (st.running) void trackOfficeInstall();
+      })
+      .catch(() => { /* ignore */ });
   }, []);
 
   useEffect(() => {
@@ -1403,18 +1425,36 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onConfirm 
           </b>
         </div>
         <p className="sub" style={{ margin: '8px 0 0' }}>
-          插件：{office?.pluginReady ? '已就绪' : '缺失'} · 内置 Python：{office?.pythonReady ? '已就绪' : '缺失'} · 运行环境：{office?.venvReady ? '已就绪' : '未安装'} · 技能：{office?.skillReady ? '已就绪' : '未安装'}
+          插件：{office?.pluginReady ? '已就绪' : office?.zipReady ? '待解压' : '缺失'} · 内置 Python：{office?.pythonReady ? '已就绪' : '缺失'} · 运行环境：{office?.venvReady ? '已就绪' : '未安装'} · 技能：{office?.skillReady ? '已就绪' : '未安装'}
         </p>
         {office?.error && <p className="sub" style={{ margin: '6px 0 0', color: 'var(--warn)' }}>{office.error}</p>}
+        {officeInstall && (
+          <div className="office-install">
+            {officeInstall.steps.map((s) => (
+              <div key={s.key} className={`office-step ${s.status}`}>
+                <span className="dot" />
+                <span className="label">{s.label}</span>
+                {s.detail && <span className="detail">{s.detail}</span>}
+              </div>
+            ))}
+            {officeInstall.running && officeInstall.log.length > 0 && (
+              <pre className="office-log">{officeInstall.log.slice(-3).join('\n')}</pre>
+            )}
+            {officeInstall.error && <div className="office-error">{officeInstall.error}</div>}
+          </div>
+        )}
         <div className="settings-actions">
           <button
             className="btn primary"
-            disabled={officeBusy}
+            disabled={officeBusy || !!officeInstall?.running}
             onClick={async () => {
               setOfficeBusy(true);
               try {
-                const st = await installOfficeTool();
-                setOffice(st);
+                const r = await installOfficeTool();
+                if (r.status) setOffice(r.status);
+                if (r.install) setOfficeInstall(r.install);
+                onToast('开始安装 Office 工具…');
+                await trackOfficeInstall();
                 onToast('Office 工具已启用（执行引擎正在重启）');
               } catch (e) {
                 onToast(String((e as Error).message ?? e));
@@ -1424,7 +1464,7 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onConfirm 
               }
             }}
           >
-            {officeBusy ? '安装中…' : office?.enabled ? '重新安装' : '加载并安装'}
+            {officeBusy || officeInstall?.running ? '安装中…' : office?.enabled ? '重新安装' : '加载并安装'}
           </button>
           <button
             className="btn"

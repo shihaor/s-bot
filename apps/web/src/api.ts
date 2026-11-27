@@ -1183,7 +1183,30 @@ export interface OfficeStatus {
   pythonReady: boolean;
   venvReady: boolean;
   skillReady: boolean;
+  zipReady?: boolean;
   error?: string;
+}
+
+export interface OfficeInstallStep {
+  key: string;
+  label: string;
+  status: 'pending' | 'running' | 'done' | 'failed';
+  detail?: string;
+}
+
+export interface OfficeInstallState {
+  running: boolean;
+  done: boolean;
+  error?: string;
+  startedAt: number;
+  finishedAt?: number;
+  steps: OfficeInstallStep[];
+  log: string[];
+}
+
+export async function fetchOfficeInstallState(): Promise<OfficeInstallState | null> {
+  const r = await getJson<{ data: OfficeInstallState | null }>('/api/office/install/status');
+  return r.data;
 }
 
 export async function fetchOfficeStatus(): Promise<OfficeStatus> {
@@ -1191,11 +1214,14 @@ export async function fetchOfficeStatus(): Promise<OfficeStatus> {
   return r.data;
 }
 
-export async function installOfficeTool(): Promise<OfficeStatus> {
+export async function installOfficeTool(): Promise<{ status?: OfficeStatus; install?: OfficeInstallState | null }> {
   const res = await apiFetch('/api/office/install', { method: 'POST' });
-  const body = (await res.json().catch(() => ({}))) as { data?: OfficeStatus; error?: string };
+  const body = (await res.json().catch(() => ({}))) as {
+    data?: { status?: OfficeStatus; install?: OfficeInstallState | null };
+    error?: string;
+  };
   if (!res.ok) throw new Error(body.error || '安装失败');
-  return body.data ?? (await fetchOfficeStatus());
+  return body.data ?? { status: await fetchOfficeStatus(), install: null };
 }
 
 export async function disableOfficeTool(): Promise<OfficeStatus> {

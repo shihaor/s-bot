@@ -1,4 +1,4 @@
-import { spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -7,6 +7,9 @@ import { getSettings, saveSettings } from './repo.js';
 /**
  * Office 工具：把随安装包附带的 opencode 插件、Python、wheels 装到本机，
  * 让执行引擎能读写 docx/pptx（不做渲染，不需要 LibreOffice）。
+ *
+ * 安装包只带一个 office.zip：安装 S-BOT 时不用解压几万个小文件，
+ * 用户点「加载并安装」时才解压到用户数据目录并建 venv。
  */
 
 const dataDir = resolve(process.env.SBOT_DATA_DIR ?? dirname(process.env.SBOT_DB ?? './data/sbot.db'));
@@ -27,6 +30,14 @@ export function officePluginDir(): string {
 
 export function officeSkillPath(): string {
   return join(dataDir, 'opencode', 'config', 'opencode', 'skills', 'office-tools', 'SKILL.md');
+}
+
+/** 安装包里的 Office 资源压缩包 */
+export function officeZipPath(): string {
+  const env = (process.env.SBOT_OFFICE_ZIP ?? '').trim();
+  if (env) return env;
+  const resourcesPath = (process as unknown as { resourcesPath?: string }).resourcesPath;
+  return resourcesPath ? join(resourcesPath, 'office.zip') : '';
 }
 
 function venvDir(): string {
@@ -55,12 +66,15 @@ export interface OfficeStatus {
   pythonReady: boolean;
   venvReady: boolean;
   skillReady: boolean;
+  /** 安装包里是否带 office.zip（还没解压） */
+  zipReady: boolean;
   error?: string;
 }
 
 export function officeStatus(): OfficeStatus {
   const dir = officeDir();
   const python = join(dir, 'python', 'python.exe');
+  const zip = officeZipPath();
   const status: OfficeStatus = {
     enabled: getSettings().officeEnabled,
     officeDir: dir,
@@ -69,71 +83,253 @@ export function officeStatus(): OfficeStatus {
     pythonReady: existsSync(python),
     venvReady: venvReady(),
     skillReady: existsSync(officeSkillPath()),
+    zipReady: !!zip && existsSync(zip),
   };
-  if (!status.pluginReady) status.error = `安装包缺少 Office 插件资源：${officePluginDir()}`;
-  else if (!status.pythonReady) status.error = `安装包缺少内置 Python：${python}`;
+  if (!status.pluginReady) {
+    status.error = status.zipReady
+      ? 'Office 资源还没解压：点下面的「加载并安装」会自动释放（约 1 分钟）'
+      : `安装包缺少 Office 插件资源：${officePluginDir()}`;
+  } else if (!status.pythonReady) {
+    status.error = `安装包缺少内置 Python：${python}`;
+  }
   return status;
 }
 
-/** 安装/修复：复制技能、建 venv、装依赖、打开开关 */
-export function installOffice(): { ok: boolean; error?: string; status?: OfficeStatus } {
-  const dir = officeDir();
-  if (!existsSync(join(officePluginDir(), 'package.json'))) {
-    return { ok: false, error: `安装包缺少 Office 插件资源：${officePluginDir()}` };
+/* ---------------- 安装进度 ---------------- */
+
+export interface OfficeInstallStep {
+  key: string;
+  label: string;
+  status: 'pending' | 'running' | 'done' | 'failed';
+  detail?: string;
+}
+
+export interface OfficeInstallState {
+  running: boolean;
+  done: boolean;
+  error?: string;
+  startedAt: number;
+  finishedAt?: number;
+  steps: OfficeInstallStep[];
+  log: string[];
+}
+
+let installState: OfficeInstallState | null = null;
+
+export function officeInstallState(): OfficeInstallState | null {
+  return installState;
+}
+
+function step(key: string, status: OfficeInstallStep['status'], detail?: string): void {
+  if (!installState) return;
+  const s = installState.steps.find((x) => x.key === key);
+  if (!s) return;
+  s.status = status;
+  if (detail !== undefined) s.detail = detail;
+}
+
+function log(line: string): void {
+  if (!installState) return;
+  const text = line.replace(/\r/g, '').trimEnd();
+  if (!text) return;
+  for (const part of text.split('\n')) {
+    installState.log.push(part);
+    if (installState.log.length > 200) installState.log.shift();
   }
-  if (!existsSync(join(dir, 'python', 'python.exe'))) {
-    return { ok: false, error: `安装包缺少内置 Python：${join(dir, 'python', 'python.exe')}` };
+}
+
+function run(cmd: string, args: string[], timeoutMs: number): Promise<{ code: number; out: string }> {
+  return new Promise((resolvePromise) => {
+    let out = '';
+    let finished = false;
+    const child = spawn(cmd, args, { windowsHide: true });
+    const timer = setTimeout(() => {
+      if (finished) return;
+      finished = true;
+      try { child.kill(); } catch { /* ignore */ }
+      resolvePromise({ code: -1, out: out + '\n（超时）' });
+    }, timeoutMs);
+    const onData = (d: Buffer) => {
+      const text = d.toString('utf8');
+      out += text;
+      log(text);
+    };
+    child.stdout?.on('data', onData);
+    child.stderr?.on('data', onData);
+    child.once('error', (e) => {
+      if (finished) return;
+      finished = true;
+      clearTimeout(timer);
+      resolvePromise({ code: -1, out: out + '\n' + String(e) });
+    });
+    child.once('exit', (code) => {
+      if (finished) return;
+      finished = true;
+      clearTimeout(timer);
+      resolvePromise({ code: code ?? 0, out });
+    });
+  });
+}
+
+function tail(text: string, n = 400): string {
+  return text.replace(/\s+/g, ' ').trim().slice(-n);
+}
+
+/** 解压资源：优先用系统自带 tar（Win10 1809+），失败再退回 adm-zip */
+async function extractAssets(zip: string, dir: string): Promise<{ ok: boolean; detail?: string }> {
+  mkdirSync(dir, { recursive: true });
+  const tar = await run('tar', ['-xf', zip, '-C', dir], 300_000);
+  if (tar.code === 0) return { ok: true, detail: '已用 tar 解压' };
+  log('[extract] tar 失败，改用 adm-zip 再试一次…');
+  try {
+    const mod = await import('adm-zip');
+    const AdmZip = (mod as unknown as { default: new (p: string) => { extractAllTo: (to: string, overwrite: boolean) => void } }).default;
+    new AdmZip(zip).extractAllTo(dir, true);
+    return { ok: true, detail: '已用 adm-zip 解压' };
+  } catch (e) {
+    return { ok: false, detail: tail(`${tar.out}\n${String(e)}`) };
+  }
+}
+
+export interface InstallOfficeResult {
+  ok: boolean;
+  started: boolean;
+  error?: string;
+  state?: OfficeInstallState | null;
+  status?: OfficeStatus;
+}
+
+/** 安装/修复（异步）：解压资源 → 复制技能 → 建 venv → 装依赖 → 校验 → 打开开关 */
+export function installOffice(onDone?: () => void): InstallOfficeResult {
+  if (installState?.running) {
+    return { ok: true, started: false, state: installState, status: officeStatus() };
   }
 
-  // 1. 技能（优先用单独复制的，缺失时回落到插件自带的）
-  const skillSrc = [join(dir, 'skill', 'SKILL.md'), join(officePluginDir(), 'skill', 'SKILL.md')].find((p) => existsSync(p));
-  if (skillSrc) {
-    const target = officeSkillPath();
-    mkdirSync(dirname(target), { recursive: true });
-    cpSync(skillSrc, target);
-    // 补一条 Windows 权限约定：写到受保护目录会被系统拒绝，看起来像“没权限调用工具”
+  const zip = officeZipPath();
+  installState = {
+    running: true,
+    done: false,
+    startedAt: Date.now(),
+    steps: [
+      { key: 'check', label: '检查安装包资源', status: 'pending' },
+      { key: 'extract', label: '解压 Office 资源', status: 'pending' },
+      { key: 'skill', label: '写入 Office 技能', status: 'pending' },
+      { key: 'venv', label: '创建 Python 环境', status: 'pending' },
+      { key: 'deps', label: '安装离线依赖', status: 'pending' },
+      { key: 'verify', label: '校验依赖', status: 'pending' },
+      { key: 'enable', label: '启用插件', status: 'pending' },
+    ],
+    log: [],
+  };
+
+  void (async () => {
+    const state = installState!;
+    const dir = officeDir();
+    const fail = (error: string) => {
+      state.error = error;
+      log('[error] ' + error);
+    };
+
     try {
-      const text = readFileSync(target, 'utf8');
-      const note = '\n\n## S-BOT 约定\n- 生成/修改的文件默认保存到当前会话工作区（当前目录）或用户文档目录；不要写到 Program Files、C:\\ 根目录、其他用户目录等需要管理员权限的位置。\n- 如果写入失败并提示 Permission denied / 拒绝访问，先换到工作区路径重试，再向用户说明是文件位置没有写权限。\n';
-      if (!text.includes('## S-BOT 约定')) writeFileSync(target, text + note, 'utf8');
-    } catch { /* ignore */ }
-  }
+      step('check', 'running');
+      const hasPlugin = existsSync(join(officePluginDir(), 'package.json'));
+      const hasPython = existsSync(join(dir, 'python', 'python.exe'));
+      if (!hasPlugin && !(zip && existsSync(zip))) {
+        fail(`安装包缺少 Office 资源（既没有 ${officePluginDir()}，也没有 ${zip || 'office.zip'}）`);
+        step('check', 'failed', '缺少资源');
+        throw new Error(state.error);
+      }
+      step('check', 'done', hasPlugin ? '资源已解压' : '安装包内已有 office.zip');
 
-  // 2. venv
-  if (!venvReady()) {
-    rmSync(venvDir(), { recursive: true, force: true });
-    mkdirSync(dirname(venvDir()), { recursive: true });
+      if (!hasPlugin || !hasPython) {
+        step('extract', 'running');
+        if (zip && existsSync(zip)) {
+          rmSync(dir, { recursive: true, force: true });
+          const r = await extractAssets(zip, dir);
+          if (!r.ok) {
+            step('extract', 'failed', r.detail ?? '解压失败');
+            throw new Error('解压 Office 资源失败：' + (r.detail ?? ''));
+          }
+          step('extract', 'done', r.detail);
+        } else {
+          step('extract', 'failed', '没有可解压的资源');
+          throw new Error('安装包缺少 Office 资源');
+        }
+      } else {
+        step('extract', 'done', '已存在，跳过');
+      }
 
-    const created = spawnSync(join(dir, 'python', 'python.exe'), ['-m', 'venv', venvDir()], {
-      encoding: 'utf8',
-      timeout: 180_000,
-      windowsHide: true,
-    });
-    if (created.status !== 0) {
-      return { ok: false, error: '创建 Python 环境失败：' + (created.stderr || created.stdout || '').slice(0, 300) };
+      if (!existsSync(join(dir, 'python', 'python.exe'))) {
+        throw new Error('解压后仍找不到内置 Python');
+      }
+
+      step('skill', 'running');
+      const skillSrc = [join(dir, 'skill', 'SKILL.md'), join(officePluginDir(), 'skill', 'SKILL.md')].find((p) => existsSync(p));
+      if (skillSrc) {
+        const target = officeSkillPath();
+        mkdirSync(dirname(target), { recursive: true });
+        cpSync(skillSrc, target);
+        try {
+          const text = readFileSync(target, 'utf8');
+          const note = '\n\n## S-BOT 约定\n- 生成/修改的文件默认保存到当前会话工作区（当前目录）或用户文档目录；不要写到 Program Files、C:\\ 根目录、其他用户目录等需要管理员权限的位置。\n- 如果写入失败并提示 Permission denied / 拒绝访问，先换到工作区路径重试，再向用户说明是文件位置没有写权限。\n';
+          if (!text.includes('## S-BOT 约定')) writeFileSync(target, text + note, 'utf8');
+        } catch { /* ignore */ }
+        step('skill', 'done');
+      } else {
+        step('skill', 'done', '插件自带技能，跳过');
+      }
+
+      if (!venvReady()) {
+        step('venv', 'running');
+        rmSync(venvDir(), { recursive: true, force: true });
+        mkdirSync(dirname(venvDir()), { recursive: true });
+        const created = await run(join(dir, 'python', 'python.exe'), ['-m', 'venv', venvDir()], 180_000);
+        if (created.code !== 0) {
+          step('venv', 'failed', tail(created.out));
+          throw new Error('创建 Python 环境失败：' + tail(created.out));
+        }
+        step('venv', 'done');
+
+        step('deps', 'running');
+        const wheels = join(dir, 'wheels');
+        const installed = await run(
+          venvPython(),
+          ['-m', 'pip', 'install', '--no-index', '--find-links', wheels, ...PINNED],
+          300_000,
+        );
+        if (installed.code !== 0) {
+          step('deps', 'failed', tail(installed.out));
+          throw new Error('安装 Office 依赖失败：' + tail(installed.out));
+        }
+        writeFileSync(join(venvDir(), '.fingerprint'), PINNED.join('\n'), 'utf8');
+        step('deps', 'done');
+
+        step('verify', 'running');
+        const check = await run(venvPython(), ['-c', 'import docx, pptx, PIL, fitz'], 60_000);
+        if (check.code !== 0) {
+          step('verify', 'failed', tail(check.out));
+          throw new Error('依赖校验失败：' + tail(check.out));
+        }
+        step('verify', 'done');
+      } else {
+        step('venv', 'done', '已存在，跳过');
+        step('deps', 'done', '已存在，跳过');
+        step('verify', 'done', '已存在，跳过');
+      }
+
+      step('enable', 'running');
+      saveSettings({ officeEnabled: true });
+      step('enable', 'done');
+      state.done = true;
+      onDone?.();
+    } catch (e) {
+      fail(String((e as Error)?.message ?? e));
+      for (const s of state.steps) if (s.status === 'running') s.status = 'failed';
+    } finally {
+      state.running = false;
+      state.finishedAt = Date.now();
     }
+  })();
 
-    const wheels = join(dir, 'wheels');
-    const installed = spawnSync(
-      venvPython(),
-      ['-m', 'pip', 'install', '--no-index', '--find-links', wheels, ...PINNED],
-      { encoding: 'utf8', timeout: 300_000, windowsHide: true },
-    );
-    if (installed.status !== 0) {
-      return { ok: false, error: '安装 Office 依赖失败：' + (installed.stderr || installed.stdout || '').slice(0, 300) };
-    }
-    writeFileSync(join(venvDir(), '.fingerprint'), PINNED.join('\n'), 'utf8');
-
-    const check = spawnSync(venvPython(), ['-c', 'import docx, pptx, PIL, fitz'], {
-      encoding: 'utf8',
-      timeout: 60_000,
-      windowsHide: true,
-    });
-    if (check.status !== 0) {
-      return { ok: false, error: '依赖校验失败：' + (check.stderr || '').slice(0, 300) };
-    }
-  }
-
-  saveSettings({ officeEnabled: true });
-  return { ok: true, status: officeStatus() };
+  return { ok: true, started: true, state: installState, status: officeStatus() };
 }

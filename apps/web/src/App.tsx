@@ -726,7 +726,10 @@ export default function App() {
   /** 已经定位过底部的会话（消息加载完成后再定位，避免 activeId 早就设置好但消息晚到） */
   const positionedConv = useRef<string | null>(null);
   /** 屏幕够宽时，在左侧空白处显示对话目录 */
-  const [outlineOn, setOutlineOn] = useState(false);
+  /** 目录里搜索 */
+  const [outlineQuery, setOutlineQuery] = useState('');
+  /** 目录面板是否展开（收起后右侧留一个竖条） */
+  const [outlineOpen, setOutlineOpen] = useState(true);
   const [outlineActive, setOutlineActive] = useState<string | null>(null);
 
   const active = useMemo(
@@ -1254,46 +1257,21 @@ export default function App() {
       .filter((m) => m.authorType === 'user' || (m.authorType === 'human' && m.authorId === user?.id))
       .map((m) => ({
         id: m.id,
-        text: ((m.text || '').replace(/\s+/g, ' ').trim() || '（附件）').slice(0, 60),
+        text: ((m.text || '').replace(/\s+/g, ' ').trim() || '（附件）').slice(0, 120),
       })),
     [messages, user?.id],
   );
 
-  // 聊天区比消息列宽 1.5 倍以上时，左侧空白足够放目录
-  useEffect(() => {
-    let raf = 0;
-    let tries = 0;
-    let ro: ResizeObserver | null = null;
-    let timer = 0;
-    const attempt = () => {
-      const el = scrollRef.current;
-      const wrap = msgWrapRef.current;
-      if (!el || !wrap) {
-        if (tries++ < 90) raf = requestAnimationFrame(attempt);
-        return;
-      }
-      const update = () => {
-        const wrapWidth = wrap.clientWidth || Math.min(el.clientWidth, 980);
-        setOutlineOn(el.clientWidth > wrapWidth * 1.5);
-      };
-      update();
-      ro = new ResizeObserver(update);
-      ro.observe(el);
-      ro.observe(wrap);
-      timer = window.setTimeout(update, 300);
-    };
-    attempt();
-    return () => {
-      cancelAnimationFrame(raf);
-      window.clearTimeout(timer);
-      ro?.disconnect();
-    };
-  }, [activeId, view, messages.length, !!active]);
+  const outlineShown = useMemo(() => {
+    const q = outlineQuery.trim().toLowerCase();
+    if (!q) return outlineItems;
+    return outlineItems.filter((item) => item.text.toLowerCase().includes(q));
+  }, [outlineItems, outlineQuery]);
 
   // 滚动时高亮当前所在的目录项
   useEffect(() => {
     const el = scrollRef.current;
-    if (!el || !outlineOn) return;
+    if (!el) return;
     let raf = 0;
     const update = () => {
       raf = 0;
@@ -1313,7 +1291,7 @@ export default function App() {
       el.removeEventListener('scroll', onScroll);
       if (raf) cancelAnimationFrame(raf);
     };
-  }, [outlineOn, outlineItems, activeId]);
+  }, [outlineItems, activeId]);
 
   useEffect(() => {
     if (!stickBottom.current) return;
@@ -3084,14 +3062,31 @@ export default function App() {
             <div className="empty">选一个会话开始</div>
           ) : (
             <>
-              {outlineOn && outlineItems.length > 0 && (
+              {outlineOpen ? (
                 <aside className="chat-outline">
                   <div className="chat-outline-head">
                     对话目录
                     <span>{outlineItems.length}</span>
+                    <button className="chat-outline-collapse" title="收起目录" onClick={() => setOutlineOpen(false)}>
+                      ›
+                    </button>
                   </div>
+                  <label className="chat-outline-search">
+                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5" /></svg>
+                    <input
+                      value={outlineQuery}
+                      onChange={(e) => setOutlineQuery(e.target.value)}
+                      placeholder="搜索提问"
+                      aria-label="搜索对话目录"
+                    />
+                    {outlineQuery && (
+                      <button onClick={() => setOutlineQuery('')} title="清空">✕</button>
+                    )}
+                  </label>
                   <div className="chat-outline-list">
-                    {outlineItems.map((item, i) => (
+                    {outlineShown.length === 0 ? (
+                      <div className="chat-outline-empty">{outlineQuery ? '没有匹配的提问' : '还没有你的提问'}</div>
+                    ) : outlineShown.map((item) => (
                       <button
                         key={item.id}
                         className={`chat-outline-item ${outlineActive === item.id ? 'on' : ''}`}
@@ -3101,12 +3096,19 @@ export default function App() {
                           document.getElementById(`m-${item.id}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
                         }}
                       >
-                        <span className="n">{i + 1}</span>
+                        <span className="n">{outlineItems.findIndex((x) => x.id === item.id) + 1}</span>
                         <span className="t">{item.text}</span>
                       </button>
                     ))}
                   </div>
                 </aside>
+              ) : (
+                <button className="chat-outline-tab" title="打开对话目录" onClick={() => setOutlineOpen(true)}>
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round">
+                    <path d="M4 6h16M4 12h10M4 18h13" />
+                  </svg>
+                  <span>目录</span>
+                </button>
               )}
               <header className="chat-head">
                 <div>

@@ -13,9 +13,11 @@ apps/desktop/.test/
 node_modules/
 
 
-# Office ¹¤¾ß¶ş½øÖÆ×ÊÔ´£¨Python/wheels/²å¼ş£¬¹¹½¨Ê±´ÓÀëÏß°ü»ñÈ¡£©
+# Office å·¥å…·äºŒè¿›åˆ¶èµ„æºï¼ˆPython/wheels/æ’ä»¶ï¼Œæ„å»ºæ—¶ä»ç¦»çº¿åŒ…è·å–ï¼‰
 apps/desktop/resources/office/
+# æ„å»ºæ—¶ç”Ÿæˆçš„ Office èµ„æºå‹ç¼©åŒ…ï¼ˆç”± prepare.mjs æ‰“åŒ…ï¼‰
+apps/desktop/resources/office.zip
 
-# ÄÚÖÃÖ´ĞĞÒıÇæ£¨¹¹½¨Ê±´Ó node_modules ¸´ÖÆ£¬Ìå»ı´ó²»Èë¿â£©
+# å†…ç½®æ‰§è¡Œå¼•æ“ï¼ˆæ„å»ºæ—¶ä» node_modules å¤åˆ¶ï¼Œä½“ç§¯å¤§ä¸å…¥åº“ï¼‰
 apps/desktop/resources/sidecar/opencode.exe
 

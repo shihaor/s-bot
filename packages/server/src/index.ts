@@ -106,7 +106,7 @@ import { getLanIdentity, getLanPeers, registerPeer, setLanIdentity, setLanPort }
 import { reporterStatus, reportToCenter, startReporter } from './sbotCenter.js';
 import { browserToolkitInfo, ensureBrowserMcpStarted, openBrowserDir } from './browserMcp.js';
 import { generateAgentKeyPair, runSshCommand, testSshConnection } from './sshTest.js';
-import { installOffice, officeStatus } from './office.js';
+import { installOffice, officeInstallState, officeStatus } from './office.js';
 import { clearPackets, listPackets, netStatus, packetDetail, startCapture, stopCapture } from './network.js';
 import { MAX_FILE_BYTES, fileBlobPath, getFileMeta, openFileStream, saveFromResponse, saveUpload } from './files.js';
 import {
@@ -525,12 +525,16 @@ app.get('/api/office/status', (c) => c.json({ data: officeStatus() }));
 
 app.get('/api/office/engine-plugins', async (c) => c.json({ data: await listEnginePlugins() }));
 
+app.get('/api/office/install/status', (c) => c.json({ data: officeInstallState() }));
+
 app.post('/api/office/install', (c) => {
-  const result = installOffice();
+  const result = installOffice(() => {
+    // 安装完成后再把插件注册给引擎并重启，避免装到一半就把引擎拉起来
+    refreshConfig();
+    restartSidecar();
+  });
   if (!result.ok) return c.json({ error: result.error ?? '安装失败', data: result.status }, 500);
-  refreshConfig();
-  restartSidecar();
-  return c.json({ data: result.status });
+  return c.json({ data: { status: result.status, install: result.state } }, result.started ? 202 : 200);
 });
 
 app.post('/api/office/disable', (c) => {

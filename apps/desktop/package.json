@@ -37,8 +37,8 @@
         "to": "manual"
       },
       {
-        "from": "resources/office",
-        "to": "office"
+        "from": "resources/office.zip",
+        "to": "office.zip"
       },
       {
         "from": "resources/sidecar",

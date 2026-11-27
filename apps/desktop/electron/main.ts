@@ -68,9 +68,10 @@ async function startServer(): Promise<number> {
   // 上报技术组件中心时显示真实版本
   process.env.SBOT_APP_VERSION = app.getVersion();
   // Office 工具资源（插件/内置 Python/wheels/技能）
+  // 安装包只带 office.zip；解压到用户数据目录，点「加载并安装」时才释放
   process.env.SBOT_OFFICE_DIR = isDev
     ? path.join(__dirname, '../resources/office')
-    : path.join(process.resourcesPath, 'office');
+    : path.join(app.getPath('userData'), 'office');
 
   const require = createRequire(import.meta.url);
   require('../server/index.cjs');

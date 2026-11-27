@@ -1,5 +1,5 @@
-import { execSync } from 'node:child_process';
-import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { execFileSync, execSync } from 'node:child_process';
+import { copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as esbuild from 'esbuild';
@@ -82,6 +82,37 @@ try {
   }
 } catch (e) {
   console.warn('[prepare] office permission 补丁失败：' + String(e));
+}
+
+// 把 Office 资源打成单个 zip：安装时只拷贝/解压一个文件，比几万个小文件快得多。
+// 真正的解压放到用户点「加载并安装」时再做。
+if (!officeMissing.length) {
+  try {
+    const zipPath = path.join(officeDir, '..', 'office.zip');
+    const newest = (dir) => {
+      let t = 0;
+      const walk = (d) => {
+        for (const e of readdirSync(d, { withFileTypes: true })) {
+          const p = path.join(d, e.name);
+          if (e.isDirectory()) walk(p);
+          else { const s = statSync(p); if (s.mtimeMs > t) t = s.mtimeMs; }
+        }
+      };
+      walk(dir);
+      return t;
+    };
+    const needZip = !existsSync(zipPath) || newest(officeDir) > statSync(zipPath).mtimeMs;
+    if (needZip) {
+      console.log('[prepare] 打包 Office 资源 office.zip …');
+      rmSync(zipPath, { force: true });
+      execFileSync('tar', ['-a', '-cf', zipPath, '-C', officeDir, '.'], { stdio: 'inherit' });
+      console.log(`[prepare] office.zip ${(statSync(zipPath).size / 1024 / 1024).toFixed(0)} MB`);
+    } else {
+      console.log('[prepare] office.zip 已是最新');
+    }
+  } catch (e) {
+    console.warn('[prepare] 打包 office.zip 失败：' + String(e));
+  }
 }
 
 // 内置执行引擎（opencode CLI）：直接打进安装包，用户不用再装桌面版
