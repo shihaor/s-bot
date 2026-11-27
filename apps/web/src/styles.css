@@ -470,7 +470,7 @@ textarea.input { height: auto; padding: 9px 11px; line-height: 1.6; resize: vert
 .quick .qd { font-size: 11px; color: var(--text-faint); margin-top: 4px; line-height: 1.5; }
 
 /* ---------- 聊天输入区 ---------- */
-.composer-wrap { flex: 0 0 auto; padding: 10px 48px 16px 26px; max-width: min(980px, 88%); margin: 0; width: 100%; position: relative; }
+.composer-wrap { flex: 0 0 auto; padding: 10px 48px 16px 26px; margin: 0; width: 100%; position: relative; }
 .composer { display: flex; gap: 8px; align-items: flex-end; padding: 0; max-width: none; margin: 0; position: relative; }
 .composer.drag textarea { border-color: #3a5490; background: rgba(91,140,255,0.06); }
 .composer textarea { flex: 1; min-height: 44px; max-height: 180px; padding: 12px 14px; border-radius: 14px; border: 1px solid var(--border); background: var(--bg-elev); font-size: 14px; line-height: 1.5; }
@@ -1470,4 +1470,3 @@ html { transition: background-color 0.16s ease, color 0.16s ease; }
 
 /* 目录展开时给右侧留出空间，收起后聊天区占满 */
 .main.outline-open .messages { padding-right: min(372px, 38%); }
-.main.outline-open .composer-wrap { max-width: min(980px, 88%, calc(100% - 360px)); }
