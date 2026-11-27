@@ -868,7 +868,7 @@ export function getSettings(): AppSettings {
     ragflowEnabledKbs: enabled,
     mattermostUrl: map.mattermost_url ?? process.env.MATTERMOST_URL ?? '',
     mattermostToken: map.mattermost_token ?? process.env.MATTERMOST_TOKEN ?? '',
-    sbotCenterUrl: map.sbot_center_url ?? '',
+    sbotCenterUrl: map.sbot_center_url ?? 'http://10.201.2.38:8085',
     sbotSharedSkills: sharedSkills,
     browserEnabled: map.browser_enabled === undefined
       ? true

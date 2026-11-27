@@ -1509,3 +1509,12 @@ html { transition: background-color 0.16s ease, color 0.16s ease; }
 .cloud-asset-tags { display: flex; gap: 4px; flex-wrap: wrap; margin-top: 6px; }
 .cloud-asset-tags i { font-style: normal; font-size: 10px; color: var(--text-faint); border: 1px solid var(--border-soft); border-radius: 999px; padding: 1px 6px; }
 .cloud-empty { padding: 30px 16px; text-align: center; color: var(--text-faint); font-size: 12px; }
+
+
+.cloud-asset.clickable { cursor: pointer; }
+.cloud-asset.clickable:hover { border-color: var(--border); background: var(--bg-soft); }
+.cloud-asset-sheet { width: min(760px, 92vw); max-height: 86vh; }
+.cloud-asset-body { overflow: auto; padding: 0 18px 16px; }
+.cloud-asset-body h4 { font-size: 12px; margin: 12px 0 6px; color: var(--text); }
+.cloud-asset-body pre { margin: 0; padding: 10px 12px; border-radius: 8px; background: var(--bg-soft); border: 1px solid var(--border-soft); font-size: 11.5px; line-height: 1.6; white-space: pre-wrap; word-break: break-word; color: var(--text-dim); max-height: 46vh; overflow: auto; font-family: inherit; }
+.cloud-asset-note { font-size: 11.5px; color: var(--text-dim); margin: 0 0 4px; white-space: pre-wrap; }

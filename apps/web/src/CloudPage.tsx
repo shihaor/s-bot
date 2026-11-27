@@ -36,6 +36,7 @@ export default function CloudPage({ onToast, onSynced }: Props) {
   const [withMemory, setWithMemory] = useState(true);
   const [syncKey, setSyncKey] = useState<string | null>(null);
   const [query, setQuery] = useState('');
+  const [detailAsset, setDetailAsset] = useState<{ kind: 'agent' | 'skill'; data: CloudSharedAgent | CloudSharedSkill } | null>(null);
 
   const loadTerminals = useCallback(async () => {
     setLoading(true);
@@ -184,7 +185,12 @@ export default function CloudPage({ onToast, onSynced }: Props) {
                   view.agents.length === 0
                     ? <div className="cloud-empty">这台终端没有共享智能体</div>
                     : view.agents.map((a) => (
-                      <div key={a.id} className="cloud-asset">
+                      <div
+                        key={a.id}
+                        className="cloud-asset clickable"
+                        onClick={() => setDetailAsset({ kind: 'agent', data: a })}
+                        title="点击查看提示词"
+                      >
                         <div className="cloud-asset-main">
                           <div className="cloud-asset-title">
                             {a.name} <span className="cloud-asset-role">{a.role}</span>
@@ -198,7 +204,7 @@ export default function CloudPage({ onToast, onSynced }: Props) {
                         <button
                           className="btn primary"
                           disabled={!!syncKey}
-                          onClick={() => void doSyncAgent(a)}
+                          onClick={(e) => { e.stopPropagation(); void doSyncAgent(a); }}
                         >
                           {syncKey === `agent:${a.id}` ? '同步中…' : '同步到本机'}
                         </button>
@@ -209,7 +215,12 @@ export default function CloudPage({ onToast, onSynced }: Props) {
                   view.skills.length === 0
                     ? <div className="cloud-empty">这台终端没有共享技能</div>
                     : view.skills.map((s) => (
-                      <div key={s.id} className="cloud-asset">
+                      <div
+                        key={s.id}
+                        className="cloud-asset clickable"
+                        onClick={() => setDetailAsset({ kind: 'skill', data: s })}
+                        title="点击查看技能内容"
+                      >
                         <div className="cloud-asset-main">
                           <div className="cloud-asset-title">{s.name} <span className="cloud-asset-role">{s.id}</span></div>
                           <div className="cloud-asset-desc">{s.description || '没有描述'}</div>
@@ -217,7 +228,7 @@ export default function CloudPage({ onToast, onSynced }: Props) {
                         <button
                           className="btn primary"
                           disabled={!!syncKey || !s.content}
-                          onClick={() => void doSyncSkill(s)}
+                          onClick={(e) => { e.stopPropagation(); void doSyncSkill(s); }}
                           title={s.content ? '把技能正文写到本机技能目录' : '对方没有共享技能正文'}
                         >
                           {syncKey === `skill:${s.id}` ? '同步中…' : '同步到本机'}
@@ -230,6 +241,57 @@ export default function CloudPage({ onToast, onSynced }: Props) {
           )}
         </div>
       </div>
+
+      {detailAsset && (
+        <div className="overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) setDetailAsset(null); }}>
+          <div className="sheet cloud-asset-sheet">
+            <div className="sheet-head">
+              <h3>{detailAsset.data.name}</h3>
+              <p>
+                {detailAsset.kind === 'agent'
+                  ? [ (detailAsset.data as CloudSharedAgent).role, (detailAsset.data as CloudSharedAgent).model].filter(Boolean).join(' · ')
+                  : `技能 · ${(detailAsset.data as CloudSharedSkill).id}`}
+              </p>
+            </div>
+            <div className="sheet-body cloud-asset-body">
+              {detailAsset.kind === 'agent' && (
+                <>
+                  {(detailAsset.data as CloudSharedAgent).description && (
+                    <p className="cloud-asset-note">{(detailAsset.data as CloudSharedAgent).description}</p>
+                  )}
+                  <h4>系统提示词</h4>
+                  <pre>{(detailAsset.data as CloudSharedAgent).systemPrompt || '（对方没有共享系统提示词）'}</pre>
+                  <h4>关联技能</h4>
+                  <p className="cloud-asset-note">
+                    {((detailAsset.data as CloudSharedAgent).skills ?? []).join('、') || '无'}
+                  </p>
+                </>
+              )}
+              {detailAsset.kind === 'skill' && (
+                <>
+                  <h4>技能内容</h4>
+                  <pre>{(detailAsset.data as CloudSharedSkill).content || '（对方没有共享技能正文）'}</pre>
+                </>
+              )}
+            </div>
+            <div className="sheet-foot">
+              <button
+                className="btn"
+                onClick={() => {
+                  const text = detailAsset.kind === 'agent'
+                    ? (detailAsset.data as CloudSharedAgent).systemPrompt ?? ''
+                    : (detailAsset.data as CloudSharedSkill).content ?? '';
+                  void navigator.clipboard?.writeText(text);
+                  onToast('已复制到剪贴板');
+                }}
+              >
+                复制
+              </button>
+              <button className="btn primary" onClick={() => setDetailAsset(null)}>关闭</button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
