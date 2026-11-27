@@ -1434,7 +1434,9 @@ html { transition: background-color 0.16s ease, color 0.16s ease; }
 .wait-global-dot { width: 8px; height: 8px; border-radius: 50%; background: #f5a524; animation: toolPulse 1.4s infinite; }
 
 /* 右侧悬浮的对话目录（不占顶栏/底栏，可收起） */
-.chat-outline { position: absolute; right: 18px; top: 76px; height: calc((100% - 180px) / 1.2); width: clamp(220px, 22vw, 320px); z-index: 6; display: flex; flex-direction: column; border: 1px solid var(--border); border-radius: 12px; background: color-mix(in srgb, var(--bg-elev) 92%, transparent); backdrop-filter: blur(10px); box-shadow: 0 16px 40px rgba(0, 0, 0, 0.28); padding: 10px; }
+.chat-outline { position: absolute; right: 18px; top: 76px; height: calc((100% - 180px) / 1.2); width: clamp(220px, 22vw, 320px); z-index: 6; display: flex; flex-direction: column; border: 1px solid var(--border); border-radius: 12px; background: color-mix(in srgb, var(--bg-elev) 92%, transparent); backdrop-filter: blur(10px); box-shadow: 0 16px 40px rgba(0, 0, 0, 0.28); padding: 10px; opacity: 0.7; transition: opacity 0.18s ease; }
+.chat-outline:hover,
+.chat-outline:focus-within { opacity: 1; }
 .chat-outline-head { display: flex; align-items: center; gap: 6px; padding: 0 4px 8px; font-size: 11px; color: var(--text-faint); letter-spacing: 0.08em; }
 .chat-outline-head span { font-size: 10px; padding: 0 5px; border-radius: 999px; background: var(--bg-soft); color: var(--text-faint); }
 .chat-outline-collapse { margin-left: auto; border: 0; background: transparent; color: var(--text-faint); cursor: pointer; font-size: 15px; line-height: 1; padding: 2px 6px; border-radius: 6px; }
