@@ -606,6 +606,8 @@ export default function App() {
   /** 每个会话各自是否在跑：一条会话在回复，不影响去别的会话发消息 */
   const [runningIds, setRunningIds] = useState<string[]>([]);
   const [input, setInput] = useState('');
+  /** 每个会话的草稿：切走再切回来不丢 */
+  const draftsRef = useRef<Record<string, string>>({});
   const [runtime, setRuntime] = useState('');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
@@ -1302,6 +1304,12 @@ export default function App() {
     const raf = requestAnimationFrame(() => { jump(); requestAnimationFrame(jump); });
     return () => cancelAnimationFrame(raf);
   }, [messages, streaming?.text]);
+
+  // 切换会话时恢复该会话的输入草稿
+  useEffect(() => {
+    setInput(activeId ? draftsRef.current[activeId] ?? '' : '');
+    setMention(null);
+  }, [activeId]);
 
   // 打开会话时强制回到最新消息（历史加载完后布局会变，补两帧再拉一次）
   useEffect(() => {
@@ -2233,7 +2241,11 @@ export default function App() {
   }
 
   function insertMention(name: string) {
-    setInput((prev) => prev.replace(/@([^\s@]*)$/, `@${name} `));
+    setInput((prev) => {
+      const next = prev.replace(/@([^\s@]*)$/, `@${name} `);
+      if (activeId) draftsRef.current[activeId] = next;
+      return next;
+    });
     setMention(null);
     // 选完 @ 之后光标回到输入框末尾，方便接着打字
     requestAnimationFrame(() => {
@@ -2248,7 +2260,9 @@ export default function App() {
   function insertAtSign() {
     const el = inputRef.current;
     const pos = el?.selectionStart ?? input.length;
-    setInput(input.slice(0, pos) + '@' + input.slice(pos));
+    const next = input.slice(0, pos) + '@' + input.slice(pos);
+    setInput(next);
+    if (activeId) draftsRef.current[activeId] = next;
     setMention('');
     requestAnimationFrame(() => {
       el?.focus();
@@ -2304,6 +2318,7 @@ export default function App() {
     const isSteer = runningIdsRef.current.has(runConv);
     if (!override) {
       setInput('');
+      if (runConv) delete draftsRef.current[runConv];
       // 发完消息后光标留在输入框，方便接着打字
       requestAnimationFrame(() => inputRef.current?.focus());
     }
@@ -2952,7 +2967,7 @@ export default function App() {
         </aside>
 
         <main
-          className={`main ${chatDrop ? 'drop-member' : ''}`}
+          className={`main ${chatDrop ? 'drop-member' : ''} ${view === 'chat' && active && outlineOpen ? 'outline-open' : ''}`}
           onDragOver={(e) => {
             if (view !== 'chat' || !active || active.type !== 'group' || !hasMemberDrag(e)) return;
             e.preventDefault();
@@ -3422,6 +3437,7 @@ export default function App() {
                     onChange={(e) => {
                       const v = e.target.value;
                       setInput(v);
+                      if (activeId) draftsRef.current[activeId] = v;
                       const pos = e.target.selectionStart ?? v.length;
                       const hit = v.slice(0, pos).match(/@([^\s@]*)$/);
                       setMention(hit ? hit[1]! : null);

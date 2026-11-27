@@ -1467,3 +1467,7 @@ html { transition: background-color 0.16s ease, color 0.16s ease; }
 .office-error { margin-top: 6px; color: #f3c48b; font-size: 11px; }
 
 [data-theme="light"] .chat-outline { border-color: #d7deea; box-shadow: 0 12px 32px rgba(24, 38, 65, 0.16); }
+
+/* 目录展开时给右侧留出空间，收起后聊天区占满 */
+.main.outline-open .messages { padding-right: min(372px, 38%); }
+.main.outline-open .composer-wrap { padding-right: min(408px, 42%); }
