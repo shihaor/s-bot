@@ -1434,7 +1434,7 @@ html { transition: background-color 0.16s ease, color 0.16s ease; }
 .wait-global-dot { width: 8px; height: 8px; border-radius: 50%; background: #f5a524; animation: toolPulse 1.4s infinite; }
 
 /* 右侧悬浮的对话目录（不占顶栏/底栏，可收起） */
-.chat-outline { position: absolute; right: 14px; top: 76px; transform: none; height: calc((100% - 180px) / 1.2); width: clamp(220px, 22vw, 320px); z-index: 6; display: flex; flex-direction: column; border: 1px solid var(--border); border-radius: 12px; background: rgba(18, 22, 30, 0.9); backdrop-filter: blur(10px); box-shadow: 0 16px 40px rgba(0, 0, 0, 0.38); padding: 10px; }
+.chat-outline { position: absolute; right: clamp(14px, 7vw, 120px); top: 76px; height: calc((100% - 180px) / 1.2); width: clamp(220px, 22vw, 320px); z-index: 6; display: flex; flex-direction: column; border: 1px solid var(--border); border-radius: 12px; background: color-mix(in srgb, var(--bg-elev) 92%, transparent); backdrop-filter: blur(10px); box-shadow: 0 16px 40px rgba(0, 0, 0, 0.28); padding: 10px; }
 .chat-outline-head { display: flex; align-items: center; gap: 6px; padding: 0 4px 8px; font-size: 11px; color: var(--text-faint); letter-spacing: 0.08em; }
 .chat-outline-head span { font-size: 10px; padding: 0 5px; border-radius: 999px; background: var(--bg-soft); color: var(--text-faint); }
 .chat-outline-collapse { margin-left: auto; border: 0; background: transparent; color: var(--text-faint); cursor: pointer; font-size: 15px; line-height: 1; padding: 2px 6px; border-radius: 6px; }
@@ -1465,3 +1465,5 @@ html { transition: background-color 0.16s ease, color 0.16s ease; }
 .office-step .detail { margin-left: auto; color: var(--text-faint); font-size: 10.5px; max-width: 55%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .office-log { margin: 8px 0 0; padding: 8px; background: #0b1020; border-radius: 6px; font-size: 10.5px; color: #b9c6e0; white-space: pre-wrap; max-height: 90px; overflow: hidden; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
 .office-error { margin-top: 6px; color: #f3c48b; font-size: 11px; }
+
+[data-theme="light"] .chat-outline { border-color: #d7deea; box-shadow: 0 12px 32px rgba(24, 38, 65, 0.16); }
