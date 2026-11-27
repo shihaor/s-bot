@@ -80,8 +80,7 @@ export async function ragflowStatus(): Promise<{
   }
 }
 
-export async function listDatasets(force = false): Promise<KbDataset[]> {
-  const now = Date.now();
+export async function listDatasets(force = false): Promise<KbDataset[]> {  const now = Date.now();
   if (!force && datasetCache && now - datasetCache.at < 30000) {
     return withEnabled(datasetCache.data);
   }
@@ -102,6 +101,33 @@ export async function listDatasets(force = false): Promise<KbDataset[]> {
 function withEnabled(list: KbDataset[]): KbDataset[] {
   const { enabled } = ragflowConfig();
   return list.map((d) => ({ ...d, enabled: enabled.includes(d.id) }));
+}
+
+/* ---------- 数据集增删 ---------- */
+
+/** 新建知识库（RAGFlow 数据集） */
+export async function createDataset(name: string, description = ''): Promise<{ id: string; name: string }> {
+  const clean = name.trim();
+  if (!clean) throw new Error('知识库名称不能为空');
+  const json = await rf('/api/v1/datasets', {
+    method: 'POST',
+    body: JSON.stringify({ name: clean, description: description.trim() }),
+  }, 20000);
+  datasetCache = null;
+  const data = json?.data;
+  const first = Array.isArray(data) ? data[0] : data;
+  return {
+    id: String(first?.id ?? first?.dataset_id ?? ''),
+    name: String(first?.name ?? clean),
+  };
+}
+
+/** 删除知识库（RAGFlow 数据集，连同里面的文档） */
+export async function deleteDatasets(ids: string[]): Promise<void> {
+  const clean = ids.map((x) => String(x)).filter(Boolean);
+  if (!clean.length) return;
+  await rf('/api/v1/datasets', { method: 'DELETE', body: JSON.stringify({ ids: clean }) }, 20000);
+  datasetCache = null;
 }
 
 /* ---------- 数据集文件管理 ---------- */

@@ -1543,3 +1543,11 @@ html { transition: background-color 0.16s ease, color 0.16s ease; }
 /* 智能体库 / 技能库占满内容区 */
 .page.agents .page-head,
 .page.skills .page-head { max-width: none; }
+
+
+/* 知识库管理弹窗 */
+.kb-manage-sheet { width: min(620px, 92vw); }
+.kb-create-row { display: flex; gap: 8px; align-items: center; }
+.kb-create-row .input { flex: 1; }
+.kb-manage-sheet .kb-list { max-height: 46vh; overflow: auto; }
+.kb-item .btn.danger { width: auto; }

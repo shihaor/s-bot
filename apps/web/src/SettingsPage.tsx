@@ -6,6 +6,8 @@ import {
   deleteModel,
   detectOpencode,
   fetchKbDatasets,
+  createKbDataset,
+  deleteKbDataset,
   fetchRagflowDocuments,
   fetchRagflowChunks,
   fetchBrowserInfo,
@@ -114,6 +116,9 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onConfirm 
   const [ocScanBusy, setOcScanBusy] = useState(false);
   const [kbStatus, setKbStatus] = useState<{ ok: boolean; configured: boolean; baseUrl: string; error?: string; datasets?: number } | null>(null);
   const [kbs, setKbs] = useState<KbDataset[]>([]);
+  const [kbManageOpen, setKbManageOpen] = useState(false);
+  const [newKbName, setNewKbName] = useState('');
+  const [kbCreateBusy, setKbCreateBusy] = useState(false);
   const [kbBusy, setKbBusy] = useState(false);
   /* ---- 知识库文件管理 ---- */
   const [docKb, setDocKb] = useState<KbDataset | null>(null);
@@ -371,6 +376,45 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onConfirm 
     setDocKb(kb);
     setDocs([]);
     await refreshDocs(kb.id);
+  }
+
+  async function createKb() {
+    const name = newKbName.trim();
+    if (!name) return;
+    setKbCreateBusy(true);
+    try {
+      await createKbDataset(name);
+      setNewKbName('');
+      await loadKb(true);
+      onKbChanged?.();
+      onToast(`已新建知识库「${name}」`);
+    } catch (e) {
+      onToast(String((e as Error).message ?? e));
+    } finally {
+      setKbCreateBusy(false);
+    }
+  }
+
+  function confirmDeleteKb(kb: KbDataset) {
+    onConfirm({
+      title: '删除知识库',
+      message: `确定删除「${kb.name}」？RAGFlow 里的数据集和其中的文档都会一起删除，不可恢复。`,
+      danger: true,
+      onConfirm: () => {
+        void (async () => {
+          try {
+            await deleteKbDataset(kb.id);
+            const keep = kbs.filter((x) => x.enabled && x.id !== kb.id).map((x) => x.id);
+            await saveEnabledKbs(keep);
+            await loadKb(true);
+            onKbChanged?.();
+            onToast(`已删除知识库「${kb.name}」`);
+          } catch (e) {
+            onToast(String((e as Error).message ?? e));
+          }
+        })();
+      },
+    });
   }
 
   async function refreshDocs(datasetId: string) {
@@ -1051,49 +1095,11 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onConfirm 
           <p className="sub" style={{ margin: '8px 0 0', color: 'var(--warn)' }}>{kbStatus.error}</p>
         )}
 
-        <div className="kb-list" style={{ marginTop: 12 }}>
-          {kbs.length === 0 && (
-            <div className="kb-empty">
-              {kbStatus?.configured ? '没有读到数据集' : '先填 API Key 再连接'}
-            </div>
-          )}
-          {kbs.map((k) => (
-            <div
-              key={k.id}
-              className={`kb-item ${k.enabled ? 'sel' : ''}`}
-              role="button"
-              tabIndex={0}
-              onClick={async () => {
-                const next = kbs.map((x) => (x.id === k.id ? { ...x, enabled: !x.enabled } : x));
-                setKbs(next);
-                try {
-                  await saveEnabledKbs(next.filter((x) => x.enabled).map((x) => x.id));
-                  onKbChanged?.();
-                } catch (e) {
-                  onToast(String(e));
-                }
-              }}
-            >
-              <span className="kb-ico">
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v18H6.5A2.5 2.5 0 0 1 4 18.5z" /><path d="M8 3v18" /></svg>
-              </span>
-              <span className="kb-meta">
-                <span className="kb-name">{k.name}</span>
-                <span className="kb-sub">{k.description || '—'} · {k.documentCount} 文档 · {k.chunkCount} chunks</span>
-              </span>
-              <button
-                className="btn"
-                style={{ padding: '2px 8px', marginRight: 8 }}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  void openDocs(k);
-                }}
-              >
-                文件
-              </button>
-              <span className="tick">{k.enabled ? '✓' : ''}</span>
-            </div>
-          ))}
+        <div className="settings-actions" style={{ marginTop: 12 }}>
+          <button className="btn" onClick={() => setKbManageOpen(true)}>管理知识库</button>
+          <span className="sub" style={{ margin: 0 }}>
+            已启用 {kbs.filter((k) => k.enabled).length} 个 · 共 {kbs.length} 个
+          </span>
         </div>
       </div>
 
@@ -1588,6 +1594,83 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onConfirm 
             <div className="sheet-foot">
               <button className="btn" onClick={() => setForm(null)}>取消</button>
               <button className="btn primary" disabled={busy} onClick={() => void saveModel()}>保存</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {kbManageOpen && (
+        <div className="overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) setKbManageOpen(false); }}>
+          <div className="sheet kb-manage-sheet">
+            <div className="sheet-head">
+              <h3>知识库</h3>
+              <p>启用后才会出现在智能体绑定里；可以新建和删除 RAGFlow 数据集。</p>
+            </div>
+            <div className="sheet-body">
+              <div className="kb-create-row">
+                <input
+                  className="input"
+                  value={newKbName}
+                  onChange={(e) => setNewKbName(e.target.value)}
+                  onKeyDown={(e) => { if (e.key === 'Enter') void createKb(); }}
+                  placeholder="新建知识库名称"
+                />
+                <button className="btn primary" disabled={!newKbName.trim() || kbCreateBusy} onClick={() => void createKb()}>
+                  {kbCreateBusy ? '新建中…' : '新建'}
+                </button>
+              </div>
+
+              <div className="kb-list" style={{ marginTop: 12 }}>
+                {kbs.length === 0 && (
+                  <div className="kb-empty">
+                    {kbStatus?.configured ? '没有读到数据集' : '先填 API Key 再连接'}
+                  </div>
+                )}
+                {kbs.map((k) => (
+                  <div
+                    key={k.id}
+                    className={`kb-item ${k.enabled ? 'sel' : ''}`}
+                    role="button"
+                    tabIndex={0}
+                    onClick={async () => {
+                      const next = kbs.map((x) => (x.id === k.id ? { ...x, enabled: !x.enabled } : x));
+                      setKbs(next);
+                      try {
+                        await saveEnabledKbs(next.filter((x) => x.enabled).map((x) => x.id));
+                        onKbChanged?.();
+                      } catch (e) {
+                        onToast(String(e));
+                      }
+                    }}
+                  >
+                    <span className="kb-ico">
+                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v18H6.5A2.5 2.5 0 0 1 4 18.5z" /><path d="M8 3v18" /></svg>
+                    </span>
+                    <span className="kb-meta">
+                      <span className="kb-name">{k.name}</span>
+                      <span className="kb-sub">{k.description || '—'} · {k.documentCount} 文档 · {k.chunkCount} chunks</span>
+                    </span>
+                    <button
+                      className="btn"
+                      style={{ padding: '2px 8px', marginRight: 8 }}
+                      onClick={(e) => { e.stopPropagation(); void openDocs(k); }}
+                    >
+                      文件
+                    </button>
+                    <button
+                      className="btn danger"
+                      style={{ padding: '2px 8px', marginRight: 8 }}
+                      onClick={(e) => { e.stopPropagation(); confirmDeleteKb(k); }}
+                    >
+                      删除
+                    </button>
+                    <span className="tick">{k.enabled ? '✓' : ''}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+            <div className="sheet-foot">
+              <button className="btn primary" onClick={() => setKbManageOpen(false)}>完成</button>
             </div>
           </div>
         </div>

@@ -1463,6 +1463,25 @@ export async function fetchKbDatasets(): Promise<KbDataset[]> {
   return body.data ?? [];
 }
 
+export async function createKbDataset(name: string, description = ''): Promise<{ id: string; name: string }> {
+  const res = await apiFetch('/api/kb/datasets', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ name, description }),
+  });
+  const body = (await res.json().catch(() => ({}))) as { data?: { id: string; name: string }; error?: string };
+  if (!res.ok || !body.data) throw new Error(body.error ?? '新建知识库失败');
+  return body.data;
+}
+
+export async function deleteKbDataset(id: string): Promise<void> {
+  const res = await apiFetch(`/api/kb/datasets/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  if (!res.ok) {
+    const body = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(body.error ?? '删除知识库失败');
+  }
+}
+
 export interface RagflowDocument {
   id: string;
   name: string;

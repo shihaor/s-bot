@@ -1,5 +1,5 @@
 /**
- * 假 RAGFlow：验证知识库列表 / 检索 / 引用角标。跑法：node scripts/fake-ragflow.mjs
+ * 假 RAGFlow：验证知识库列表 / 检索 / 新建 / 删除。跑法：node scripts/fake-ragflow.mjs
  */
 import http from 'node:http';
 
@@ -16,8 +16,8 @@ const chunks = [
     dataset_id: 'ds_zhjt',
   },
   {
-    content: '新用户在前 10 秒的退出率为 62%，主要原因是首屏没有明确的下一步。改版后以「首次有效点击率」作为验收指标。',
-    document_keyword: '新用户行为分析-2026Q3.pdf',
+    content: '新用户在 10 秒内的退出率是 62%，主要原因是首屏没有明确的下一步。改版后以「首次有效点击率」作为验收指标。',
+    document_keyword: '新用户行为分析 2026Q3.pdf',
     similarity: 0.791,
     dataset_id: 'ds_zhjt',
   },
@@ -29,23 +29,55 @@ const chunks = [
   },
 ];
 
+function readBody(req) {
+  return new Promise((resolve) => {
+    let raw = '';
+    req.on('data', (d) => (raw += d));
+    req.on('end', () => {
+      try {
+        resolve(raw ? JSON.parse(raw) : {});
+      } catch {
+        resolve({});
+      }
+    });
+  });
+}
+
 http
-  .createServer((req, res) => {
+  .createServer(async (req, res) => {
     res.setHeader('content-type', 'application/json');
-    if (req.url?.startsWith('/api/v1/datasets')) {
+    const url = req.url ?? '';
+    if (url.startsWith('/api/v1/datasets')) {
+      if (req.method === 'POST') {
+        const body = await readBody(req);
+        const name = String(body.name ?? '').trim();
+        const id = `ds_${Date.now().toString(36)}`;
+        datasets.push({ id, name, description: body.description ?? '', document_count: 0, chunk_count: 0 });
+        res.end(JSON.stringify({ code: 0, data: { id, name } }));
+        return;
+      }
+      if (req.method === 'DELETE') {
+        const body = await readBody(req);
+        const ids = Array.isArray(body.ids) ? body.ids : [];
+        for (const id of ids) {
+          const i = datasets.findIndex((d) => d.id === id);
+          if (i >= 0) datasets.splice(i, 1);
+        }
+        res.end(JSON.stringify({ code: 0, data: true }));
+        return;
+      }
+      if (url.match(/\/documents$/)) {
+        res.end(JSON.stringify({ code: 0, data: [] }));
+        return;
+      }
       res.end(JSON.stringify({ code: 0, data: datasets }));
       return;
     }
-    if (req.url?.startsWith('/api/v1/retrieval')) {
-      let raw = '';
-      req.on('data', (d) => { raw += d; });
-      req.on('end', () => {
-        let body = {};
-        try { body = JSON.parse(raw); } catch { /* ignore */ }
-        const ids = Array.isArray(body.dataset_ids) ? body.dataset_ids : [];
-        const hit = chunks.filter((c) => !ids.length || ids.includes(c.dataset_id));
-        res.end(JSON.stringify({ code: 0, data: { chunks: hit } }));
-      });
+    if (url.startsWith('/api/v1/retrieval')) {
+      const body = await readBody(req);
+      const ids = Array.isArray(body.dataset_ids) ? body.dataset_ids : [];
+      const hit = chunks.filter((c) => !ids.length || ids.includes(c.dataset_id));
+      res.end(JSON.stringify({ code: 0, data: { chunks: hit } }));
       return;
     }
     res.statusCode = 404;

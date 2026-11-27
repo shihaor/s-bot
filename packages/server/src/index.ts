@@ -101,7 +101,7 @@ import {
   steerSession,
   syncModelConfig,
 } from './opencode.js';
-import { deleteDocuments, listChunks, listDatasets, listDocuments, ragflowStatus, retrieve, updateChunk, uploadDocuments } from './ragflow.js';
+import { createDataset, deleteDatasets, deleteDocuments, listChunks, listDatasets, listDocuments, ragflowStatus, retrieve, updateChunk, uploadDocuments } from './ragflow.js';
 import { getLanIdentity, getLanPeers, registerPeer, setLanIdentity, setLanPort } from './lan.js';
 import { reporterStatus, reportToCenter, startReporter } from './sbotCenter.js';
 import { browserToolkitInfo, ensureBrowserMcpStarted, openBrowserDir } from './browserMcp.js';
@@ -912,6 +912,27 @@ app.get('/api/kb/datasets', async (c) => {
     return c.json({ data: await listDatasets(true) });
   } catch (e) {
     return c.json({ error: String((e as Error).message ?? e), data: [] }, 502);
+  }
+});
+
+app.post('/api/kb/datasets', async (c) => {
+  const b = await c.req.json().catch(() => ({} as any));
+  const name = String(b?.name ?? '').trim();
+  if (!name) return c.json({ error: '知识库名称不能为空' }, 400);
+  try {
+    const data = await createDataset(name, String(b?.description ?? ''));
+    return c.json({ data }, 201);
+  } catch (e) {
+    return c.json({ error: String((e as Error).message ?? e) }, 502);
+  }
+});
+
+app.delete('/api/kb/datasets/:id', async (c) => {
+  try {
+    await deleteDatasets([c.req.param('id')]);
+    return c.json({ data: { ok: true } });
+  } catch (e) {
+    return c.json({ error: String((e as Error).message ?? e) }, 502);
   }
 });
 
