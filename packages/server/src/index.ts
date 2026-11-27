@@ -107,6 +107,7 @@ import { reporterStatus, reportToCenter, startReporter } from './sbotCenter.js';
 import { browserToolkitInfo, ensureBrowserMcpStarted, openBrowserDir } from './browserMcp.js';
 import { generateAgentKeyPair, runSshCommand, testSshConnection } from './sshTest.js';
 import { installOffice, officeInstallState, officeStatus } from './office.js';
+import { downloadCloudAgent, listCloudTerminals, viewCloudTerminal } from './cloud.js';
 import { clearPackets, listPackets, netStatus, packetDetail, startCapture, stopCapture } from './network.js';
 import { MAX_FILE_BYTES, fileBlobPath, getFileMeta, openFileStream, saveFromResponse, saveUpload } from './files.js';
 import {
@@ -2193,33 +2194,29 @@ app.get('/api/agents/:id/export', (c) => {
 });
 
 /** 导入智能体包（zip）：新建智能体，并把包里的私聊记忆恢复成一条新的私聊 */
-app.post('/api/agents/import-pack', async (c) => {
-  const b = await c.req.json().catch(() => ({} as any));
-  const base64 = String(b?.base64 ?? '');
-  if (!base64) return c.json({ error: '缺少文件内容' }, 400);
-
+function importAgentPackBuffer(buf: Buffer): { agent: ReturnType<typeof createAgent>; conversationId: string; messages: number } {
   let zip: AdmZip;
   let agentEntry: AdmZip.IZipEntry | null = null;
   try {
-    zip = new AdmZip(Buffer.from(base64, 'base64'));
+    zip = new AdmZip(buf);
     agentEntry = zip.getEntry('agent.json') ?? null;
   } catch {
-    return c.json({ error: '不是有效的 zip 文件' }, 400);
+    throw new Error('不是有效的 zip 文件');
   }
 
-  if (!agentEntry) return c.json({ error: '不是有效的智能体包（缺少 agent.json）' }, 400);
+  if (!agentEntry) throw new Error('不是有效的智能体包（缺少 agent.json）');
 
   let a: any;
   try {
     const parsed = JSON.parse(zip.readAsText(agentEntry));
     a = parsed?.agent ?? parsed;
   } catch {
-    return c.json({ error: 'agent.json 解析失败' }, 400);
+    throw new Error('agent.json 解析失败');
   }
 
   const name = String(a?.name ?? '').trim();
   const role = String(a?.role ?? '').trim();
-  if (!name || !role) return c.json({ error: '智能体包缺少名称或岗位' }, 400);
+  if (!name || !role) throw new Error('智能体包缺少名称或岗位');
 
   const agent = createAgent({
     name,
@@ -2268,7 +2265,113 @@ app.post('/api/agents/import-pack', async (c) => {
   }
 
   broadcast('agents', { action: 'create', agentId: agent.id });
-  return c.json({ data: { agent, conversationId: conv.id, messages: count } }, 201);
+  return { agent, conversationId: conv.id, messages: count };
+}
+
+app.post('/api/agents/import-pack', async (c) => {
+  const b = await c.req.json().catch(() => ({} as any));
+  const base64 = String(b?.base64 ?? '');
+  if (!base64) return c.json({ error: '缺少文件内容' }, 400);
+  try {
+    const data = importAgentPackBuffer(Buffer.from(base64, 'base64'));
+    return c.json({ data }, 201);
+  } catch (e) {
+    return c.json({ error: String((e as Error)?.message ?? e) }, 400);
+  }
+});
+
+/* ---------- 云端终端（技术组件中心） ---------- */
+
+function createAgentFromShared(a: any): { agent: ReturnType<typeof createAgent>; conversationId: string } {
+  const name = String(a?.name ?? '').trim();
+  const role = String(a?.role ?? '').trim() || '智能体';
+  if (!name) throw new Error('共享智能体缺少名称');
+  const agent = createAgent({
+    name,
+    role,
+    color: typeof a.color === 'string' && a.color ? a.color : '#5B8CFF',
+    initial: typeof a.initial === 'string' && a.initial ? a.initial : name.slice(0, 1),
+    description: String(a.description ?? ''),
+    systemPrompt: String(a.systemPrompt ?? ''),
+    modelId: null,
+    visibility: 'team',
+    tools: {},
+    skills: Array.isArray(a.skills) ? a.skills.map((s: unknown) => String(s)) : [],
+    kbIds: [],
+    group: String(a.group ?? ''),
+    tags: Array.isArray(a.tags) ? a.tags.map((s: unknown) => String(s)) : [],
+    shared: false,
+  });
+  const conv = ensureDm(agent.id);
+  broadcast('agents', { action: 'create', agentId: agent.id });
+  return { agent, conversationId: conv.id };
+}
+
+app.get('/api/cloud/terminals', async (c) => {
+  try {
+    return c.json({ data: await listCloudTerminals() });
+  } catch (e) {
+    return c.json({ error: `连接技术组件中心失败：${String((e as Error)?.message ?? e)}`, data: { center: '', terminals: [] } }, 502);
+  }
+});
+
+app.get('/api/cloud/terminals/:id', async (c) => {
+  try {
+    return c.json({ data: await viewCloudTerminal(c.req.param('id')) });
+  } catch (e) {
+    return c.json({ error: `读取终端详情失败：${String((e as Error)?.message ?? e)}` }, 502);
+  }
+});
+
+app.post('/api/cloud/sync/skill', async (c) => {
+  const b = await c.req.json().catch(() => ({} as any));
+  const terminalId = Number(b?.terminalId);
+  const skillId = String(b?.skillId ?? '');
+  if (!terminalId || !skillId) return c.json({ error: '缺少终端或技能 ID' }, 400);
+  try {
+    const view = await viewCloudTerminal(terminalId);
+    const skill = view.skills.find((s) => String(s.id) === skillId || s.name === skillId);
+    if (!skill?.content) return c.json({ error: '这台终端没有共享该技能的正文' }, 404);
+    const r = importSkill({ id: skill.id, content: skill.content, overwrite: b?.overwrite === true });
+    return c.json({ data: r });
+  } catch (e) {
+    return c.json({ error: `同步技能失败：${String((e as Error)?.message ?? e)}` }, 502);
+  }
+});
+
+app.post('/api/cloud/sync/agent', async (c) => {
+  const b = await c.req.json().catch(() => ({} as any));
+  const terminalId = Number(b?.terminalId);
+  const agentId = String(b?.agentId ?? '');
+  const withMemory = b?.withMemory !== false;
+  if (!terminalId || !agentId) return c.json({ error: '缺少终端或智能体 ID' }, 400);
+
+  let shared: any = null;
+  try {
+    const view = await viewCloudTerminal(terminalId);
+    shared = view.agents.find((a) => String(a.id) === agentId) ?? null;
+  } catch { /* 详情拿不到时，带记忆下载仍可能成功 */ }
+
+  if (withMemory) {
+    try {
+      const buf = await downloadCloudAgent(terminalId, agentId, true);
+      const data = importAgentPackBuffer(buf);
+      return c.json({ data: { ...data, memory: data.messages > 0 } }, 201);
+    } catch (e) {
+      // 终端离线/取不到记忆：回退成只同步智能体本体
+      if (shared?.name) {
+        try {
+          const data = createAgentFromShared(shared);
+          return c.json({ data: { ...data, messages: 0, memory: false, warning: `未取到记忆：${String((e as Error)?.message ?? e)}` } }, 201);
+        } catch { /* 落到下面的错误 */ }
+      }
+      return c.json({ error: `同步智能体失败：${String((e as Error)?.message ?? e)}` }, 502);
+    }
+  }
+
+  if (!shared) return c.json({ error: '这台终端没有共享该智能体' }, 404);
+  const data = createAgentFromShared(shared);
+  return c.json({ data: { ...data, messages: 0, memory: false } }, 201);
 });
 
 /* ---------- 任务 ---------- */

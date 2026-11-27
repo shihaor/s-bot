@@ -38,7 +38,7 @@ function appVersion(): string {
 }
 
 /** 允许只填 host:port，也允许直接填到 /item 或 /item/sbot；空值走默认服务端 */
-function normalizeCenterBase(raw: string): string {
+export function normalizeCenterBase(raw: string): string {
   let base = (raw ?? '').trim().replace(/\/+$/, '');
   if (!base) base = DEFAULT_CENTER_URL;
   if (!/^https?:\/\//i.test(base)) base = `http://${base}`;

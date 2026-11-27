@@ -1307,6 +1307,85 @@ export async function fetchNetworkPacketDetail(id: number): Promise<NetPacketDet
   return r.data;
 }
 
+/* ---------- 云端终端（技术组件中心） ---------- */
+
+export interface CloudTerminal {
+  id: number;
+  instanceId?: string;
+  name: string;
+  ip?: string;
+  port?: number;
+  version?: string;
+  os?: string;
+  status?: string;
+  role?: string;
+  color?: string;
+  initial?: string;
+  agentCount?: number;
+  skillCount?: number;
+  taskCount?: number;
+  lastSeen?: number;
+  reportedAt?: number;
+  online?: boolean;
+}
+
+export interface CloudSharedAgent {
+  id: string;
+  name: string;
+  role?: string;
+  description?: string;
+  systemPrompt?: string;
+  model?: string;
+  skills?: string[];
+  tags?: string[];
+}
+
+export interface CloudSharedSkill {
+  id: string;
+  name: string;
+  description?: string;
+  content?: string;
+}
+
+export interface CloudTerminalView {
+  terminal: CloudTerminal;
+  agents: CloudSharedAgent[];
+  skills: CloudSharedSkill[];
+  tasks: Array<Record<string, unknown>>;
+}
+
+export async function fetchCloudTerminals(): Promise<{ center: string; terminals: CloudTerminal[] }> {
+  const r = await getJson<{ data: { center: string; terminals: CloudTerminal[] } }>('/api/cloud/terminals');
+  return r.data;
+}
+
+export async function fetchCloudTerminal(id: number): Promise<CloudTerminalView> {
+  const r = await getJson<{ data: CloudTerminalView }>(`/api/cloud/terminals/${id}`);
+  return r.data;
+}
+
+export async function syncCloudSkill(terminalId: number, skillId: string, overwrite = false): Promise<{ id: string; path: string }> {
+  const res = await apiFetch('/api/cloud/sync/skill', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ terminalId, skillId, overwrite }),
+  });
+  const body = (await res.json().catch(() => ({}))) as { data?: { id: string; path: string }; error?: string };
+  if (!res.ok || !body.data) throw new Error(body.error || '同步技能失败');
+  return body.data;
+}
+
+export async function syncCloudAgent(terminalId: number, agentId: string, withMemory = true): Promise<{ messages: number; warning?: string }> {
+  const res = await apiFetch('/api/cloud/sync/agent', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ terminalId, agentId, withMemory }),
+  });
+  const body = (await res.json().catch(() => ({}))) as { data?: { messages: number; warning?: string }; error?: string };
+  if (!res.ok || !body.data) throw new Error(body.error || '同步智能体失败');
+  return body.data;
+}
+
 export async function installOpencodeRuntime(url: string): Promise<{
   ok: boolean;
   version?: string;
