@@ -3,6 +3,7 @@ import type { Message } from '@sbot/shared';
 import { fetchWorkspaceFile, fetchWorkspaceTree, revealFile, type WorkspaceChanges, type WorkspaceEntry, type WorkspaceFile } from './api';
 import { setFileDrag } from './drag';
 import monaco, { languageOf, monacoTheme } from './monacoSetup';
+import { rememberCopied } from './clip';
 
 /**
  * 右侧「代码」页签：本次编码进度 + 工作区文件树 + 只读 Monaco 编辑器（文件 / 改动两种视图）。
@@ -54,12 +55,21 @@ export function CodePanel({
   running,
   onRef,
   onPickFolder,
+  onOpenExternal,
+  hintPath,
+  onRefLines,
 }: {
   conversationId: string;
   messages: Message[];
   running: boolean;
   onRef?: (path: string, name: string, size?: number) => void;
   onPickFolder?: () => void;
+  /** 输入/粘贴的路径不在工作区里：交给外层决定（通常是绑定该目录） */
+  onOpenExternal?: (path: string) => void;
+  /** 绑定后要自动打开的文件（绝对路径） */
+  hintPath?: string;
+  /** 把选中的代码行引用到输入框 */
+  onRefLines?: (ref: { path: string; name: string; start: number; end: number; text: string }) => void;
 }) {
   const [entries, setEntries] = useState<WorkspaceEntry[]>([]);
   const [changes, setChanges] = useState<WorkspaceChanges | null>(null);
@@ -74,7 +84,10 @@ export function CodePanel({
   const [dark, setDark] = useState(() => document.documentElement.dataset.theme !== 'light');
   const [query, setQuery] = useState('');
   const [loading, setLoading] = useState(true);
+  const [prefix, setPrefix] = useState('');
+  const [gotoText, setGotoText] = useState('');
   const [menu, setMenu] = useState<{ x: number; y: number; path: string; size?: number } | null>(null);
+  const [selLines, setSelLines] = useState<{ start: number; end: number } | null>(null);
 
   const hostRef = useRef<HTMLDivElement | null>(null);
   const editorRef = useRef<monaco.editor.IStandaloneCodeEditor | monaco.editor.IStandaloneDiffEditor | null>(null);
@@ -83,6 +96,7 @@ export function CodePanel({
   const lastFollowed = useRef<string | null>(null);
   const lastFollowMtime = useRef<number>(0);
   const lastRevealed = useRef<string | null>(null);
+  const fileRef = useRef<WorkspaceFile | null>(null);
 
   const steps = useMemo(() => collectSteps(messages), [messages]);
   const changedMap = useMemo(() => {
@@ -92,7 +106,6 @@ export function CodePanel({
   }, [changes]);
 
   /* ---------- 数据 ---------- */
-
   const loadTree = useCallback(async () => {
     if (treeBusy.current) return;
     treeBusy.current = true;
@@ -133,11 +146,55 @@ export function CodePanel({
     setPath(null);
     setFile(null);
     setError(null);
+    setPrefix('');
+    setGotoText('');
     lastFollowed.current = null;
     lastFollowMtime.current = 0;
     lastRevealed.current = null;
     void loadTree();
   }, [conversationId, loadTree]);
+
+  // 复制编辑器里的代码 → 记住文件名和行号，粘贴到输入框时转成引用
+  useEffect(() => {
+    fileRef.current = file;
+  }, [file]);
+
+  useEffect(() => {
+    const host = hostRef.current;
+    if (!host) return;
+    const onCopy = () => {
+      const ed = editorRef.current;
+      const f = fileRef.current;
+      if (!ed || !f) return;
+      const target = mode === 'diff'
+        ? (ed as monaco.editor.IStandaloneDiffEditor).getModifiedEditor()
+        : (ed as monaco.editor.IStandaloneCodeEditor);
+      const sel = target.getSelection();
+      const model = target.getModel();
+      if (!sel || !model || sel.isEmpty()) return;
+      const text = model.getValueInRange(sel);
+      if (!text.trim()) return;
+      rememberCopied({
+        path: f.path,
+        name: f.path.split('/').pop() ?? f.path,
+        start: sel.startLineNumber,
+        end: sel.endLineNumber,
+        text,
+      });
+    };
+    host.addEventListener('copy', onCopy);
+    return () => host.removeEventListener('copy', onCopy);
+  }, [mode]);
+
+  // 绑定目录后自动打开指定文件
+  useEffect(() => {
+    if (!hintPath || !root) return;
+    const rootN = root.replace(/\\/g, '/').replace(/\/+$/, '');
+    const p = hintPath.replace(/\\/g, '/');
+    if (!p.toLowerCase().startsWith(rootN.toLowerCase() + '/')) return;
+    setMode('diff');
+    setPath(p.slice(rootN.length + 1));
+  }, [hintPath, root]);
 
   useEffect(() => {
     if (!path) {
@@ -257,7 +314,21 @@ export function CodePanel({
     editorRef.current = ed;
     monaco.editor.setTheme(monacoTheme(dark));
 
+    // 记录选中的行范围：复制/「引用」按钮都用它
+    const readSelection = () => {
+      const target = mode === 'diff' ? (ed as monaco.editor.IStandaloneDiffEditor).getModifiedEditor() : (ed as monaco.editor.IStandaloneCodeEditor);
+      const sel = target.getSelection();
+      const value = sel && !sel.isEmpty() ? { start: sel.startLineNumber, end: sel.endLineNumber } : null;
+      setSelLines((prev) => (prev?.start === value?.start && prev?.end === value?.end ? prev : value));
+    };
+    const sub = (mode === 'diff' ? (ed as monaco.editor.IStandaloneDiffEditor).getModifiedEditor() : (ed as monaco.editor.IStandaloneCodeEditor))
+      .onDidChangeCursorSelection(readSelection);
+    // 兜底：某些情况下 programmatic/键盘选择不一定触发事件
+    const timer = window.setInterval(readSelection, 800);
+
     return () => {
+      sub.dispose();
+      window.clearInterval(timer);
       ed.dispose();
       editorRef.current = null;
       for (const m of modelsRef.current) m.dispose();
@@ -310,7 +381,10 @@ export function CodePanel({
 
   /* ---------- 渲染 ---------- */
 
-  const files = useMemo(() => entries.filter((e) => e.type === 'file'), [entries]);
+  const files = useMemo(
+    () => entries.filter((e) => e.type === 'file' && (!prefix || e.path.startsWith(`${prefix}/`))),
+    [entries, prefix],
+  );
   const shown = useMemo(() => {
     const q = query.trim().toLowerCase();
     const list = q ? files.filter((f) => f.path.toLowerCase().includes(q)) : files;
@@ -323,8 +397,68 @@ export function CodePanel({
     });
   }, [files, query, changedMap]);
 
-  const absPath = (rel: string) => {
-    const sep = root.includes('\\') ? '\\' : '/';
+  /** 输入路径后打开：工作区内的目录切过去、文件直接打开；工作区外交给外层绑定 */
+  const doGoto = () => {
+    const raw = gotoText.trim();
+    if (!raw) return;
+    const v = raw.replace(/\\/g, '/');
+    const rootN = root.replace(/\\/g, '/').replace(/\/+$/, '');
+    const lower = v.toLowerCase();
+    const isAbs = /^[a-zA-Z]:\//.test(v) || v.startsWith('/');
+    let rel: string | null;
+    if (isAbs) {
+      if (lower === rootN.toLowerCase()) rel = '';
+      else if (lower.startsWith(`${rootN.toLowerCase()}/`)) rel = v.slice(rootN.length + 1);
+      else rel = null;
+    } else {
+      rel = v.replace(/^\.\//, '').replace(/^\/+/, '');
+    }
+    if (rel === null) {
+      setGotoText('');
+      onOpenExternal?.(v);
+      return;
+    }
+    const clean = rel.replace(/\/+$/, '');
+    setGotoText('');
+    if (!clean) {
+      setPrefix('');
+      return;
+    }
+    const dir = entries.find((e) => e.type === 'dir' && e.path === clean);
+    if (dir) {
+      setPrefix(dir.path);
+      return;
+    }
+    const hit = entries.find((e) => e.type === 'file' && e.path === clean);
+    setMode('diff');
+    // 超出树深度限制的文件也能直接按路径打开
+    setPath(hit ? hit.path : clean);
+  };
+
+  /** 把当前选中的代码行引用到输入框（和复制粘贴等价，但不用经过剪贴板） */
+  const refSelectedLines = () => {
+    const ed = editorRef.current;
+    const f = fileRef.current;
+    if (!ed || !f || !onRefLines) return;
+    const target = mode === 'diff'
+      ? (ed as monaco.editor.IStandaloneDiffEditor).getModifiedEditor()
+      : (ed as monaco.editor.IStandaloneCodeEditor);
+    const sel = target.getSelection();
+    const model = target.getModel();
+    if (!sel || !model || sel.isEmpty()) return;
+    const text = model.getValueInRange(sel);
+    const ref = {
+      path: f.path,
+      name: f.path.split('/').pop() ?? f.path,
+      start: sel.startLineNumber,
+      end: sel.endLineNumber,
+      text,
+    };
+    rememberCopied(ref);
+    onRefLines(ref);
+  };
+
+  const absPath = (rel: string) => {    const sep = root.includes('\\') ? '\\' : '/';
     return `${root.replace(/[\\/]+$/, '')}${sep}${rel.split('/').join(sep)}`;
   };
 
@@ -404,6 +538,28 @@ export function CodePanel({
             onChange={(e) => setQuery(e.target.value)}
             placeholder="过滤文件"
           />
+          <div className="code-goto">
+            <input
+              value={gotoText}
+              onChange={(e) => setGotoText(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  doGoto();
+                } else if (e.key === 'Escape') {
+                  setGotoText('');
+                }
+              }}
+              placeholder="输入文件 / 文件夹路径，回车打开"
+              title="支持相对路径（src/main.py）或绝对路径"
+            />
+          </div>
+          {prefix && (
+            <div className="code-crumb" title={prefix}>
+              <button onClick={() => setPrefix('')}>全部</button>
+              <span>{prefix}</span>
+            </div>
+          )}
           <div className="code-tree-list">
             {shown.length === 0 ? (
               <div className="cp-empty">{loading ? '正在读取目录…' : '这个目录里还没有文件'}</div>
@@ -426,7 +582,7 @@ export function CodePanel({
                   }}
                   onClick={() => setPath(f.path)}
                 >
-                  <span className="p">{f.path}</span>
+                  <span className="p">{prefix ? f.path.slice(prefix.length + 1) : f.path}</span>
                   {ch && (ch.status === 'added' ? <span className="s a">A</span> : ch.status === 'deleted' ? <span className="s d">D</span> : <span className="s m">M</span>)}
                 </button>
               );
@@ -438,6 +594,16 @@ export function CodePanel({
         <div className="code-editor">
           <div className="code-editor-head">
             <span className="code-file" title={path ?? ''}>{path ?? '未选择文件'}</span>
+            {onRefLines && (
+              <button
+                className="code-selref"
+                disabled={!selLines || !file}
+                title={selLines ? `引用第 ${selLines.start}-${selLines.end} 行到输入框` : '先在编辑器里选中几行'}
+                onClick={refSelectedLines}
+              >
+                {selLines ? `引用 ${selLines.start}${selLines.end > selLines.start ? `-${selLines.end}` : ''} 行` : '引用所选行'}
+              </button>
+            )}
             <div className="code-seg">
               <button className={mode === 'diff' ? 'on' : ''} onClick={() => setMode('diff')}>改动</button>
               <button className={mode === 'file' ? 'on' : ''} onClick={() => setMode('file')}>文件</button>

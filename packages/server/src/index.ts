@@ -4118,9 +4118,20 @@ function attachmentText(parts: unknown, totalLimit = 12_000): string {
 
   for (const raw of parts) {
     if (!raw || typeof raw !== 'object') continue;
-    const p = raw as { type?: string; name?: string; size?: number; mime?: string; text?: string; path?: string };
+    const p = raw as { type?: string; name?: string; size?: number; mime?: string; text?: string; path?: string; start?: number; end?: number };
     const name = p.name?.trim() || '附件';
     const meta = [p.mime, formatBytes(p.size)].filter(Boolean).join('，');
+
+    if (p.type === 'file-lines' && p.path) {
+      const start = Number(p.start) || 0;
+      const end = Number(p.end) || start;
+      const range = start ? `第 ${start}${end > start ? `-${end}` : ''} 行` : '';
+      const body = typeof p.text === 'string' ? p.text.trim() : '';
+      blocks.push(
+        `[代码片段] ${name}${range ? `（${range}）` : ''}（文件路径：${p.path}）\n\`\`\`\n${body.slice(0, 8000)}\n\`\`\`\n需要看上下文时用 read 工具打开这个文件。`,
+      );
+      continue;
+    }
 
     if (p.type === 'image') {
       blocks.push(`[图片] ${name}${meta ? `（${meta}）` : ''}：当前模型读不到图片内容，只能看到文件名。`);
@@ -4678,6 +4689,20 @@ app.get('/api/workspace/:conversationId/file', async (c) => {
     const file = readWorkspaceFile(dir, rel);
     const original = file.binary || file.truncated ? { text: '', exists: false } : await originalFile(root, dir, rel);
     return c.json({ data: { ...file, original: original.text, originalExists: original.exists } });
+  } catch (e) {
+    return c.json({ error: String((e as Error).message ?? e) }, 500);
+  }
+});
+
+/** 探测路径是不是文件夹（代码面板输入路径时用） */
+app.get('/api/fs/stat', (c) => {
+  const p = String(c.req.query('path') ?? '').trim();
+  if (!p) return c.json({ error: 'path required' }, 400);
+  try {
+    const abs = resolve(p);
+    if (!existsSync(abs)) return c.json({ data: { path: abs, exists: false, isDir: false, isFile: false } });
+    const st = statSync(abs);
+    return c.json({ data: { path: abs, exists: true, isDir: st.isDirectory(), isFile: st.isFile(), size: st.size } });
   } catch (e) {
     return c.json({ error: String((e as Error).message ?? e) }, 500);
   }

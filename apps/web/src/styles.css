@@ -1677,3 +1677,23 @@ html { transition: background-color 0.16s ease, color 0.16s ease; }
 /* 代码树长路径横向可见 */
 .code-tree-list { scrollbar-width: thin; }
 .code-file-row .p { direction: ltr; }
+
+
+/* 代码面板：路径跳转 */
+.code-goto { padding: 6px 6px 4px; }
+.code-goto input { width: 100%; box-sizing: border-box; height: 26px; padding: 0 8px; border: 1px solid var(--border-soft); border-radius: 7px; background: var(--bg-soft); color: var(--text); font-family: inherit; font-size: 11px; outline: none; }
+.code-goto input:focus { border-color: rgba(77,155,255,0.5); }
+.code-goto input::placeholder { color: var(--text-faint); }
+.code-crumb { display: flex; align-items: center; gap: 6px; padding: 0 8px 6px; font-size: 10.5px; color: var(--text-faint); }
+.code-crumb button { border: 1px solid var(--border-soft); background: transparent; color: var(--text-dim); font-family: inherit; font-size: 10px; padding: 1px 6px; border-radius: 6px; cursor: pointer; }
+.code-crumb button:hover { color: var(--text); }
+.code-crumb span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* 引用行号芯片 */
+.file-ref-chip.lines { border-color: rgba(61,220,151,0.35); background: rgba(61,220,151,0.08); }
+.file-ref-chip.lines .ico { color: #3ddc97; }
+
+
+.code-selref { flex: none; border: 1px solid var(--border-soft); background: transparent; color: var(--text-dim); font-family: inherit; font-size: 10.5px; padding: 2px 7px; border-radius: 6px; cursor: pointer; white-space: nowrap; }
+.code-selref:hover:not(:disabled) { color: var(--text); border-color: var(--border); }
+.code-selref:disabled { opacity: 0.45; cursor: default; }

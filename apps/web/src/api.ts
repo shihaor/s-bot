@@ -1104,12 +1104,24 @@ export async function unbindConversationWorkspace(conversationId: string): Promi
   return body.data;
 }
 
-/** 弹系统文件夹选择框（桌面端），返回绝对路径；取消返回空串 */
-export async function pickFolder(): Promise<string> {
+/** 弹系统文件夹选择框（桌面端），返回绝对路径；取消返回空串 */export async function pickFolder(): Promise<string> {
   const res = await apiFetch('/api/dialog/pick-folder', { method: 'POST' });
   const body = (await res.json().catch(() => ({}))) as { data?: { path?: string }; error?: string };
   if (!res.ok) throw new Error(body.error || '打开文件夹选择框失败');
   return String(body.data?.path ?? '');
+}
+
+export interface PathStat {
+  path: string;
+  exists: boolean;
+  isDir: boolean;
+  isFile: boolean;
+  size?: number;
+}
+
+export async function statPath(path: string): Promise<PathStat> {
+  const r = await getJson<{ data: PathStat }>(`/api/fs/stat?path=${encodeURIComponent(path)}`);
+  return r.data;
 }
 
 /* ---------- 浏览器离线包 / SSH ---------- */

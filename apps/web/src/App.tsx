@@ -8,6 +8,7 @@ import {
   bindConversationWorkspace,
   unbindConversationWorkspace,
   pickFolder,
+  statPath,
   createAgent as createAgentApi,
   importAgentPack,
   createGroup as createGroupApi,
@@ -71,6 +72,7 @@ import {
   type AgentCoachDraft,
 } from './api';
 import { droppedPath, hasFileDrag, hasMemberDrag, isDirectoryDrag, readFileDrag, readMemberDrag, setFileDrag, setMemberDrag, type MemberPayload } from './drag';
+import { matchCopied } from './clip';
 import Home from './Home';
 import Intro from './Intro';
 import AgentsPage from './AgentsPage';
@@ -477,8 +479,19 @@ function renderParts(
       doc?: string;
       score?: number;
       path?: string;
+      start?: number;
+      end?: number;
       text?: string;
     };
+    if (part.type === 'file-lines' && part.path) {
+      const start = Number(part.start) || 0;
+      const end = Number(part.end) || start;
+      refs.push({
+        name: `${part.name || part.path.split(/[\\/]/).pop() || part.path} ${start}${end > start ? `-${end}` : ''}行`,
+        path: part.path,
+      });
+      return;
+    }
     if (part.type === 'file-ref' && part.path) {
       refs.push({ name: part.name || part.path.split(/[\\/]/).pop() || part.path, path: part.path });
       return;
@@ -842,6 +855,10 @@ export default function App() {
   const [attachments, setAttachments] = useState<Attachment[]>([]);
   /** 从代码面板拖过来的文件引用（绝对路径，发给智能体让它自己读） */
   const [fileRefs, setFileRefs] = useState<Array<{ path: string; name: string; size?: number }>>([]);
+  /** 从编辑器复制出来的代码行片段（粘贴到输入框时生成） */
+  const [lineRefs, setLineRefs] = useState<Array<{ path: string; name: string; start: number; end: number; text: string }>>([]);
+  /** 绑定目录后要求代码面板自动打开的文件（绝对路径） */
+  const [openHint, setOpenHint] = useState<{ convId: string; path: string } | null>(null);
   const [mention, setMention] = useState<string | null>(null);
   const [mentionIndex, setMentionIndex] = useState(0);
   const [dragOver, setDragOver] = useState(false);
@@ -2587,6 +2604,34 @@ export default function App() {
     ));
   }
 
+  function addLineRef(ref: { path: string; name: string; start: number; end: number; text: string }) {
+    setLineRefs((prev) => (
+      prev.some((r) => r.path === ref.path && r.start === ref.start && r.end === ref.end)
+        ? prev
+        : [...prev, ref]
+    ));
+  }
+
+  /** 代码面板里输入了工作区之外的路径：目录就绑定，文件就绑定它所在目录并打开 */
+  async function openExternalPath(convId: string, p: string) {
+    try {
+      const st = await statPath(p);
+      if (!st.exists) {
+        showToast(`路径不存在：${p}`);
+        return;
+      }
+      if (st.isDir) {
+        await bindWorkspaceDir(convId, st.path);
+        return;
+      }
+      const parent = st.path.replace(/[\\/][^\\/]+$/, '');
+      setOpenHint({ convId, path: st.path });
+      await bindWorkspaceDir(convId, parent);
+    } catch (e) {
+      showToast(String((e as Error).message ?? e));
+    }
+  }
+
   /**
    * 取拖进来的文件夹路径。
    * Electron 里 webUtils 能拿到绝对路径；浏览器（开发时）拿不到，就退回系统选择框，
@@ -2623,7 +2668,8 @@ export default function App() {
   async function handleSend(override?: string) {
     const text = (override ?? input).trim();
     const refParts = override ? [] : fileRefs.map((r) => ({ type: 'file-ref', name: r.name, path: r.path, size: r.size ?? 0, mime: '' }));
-    const parts = override ? [] : [...attachments.map((a) => ({ ...a })), ...refParts];
+    const lineParts = override ? [] : lineRefs.map((r) => ({ type: 'file-lines', name: r.name, path: r.path, start: r.start, end: r.end, text: r.text }));
+    const parts = override ? [] : [...attachments.map((a) => ({ ...a })), ...refParts, ...lineParts];
     if ((!text && parts.length === 0) || !activeId) return;
 
     const runConv = activeId;
@@ -2641,6 +2687,7 @@ export default function App() {
     }
     setAttachments([]);
     setFileRefs([]);
+    setLineRefs([]);
 
     const optimistic: Message = {
       id: `local_${Date.now()}`,
@@ -3490,7 +3537,10 @@ export default function App() {
                         messages={messages}
                         running={isRunning}
                         onRef={(p, n, s) => addFileRef(p, n, s)}
+                        onRefLines={addLineRef}
                         onPickFolder={() => void pickFolderAndBind(active.id)}
+                        onOpenExternal={(p) => void openExternalPath(active.id, p)}
+                        hintPath={openHint?.convId === active.id ? openHint.path : undefined}
                       />
                     </Suspense>
                   )}
@@ -3900,6 +3950,22 @@ export default function App() {
                       ))}
                     </div>
                   )}
+                  {lineRefs.length > 0 && (
+                    <div className="attach-row refs">
+                      {lineRefs.map((r) => (
+                        <div key={`${r.path}:${r.start}-${r.end}`} className="file-ref-chip lines" title={`${r.path}\n第 ${r.start}-${r.end} 行`}>
+                          <span className="ico">#</span>
+                          <span className="nm">{r.name} {r.start}{r.end > r.start ? `-${r.end}` : ''}行</span>
+                          <button
+                            className="x"
+                            onClick={() => setLineRefs((a) => a.filter((x) => !(x.path === r.path && x.start === r.start && x.end === r.end)))}
+                          >
+                            ×
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
 
                   <textarea
                     ref={inputRef}
@@ -3912,6 +3978,15 @@ export default function App() {
                       const hit = v.slice(0, pos).match(/@([^\s@]*)$/);
                       setMention(hit ? hit[1]! : null);
                       setMentionIndex(0);
+                    }}
+                    onPaste={(e) => {
+                      const text = e.clipboardData.getData('text/plain');
+                      const hit = matchCopied(text);
+                      if (hit) {
+                        e.preventDefault();
+                        addLineRef({ path: hit.path, name: hit.name, start: hit.start, end: hit.end, text: hit.text });
+                        showToast(`已引用 ${hit.name} 第 ${hit.start}${hit.end > hit.start ? `-${hit.end}` : ''} 行`);
+                      }
                     }}
                     onKeyDown={(e) => {
                       if (e.key === 'Escape') { setMention(null); return; }
@@ -3954,7 +4029,7 @@ export default function App() {
                     <button
                       className="send"
                       onClick={() => void handleSend()}
-                      disabled={!input.trim() && attachments.length === 0}
+                      disabled={!input.trim() && attachments.length === 0 && fileRefs.length === 0 && lineRefs.length === 0}
                       title={isRunning ? '插话，发给正在回复的智能体' : '发送'}
                     >
                       ↑
