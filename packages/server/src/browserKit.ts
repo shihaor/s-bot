@@ -14,7 +14,13 @@ export function browserKitZip(): string {
   const env = (process.env.SBOT_BROWSER_KIT_ZIP ?? '').trim();
   if (env) return env;
   const resourcesPath = (process as unknown as { resourcesPath?: string }).resourcesPath;
-  return resourcesPath ? join(resourcesPath, 'offline-kit.zip') : '';
+  if (resourcesPath) return join(resourcesPath, 'offline-kit.zip');
+  // 开发环境（直接跑 server）没有 resourcesPath，兜底找仓库里的构建产物
+  const candidates = [
+    join(process.cwd(), 'apps', 'desktop', 'resources', 'offline-kit.zip'),
+    join(process.cwd(), '..', '..', 'apps', 'desktop', 'resources', 'offline-kit.zip'),
+  ];
+  return candidates.find((p) => existsSync(p)) ?? '';
 }
 
 export function browserKitDir(): string {
