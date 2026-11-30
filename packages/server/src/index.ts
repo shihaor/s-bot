@@ -2395,6 +2395,59 @@ app.post('/api/cloud/sync/agent', async (c) => {
   return c.json({ data: { ...data, messages: 0, memory: false } }, 201);
 });
 
+/* ---------- 智能体转交 ---------- */
+
+app.post('/api/handoff/accept', async (c) => {
+  const b = await c.req.json().catch(() => ({} as any));
+  const targetId = String(b?.targetId ?? '').trim();
+  const candidate = b?.candidate && typeof b.candidate === 'object' ? b.candidate : null;
+  const summary = String(b?.summary ?? '').slice(0, 2000);
+  const reason = String(b?.reason ?? '').slice(0, 300);
+  const fromAgentId = b?.fromAgentId ? String(b.fromAgentId) : null;
+
+  let agent = targetId ? getAgent(targetId) : null;
+  if (!agent && candidate) {
+    const name = String(candidate.name ?? '').trim().slice(0, 40);
+    const role = String(candidate.role ?? '').trim().slice(0, 60) || '智能体';
+    if (!name) return c.json({ error: '候选智能体缺少名称' }, 400);
+    const prompt = String(candidate.prompt ?? '').slice(0, 2000);
+    agent = createAgent({
+      name,
+      role,
+      color: '#5B8CFF',
+      initial: name.slice(0, 1),
+      description: prompt.slice(0, 200),
+      systemPrompt: prompt,
+      modelId: null,
+      visibility: 'team',
+      tools: {},
+      skills: [],
+      kbIds: [],
+      group: '',
+      tags: [],
+      shared: false,
+    });
+    broadcast('agents', { action: 'create', agentId: agent.id });
+  }
+  if (!agent) return c.json({ error: '找不到要转交的智能体' }, 404);
+
+  const conv = ensureDm(agent.id);
+  const from = fromAgentId ? getAgent(fromAgentId) : null;
+  const text = `【转交摘要${from ? ` · 来自${from.name}` : ''}】\n${summary || '（无摘要）'}${reason ? `\n\n原因：${reason}` : ''}`;
+  const msg = addMessage({
+    conversationId: conv.id,
+    authorType: 'agent',
+    authorId: from?.id ?? null,
+    authorName: from?.name ?? '转交',
+    authorColor: from?.color ?? null,
+    authorInitial: from?.initial ?? null,
+    role: 'assistant',
+    text,
+    parts: [{ type: 'handoff-received', fromName: from?.name ?? '智能体', summary, reason }],
+  });
+  return c.json({ data: { conversationId: conv.id, agent, messageId: msg.id } }, 201);
+});
+
 /* ---------- 任务 ---------- */
 
 app.get('/api/tasks', (c) => c.json({ data: listTasks() }));
@@ -3930,12 +3983,29 @@ function buildOpencodePrompt(
     : [];
 
   const mentionedSelf = new RegExp(`@\\s*${agent.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`).test(text) || text.includes(agent.name);
+  /** 私聊可转交的智能体目录：只给名字/角色/描述，避免把别人的聊天内容带进来 */
+  const referable = isGroup ? [] : listAgents().filter((a) => a.id !== agent.id).slice(0, 15);
+  const referral = referable.length
+    ? [
+      '可转交的智能体（只用于判断是否转交，不要讨论它们的具体内容）：',
+      ...referable.map((a) => `- ${a.name}（${a.role || '智能体'}）：${(a.description || '').slice(0, 60)}`),
+    ].join('\n')
+    : '';
+  const handoffRule = isGroup
+    ? ''
+    : [
+      '如果用户的需求明显超出你的职责范围（例如你只负责方案、用户要你实际执行，或你不具备对应领域能力），不要硬答：先用一两句话说明，然后另起一行输出交接标记（必须是合法 JSON，只输出一次）：',
+      '[[HANDOFF:{"target":"要转交的智能体名字","reason":"一句话原因","summary":"给对方的交接摘要，200 字以内，包含用户目标和已确认信息"}]]',
+      '如果没有合适的智能体，改用：',
+      '[[HANDOFF:{"new":[{"name":"新智能体名字","role":"岗位","prompt":"它的系统提示词"}],"reason":"一句话原因","summary":"交接摘要"}]]（new 给 2-3 个候选）',
+      '正常回答、不需要转交时，绝对不要输出这个标记。',
+    ].join('\n');
   const persona = [
     `你是${agent.name}，${agent.role}。`,
     agent.systemPrompt,
     isGroup
       ? '你在一个多人会话里，成员包括用户和其他智能体。只代表你自己发言，不要替别人说话，不要在开头加自己的名字。'
-      : '你在和用户一对一私聊，只回答用户本人的问题。不要提及其他智能体，也不要 @ 别人。',
+      : '你在和用户一对一私聊，只回答用户本人的问题。不要主动提及其他智能体；只有超出职责需要转交时，才按下面的规则推荐。',
     isGroup && humans.length ? `群里还有真人同事：${humans.join('、')}。需要拍板时可以用 @名字 征求他们的意见。` : '',
     isGroup
       ? `这条消息${mentionedSelf ? '点名了你，请务必回应' : '没有点名你，你可以自己判断要不要接话；如果与你的职责无关，可以简短说明不参与，不要硬接话'}。`
@@ -3952,6 +4022,8 @@ function buildOpencodePrompt(
     persona,
     ...(memory ? ['', memory] : []),
     ...(servers ? ['', servers] : []),
+    ...(referral ? ['', referral] : []),
+    ...(handoffRule ? ['', handoffRule] : []),
     ...(isGroup ? ['', '【群聊最近的发言】', context || '（还没有）'] : []),
     '',
     '【用户刚刚说】',
@@ -3960,6 +4032,53 @@ function buildOpencodePrompt(
     '',
     '现在轮到你发言。',
   ].join('\n');
+}
+
+/** 从智能体回复里提取交接标记，并把标记从正文里去掉 */
+function extractHandoff(text: string): { text: string; part: Record<string, unknown> | null } {
+  const m = text.match(/\[\[HANDOFF:([\s\S]*?)\]\]/);
+  if (!m) return { text, part: null };
+  const cleaned = text.replace(m[0], '').trim();
+  try {
+    const spec = JSON.parse(m[1]!);
+    const reason = String(spec?.reason ?? '').slice(0, 200);
+    const summary = String(spec?.summary ?? '').slice(0, 1200);
+    if (Array.isArray(spec?.new)) {
+      const candidates = spec.new
+        .slice(0, 3)
+        .map((c: any) => ({
+          name: String(c?.name ?? '').trim().slice(0, 40),
+          role: String(c?.role ?? '').trim().slice(0, 60),
+          prompt: String(c?.prompt ?? '').slice(0, 1200),
+        }))
+        .filter((c: { name: string }) => c.name);
+      if (!candidates.length) return { text: cleaned, part: null };
+      return { text: cleaned, part: { type: 'handoff-new', candidates, reason, summary } };
+    }
+    const targetName = String(spec?.target ?? '').trim();
+    const target = listAgents().find((a) => a.id === targetName || a.name === targetName);
+    if (!target) {
+      return {
+        text: cleaned,
+        part: { type: 'handoff-new', candidates: [], reason: reason || `建议转交给「${targetName}」，但本机没有这个智能体`, summary },
+      };
+    }
+    return {
+      text: cleaned,
+      part: {
+        type: 'handoff',
+        targetId: target.id,
+        targetName: target.name,
+        targetRole: target.role,
+        targetColor: target.color,
+        targetInitial: target.initial,
+        reason,
+        summary,
+      },
+    };
+  } catch {
+    return { text: cleaned, part: null };
+  }
 }
 
 function formatBytes(size?: number): string {
@@ -4988,9 +5107,12 @@ app.post('/api/conversations/:id/messages', async (c) => {
       if (citations.length && !/\[\d+\]/.test(full)) {
         full += ' ' + citations.map((c) => `[${c.n}]`).join('');
       }
+      const handoff = extractHandoff(full);
+      full = handoff.text;
       const messageParts = [
         ...tools,
         ...citations.map((c) => ({ type: 'citation', ...c })),
+        ...(handoff.part ? [handoff.part] : []),
       ];
 
       const saved = addMessage({

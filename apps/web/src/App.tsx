@@ -42,6 +42,7 @@ import {
   replyHumanWait,
   replyPermission,
   replyForm,
+  acceptHandoff as acceptHandoffApi,
   fetchPendingInteractions,
   previewFile,
   revealFile,
@@ -436,11 +437,18 @@ function renderParts(
   decisions: Record<string, 'done' | 'todo'>,
   onCitation: (c: { n: number; kb: string; doc: string; score: number; text: string }) => void,
   onSaveFile: (part: any) => void,
+  handoffCtl?: {
+    done: Set<string>;
+    busy: string | null;
+    onAccept: (m: Message, part: any, candidate: any, key: string) => void;
+    onDismiss: (key: string) => void;
+  },
 ) {
   if (!Array.isArray(m.parts) || m.parts.length === 0) return null;
 
   const files: any[] = [];
   const cards: any[] = [];
+  const handoffs: Array<{ part: any; key: string }> = [];
   const tools: Array<{ toolId: string; name: string; detail?: string; file?: string | null; status: 'running' | 'ok' | 'failed' }> = [];
   const citations: Array<{ n: number; kb: string; doc: string; score: number; text: string }> = [];
 
@@ -464,6 +472,10 @@ function renderParts(
       score?: number;
       text?: string;
     };
+    if (part.type === 'handoff' || part.type === 'handoff-new' || part.type === 'handoff-received') {
+      handoffs.push({ part, key: `${m.id}:${i}` });
+      return;
+    }
     if (part.type === 'task-confirm' && part.taskId) {
       const decided = decisions[part.taskId];
       cards.push(
@@ -549,6 +561,73 @@ function renderParts(
           ))}
         </div>
       )}
+      {handoffs.map(({ part: hp, key }) => {
+        if (handoffCtl?.done.has(key)) return null;
+        if (hp.type === 'handoff-received') {
+          return (
+            <div key={key} className="handoff-card received">
+              <div className="handoff-head">来自 <b>{hp.fromName || '智能体'}</b> 的转交摘要</div>
+              <div className="handoff-summary">{hp.summary || '（无摘要）'}</div>
+              {hp.reason && <div className="handoff-reason">原因：{hp.reason}</div>}
+            </div>
+          );
+        }
+        if (hp.type === 'handoff') {
+          return (
+            <div key={key} className="handoff-card">
+              <div className="handoff-head">
+                建议转交给 <b>{hp.targetName}</b>{hp.targetRole ? ` · ${hp.targetRole}` : ''}
+              </div>
+              {hp.reason && <div className="handoff-reason">{hp.reason}</div>}
+              {hp.summary && <div className="handoff-summary">{hp.summary}</div>}
+              <div className="handoff-actions">
+                <button
+                  className="btn primary"
+                  disabled={handoffCtl?.busy === key}
+                  onClick={() => handoffCtl?.onAccept(m, hp, undefined, key)}
+                >
+                  {handoffCtl?.busy === key ? '转交中…' : '同意，转给 TA'}
+                </button>
+                <button className="btn" disabled={handoffCtl?.busy === key} onClick={() => handoffCtl?.onDismiss(key)}>
+                  不用了
+                </button>
+              </div>
+            </div>
+          );
+        }
+        const candidates = Array.isArray(hp.candidates) ? hp.candidates : [];
+        return (
+          <div key={key} className="handoff-card">
+            <div className="handoff-head">没有合适的智能体，建议新建：</div>
+            {hp.reason && <div className="handoff-reason">{hp.reason}</div>}
+            {candidates.length === 0 ? (
+              <div className="handoff-reason">没有可用的候选，先到「智能体」页面新建一个再试。</div>
+            ) : (
+              <div className="handoff-candidates">
+                {candidates.map((c: any, ci: number) => (
+                  <div key={ci} className="handoff-candidate">
+                    <div className="handoff-candidate-main">
+                      <b>{c.name}</b>
+                      <span>{c.role}</span>
+                      {c.prompt && <em>{String(c.prompt).slice(0, 80)}</em>}
+                    </div>
+                    <button
+                      className="btn"
+                      disabled={handoffCtl?.busy === key}
+                      onClick={() => handoffCtl?.onAccept(m, hp, c, key)}
+                    >
+                      {handoffCtl?.busy === key ? '处理中…' : '创建并转交'}
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+            <div className="handoff-actions">
+              <button className="btn" disabled={handoffCtl?.busy === key} onClick={() => handoffCtl?.onDismiss(key)}>不用了</button>
+            </div>
+          </div>
+        );
+      })}
       {cards}
     </>
   );
@@ -663,6 +742,9 @@ export default function App() {
   const [centerIssue, setCenterIssue] = useState(false);
   /** 手动收起过快捷操作的回复 id */
   const [dismissedQuick, setDismissedQuick] = useState<string | null>(null);
+  /** 已同意/忽略的转交卡片（key = messageId:partIndex） */
+  const [handoffDone, setHandoffDone] = useState<Set<string>>(new Set());
+  const [handoffBusy, setHandoffBusy] = useState<string | null>(null);
   const [p2pInvite, setP2pInvite] = useState<{
     inviteId: string;
     groupId: string;
@@ -781,6 +863,13 @@ export default function App() {
     }
     return null;
   }, [messages]);
+
+  const handoffCtl = {
+    done: handoffDone,
+    busy: handoffBusy,
+    onAccept: (m: Message, part: any, candidate: any, key: string) => { void acceptHandoff(m, part, candidate, key); },
+    onDismiss: (key: string) => dismissHandoff(key),
+  };
   /** 当前会话是不是跨机 P2P：只有这种会话才需要把附件传到本机文件中心 */
   const p2pActive = !!(active && (active.p2pGroupId || active.p2pHostId));
   const filePercent = fileJob && fileJob.total > 0
@@ -1845,6 +1934,31 @@ export default function App() {
     } catch (e) {
       showToast(`任务已创建，但派发给智能体失败：${String(e)}`);
     }
+  }
+
+  async function acceptHandoff(m: Message, part: any, candidate: any, key: string) {
+    setHandoffBusy(key);
+    try {
+      const r = await acceptHandoffApi({
+        targetId: candidate ? undefined : part.targetId,
+        candidate: candidate ? { name: candidate.name, role: candidate.role, prompt: candidate.prompt } : undefined,
+        summary: part.summary,
+        reason: part.reason,
+        fromAgentId: m.authorId,
+      });
+      setHandoffDone((prev) => new Set(prev).add(key));
+      await refreshConversations();
+      setActiveId(r.conversationId);
+      showToast(candidate ? `已创建智能体「${r.agent.name}」并转交` : `已转交给「${r.agent.name}」`);
+    } catch (e) {
+      showToast(String((e as Error).message ?? e));
+    } finally {
+      setHandoffBusy(null);
+    }
+  }
+
+  function dismissHandoff(key: string) {
+    setHandoffDone((prev) => new Set(prev).add(key));
   }
 
   async function toggleTaskDone(task: Task) {
@@ -3335,7 +3449,7 @@ export default function App() {
                               <div className="meta user-meta"><span className="name">{m.authorName}</span><span className="role">导入</span></div>
                             )}
                             <div className="bubble">{m.text}</div>
-                            {renderParts(m, (id, status) => void handleTaskStatus(id, status), decidedTasks, (c) => setSelectedCitation(c), (p) => void saveMessageFile(p))}
+                            {renderParts(m, (id, status) => void handleTaskStatus(id, status), decidedTasks, (c) => setSelectedCitation(c), (p) => void saveMessageFile(p), handoffCtl)}
                           </div>
                         </div>
                       );
@@ -3382,7 +3496,7 @@ export default function App() {
                             <div className={`bubble ${isSummary ? 'summary' : ''} ${isConclusion ? 'conclusion' : ''}`}><RichText text={m.text} /></div>
                             <button className="copy-btn" title="复制 Markdown 源码" onClick={() => void copyMessage(m.text)}>复制</button>
                           </div>
-                          {renderParts(m, (id, status) => void handleTaskStatus(id, status), decidedTasks, (c) => setSelectedCitation(c), (p) => void saveMessageFile(p))}
+                          {renderParts(m, (id, status) => void handleTaskStatus(id, status), decidedTasks, (c) => setSelectedCitation(c), (p) => void saveMessageFile(p), handoffCtl)}
                           {active.type === 'dm' && m.id === lastAgentMsgId && !isRunning && dismissedQuick !== m.id && (
                             <div className="quick-replies">
                               {quickRepliesFor(m.text).map((q) => (

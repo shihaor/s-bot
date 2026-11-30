@@ -1307,6 +1307,23 @@ export async function fetchNetworkPacketDetail(id: number): Promise<NetPacketDet
   return r.data;
 }
 
+export async function acceptHandoff(input: {
+  targetId?: string;
+  candidate?: { name: string; role?: string; prompt?: string };
+  summary?: string;
+  reason?: string;
+  fromAgentId?: string | null;
+}): Promise<{ conversationId: string; agent: Agent }> {
+  const res = await apiFetch('/api/handoff/accept', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(input),
+  });
+  const body = (await res.json().catch(() => ({}))) as { data?: { conversationId: string; agent: Agent }; error?: string };
+  if (!res.ok || !body.data) throw new Error(body.error || '转交失败');
+  return body.data;
+}
+
 /* ---------- 云端终端（技术组件中心） ---------- */
 
 export interface CloudTerminal {
