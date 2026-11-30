@@ -175,6 +175,8 @@ ensureColumn('conversations', 'p2p_group_id', 'p2p_group_id TEXT');
 ensureColumn('conversations', 'p2p_host_id', 'p2p_host_id TEXT');
 ensureColumn('conversations', 'p2p_token', 'p2p_token TEXT');
 ensureColumn('conversations', 'p2p_peers', "p2p_peers TEXT NOT NULL DEFAULT '[]'");
+/** 会话绑定的外部代码目录（拖入仓库目录时设置）；空表示用默认工作区 */
+ensureColumn('conversations', 'workspace_dir', "workspace_dir TEXT NOT NULL DEFAULT ''");
 ensureColumn('messages', 'author_name', 'author_name TEXT');
 ensureColumn('messages', 'author_color', 'author_color TEXT');
 ensureColumn('messages', 'author_initial', 'author_initial TEXT');

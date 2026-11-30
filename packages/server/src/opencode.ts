@@ -7,7 +7,7 @@ import AdmZip from 'adm-zip';
 import { dirname, join, resolve } from 'node:path';
 import { OpenCode } from '@opencode/client';
 import type { Agent, ModelInfo } from '@sbot/shared';
-import { getAgentSession, getDefaultModel, getSettings, listModels, saveAgentSession, saveSettings } from './repo.js';
+import { conversationWorkspaceDir, getAgentSession, getDefaultModel, getSettings, listModels, saveAgentSession, saveSettings } from './repo.js';
 import { officePluginDir } from './office.js';
 import { ensureMcpShim, kitChromium } from './browserKit.js';
 import { ensureGitBaseline } from './workspace.js';
@@ -24,14 +24,14 @@ const configHome = join(runtimeDir, 'config');
 const opencodeDb = join(runtimeDir, 'opencode.db');
 const pidFile = join(runtimeDir, 'sidecar.json');
 
-/** 某个会话的工作区目录（群聊/单聊共享目录，智能体的文件都落在这里） */
+/** 某个会话的工作区目录：绑定了外部代码仓库就用它，否则用数据目录里的默认工作区 */
 export function workspaceDirFor(conversationId: string): string {
-  return join(workspaceRoot, conversationId);
+  return conversationWorkspaceDir(conversationId) || join(workspaceRoot, conversationId);
 }
 
-/** 某个智能体在会话里的独立记忆目录（每个智能体一个，互不干扰） */
+/** 某个智能体在会话里的工作目录：绑定外部仓库后所有智能体共用该目录 */
 export function agentWorkspaceDir(conversationId: string, agentId: string): string {
-  return join(workspaceRoot, conversationId, agentId);
+  return conversationWorkspaceDir(conversationId) || join(workspaceRoot, conversationId, agentId);
 }
 
 export interface OpencodeStatus {
@@ -1055,14 +1055,16 @@ export interface EnsureSessionResult {
 export async function ensureSession(conversationId: string, agent: Agent): Promise<EnsureSessionResult> {
   if (!client) throw new Error('执行引擎还没启动');
   const existing = getAgentSession(conversationId, agent.id);
-  const workspace = existing?.workspace ?? agentWorkspaceDir(conversationId, agent.id);
+  const bound = conversationWorkspaceDir(conversationId);
+  const workspace = bound || existing?.workspace || agentWorkspaceDir(conversationId, agent.id);
   mkdirSync(workspace, { recursive: true });
   // 会话工作区初始化成 git 仓库并提交 baseline，代码面板据此算「本次改了什么」
-  await ensureGitBaseline(dirname(workspace));
+  await ensureGitBaseline(bound || dirname(workspace));
 
   // 人设写进工作区 AGENTS.md：opencode 会把它作为「项目指令」追加到系统提示，
   // 而不是像 agent.system 那样把开放的编码能力整段替换掉（那会让人设把工具用废）。
-  const persona = agent.systemPrompt?.trim();
+  // 绑定的是用户自己的仓库时不要往里写文件。
+  const persona = bound ? '' : agent.systemPrompt?.trim();
   if (persona) {
     try {
       const personaFile = join(workspace, 'AGENTS.md');
@@ -1072,7 +1074,7 @@ export async function ensureSession(conversationId: string, agent: Agent): Promi
     } catch { /* ignore */ }
   }
 
-  if (existing && existsSync(existing.workspace)) {
+  if (!bound && existing && existsSync(existing.workspace)) {
     return { sessionId: existing.sessionId, workspace: existing.workspace };
   }
 

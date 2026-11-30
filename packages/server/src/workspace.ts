@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
-import { basename, dirname, join, relative, resolve, sep } from 'node:path';
+import { dirname, join, relative, resolve, sep } from 'node:path';
 
 /**
  * 会话工作区的只读浏览 + 改动统计。
@@ -31,7 +32,9 @@ const EXCLUDES = [
 ].join('\n');
 
 function repoDirFor(workTree: string): string {
-  return join(dataDir, 'opencode', 'baselines', `${basename(workTree)}.git`);
+  // 用路径哈希做仓库名：不同会话绑定同一个目录时共用 baseline，也不会撞名
+  const key = createHash('sha1').update(resolve(workTree).toLowerCase()).digest('hex').slice(0, 16);
+  return join(dataDir, 'opencode', 'baselines', `${key}.git`);
 }
 
 function runGit(args: string[], opts: { cwd?: string; timeout?: number } = {}): Promise<{ ok: boolean; out: string }> {

@@ -107,6 +107,7 @@ const mapConversation = (r: any, withMembers = true): Conversation => ({
   workflowDone: !!r.workflow_done,
   p2pGroupId: r.p2p_group_id ?? null,
   p2pHostId: r.p2p_host_id ?? null,
+  workspaceDir: r.workspace_dir ?? '',
   createdAt: r.created_at,
   updatedAt: r.updated_at,
   members: withMembers ? membersOf(r.id) : [],
@@ -123,6 +124,23 @@ export function listConversations(): Conversation[] {
 export function getConversation(id: string): Conversation | null {
   const row = db.prepare('SELECT * FROM conversations WHERE id = ?').get(id) as any;
   return row ? mapConversation(row) : null;
+}
+
+/** 会话绑定的外部代码目录（空 = 用默认工作区） */
+export function conversationWorkspaceDir(id: string): string {
+  const row = db.prepare('SELECT workspace_dir FROM conversations WHERE id = ?').get(id) as { workspace_dir?: string } | undefined;
+  return String(row?.workspace_dir ?? '').trim();
+}
+
+/** 绑定/解绑外部代码目录；解绑传空串 */
+export function setConversationWorkspaceDir(id: string, dir: string): void {
+  db.prepare('UPDATE conversations SET workspace_dir = ?, updated_at = ? WHERE id = ?').run(dir, Date.now(), id);
+}
+
+/** 换工作区后要让执行引擎重新开会话：清掉这个会话里所有智能体的引擎会话记录 */
+export function resetAgentSessions(conversationId: string): number {
+  const r = db.prepare('DELETE FROM agent_sessions WHERE conversation_id = ?').run(conversationId);
+  return Number(r.changes ?? 0);
 }
 
 export function listMessages(conversationId: string, limit = 200): Message[] {

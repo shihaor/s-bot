@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Message } from '@sbot/shared';
-import { fetchWorkspaceFile, fetchWorkspaceTree, type WorkspaceChanges, type WorkspaceEntry, type WorkspaceFile } from './api';
+import { fetchWorkspaceFile, fetchWorkspaceTree, revealFile, type WorkspaceChanges, type WorkspaceEntry, type WorkspaceFile } from './api';
+import { setFileDrag } from './drag';
 import monaco, { languageOf, monacoTheme } from './monacoSetup';
 
 /**
@@ -51,14 +52,19 @@ export function CodePanel({
   conversationId,
   messages,
   running,
+  onRef,
+  onPickFolder,
 }: {
   conversationId: string;
   messages: Message[];
   running: boolean;
+  onRef?: (path: string, name: string, size?: number) => void;
+  onPickFolder?: () => void;
 }) {
   const [entries, setEntries] = useState<WorkspaceEntry[]>([]);
   const [changes, setChanges] = useState<WorkspaceChanges | null>(null);
   const [truncated, setTruncated] = useState(false);
+  const [root, setRoot] = useState('');
   const [path, setPath] = useState<string | null>(null);
   const [file, setFile] = useState<WorkspaceFile | null>(null);
   const [mode, setMode] = useState<'diff' | 'file'>('diff');
@@ -67,6 +73,7 @@ export function CodePanel({
   const [stepsOpen, setStepsOpen] = useState(false);
   const [dark, setDark] = useState(() => document.documentElement.dataset.theme !== 'light');
   const [query, setQuery] = useState('');
+  const [menu, setMenu] = useState<{ x: number; y: number; path: string; size?: number } | null>(null);
 
   const hostRef = useRef<HTMLDivElement | null>(null);
   const editorRef = useRef<monaco.editor.IStandaloneCodeEditor | monaco.editor.IStandaloneDiffEditor | null>(null);
@@ -93,6 +100,7 @@ export function CodePanel({
       setEntries(t.entries);
       setChanges(t.changes);
       setTruncated(t.truncated);
+      setRoot(t.dir);
       setError(null);
       // 没选文件时自动挑一个改动过的文件
       const first = t.changes.files.find((f) => f.status !== 'deleted')?.path
@@ -220,7 +228,7 @@ export function CodePanel({
       fontSize: 12,
       lineHeight: 18,
       renderLineHighlight: 'none' as const,
-      wordWrap: 'on' as const,
+      wordWrap: 'off' as const,
       fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
       padding: { top: 8 },
       contextmenu: false,
@@ -313,6 +321,22 @@ export function CodePanel({
     });
   }, [files, query, changedMap]);
 
+  const absPath = (rel: string) => {
+    const sep = root.includes('\\') ? '\\' : '/';
+    return `${root.replace(/[\\/]+$/, '')}${sep}${rel.split('/').join(sep)}`;
+  };
+
+  useEffect(() => {
+    if (!menu) return;
+    const close = () => setMenu(null);
+    window.addEventListener('click', close);
+    window.addEventListener('keydown', close);
+    return () => {
+      window.removeEventListener('click', close);
+      window.removeEventListener('keydown', close);
+    };
+  }, [menu]);
+
   const current = steps[steps.length - 1];
   const changedCount = changes?.files.length ?? 0;
   const busy = running || (messages.length > 0 && messages[messages.length - 1]!.status === 'streaming');
@@ -363,9 +387,14 @@ export function CodePanel({
 
       <div className="code-body">
         <div className="code-tree">
-          <div className="code-tree-head">
+          <div className="code-tree-head" title={root}>
             <span>文件</span>
             <span className="n">{files.length}</span>
+            {onPickFolder && (
+              <button className="code-pick" onClick={onPickFolder} title="换一个代码目录">
+                切换
+              </button>
+            )}
           </div>
           <input
             className="code-search"
@@ -382,7 +411,17 @@ export function CodePanel({
                 <button
                   key={f.path}
                   className={`code-file-row ${path === f.path ? 'on' : ''} ${ch ? ch.status : ''}`}
-                  title={f.path}
+                  title={`${f.path}\n左键预览 · 右键更多 · 可拖到输入框引用`}
+                  draggable
+                  onDragStart={(e) => {
+                    e.dataTransfer.effectAllowed = 'copy';
+                    setFileDrag(e, { path: absPath(f.path), name: f.name, size: f.size });
+                  }}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setMenu({ x: e.clientX, y: e.clientY, path: f.path, size: f.size });
+                  }}
                   onClick={() => setPath(f.path)}
                 >
                   <span className="p">{f.path}</span>
@@ -413,6 +452,42 @@ export function CodePanel({
           </div>
         </div>
       </div>
+
+      {menu && (
+        <div
+          className="code-menu"
+          style={{ left: Math.min(menu.x, window.innerWidth - 200), top: Math.min(menu.y, window.innerHeight - 140) }}
+          onClick={(e) => e.stopPropagation()}
+        >
+          <button
+            onClick={() => {
+              void revealFile(absPath(menu.path));
+              setMenu(null);
+            }}
+          >
+            在电脑上打开位置
+          </button>
+          <button
+            onClick={() => {
+              void navigator.clipboard.writeText(absPath(menu.path)).catch(() => { /* ignore */ });
+              setMenu(null);
+            }}
+          >
+            复制完整路径
+          </button>
+          {onRef && (
+            <button
+              onClick={() => {
+                const name = menu.path.split('/').pop() ?? menu.path;
+                onRef(absPath(menu.path), name, menu.size);
+                setMenu(null);
+              }}
+            >
+              引用到会话
+            </button>
+          )}
+        </div>
+      )}
     </div>
   );
 }

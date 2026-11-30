@@ -1075,6 +1075,43 @@ export async function fetchWorkspaceFile(conversationId: string, path: string): 
   return r.data;
 }
 
+export interface ConversationWorkspace {
+  dir: string;
+  external: boolean;
+  resetSessions?: number;
+}
+
+export async function fetchConversationWorkspace(conversationId: string): Promise<ConversationWorkspace> {
+  const r = await getJson<{ data: ConversationWorkspace }>(`/api/conversations/${encodeURIComponent(conversationId)}/workspace`);
+  return r.data;
+}
+
+export async function bindConversationWorkspace(conversationId: string, path: string): Promise<ConversationWorkspace> {
+  const res = await apiFetch(`/api/conversations/${encodeURIComponent(conversationId)}/workspace`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ path }),
+  });
+  const body = (await res.json().catch(() => ({}))) as { data?: ConversationWorkspace; error?: string };
+  if (!res.ok || !body.data) throw new Error(body.error || '绑定目录失败');
+  return body.data;
+}
+
+export async function unbindConversationWorkspace(conversationId: string): Promise<ConversationWorkspace> {
+  const res = await apiFetch(`/api/conversations/${encodeURIComponent(conversationId)}/workspace`, { method: 'DELETE' });
+  const body = (await res.json().catch(() => ({}))) as { data?: ConversationWorkspace; error?: string };
+  if (!res.ok || !body.data) throw new Error(body.error || '解绑失败');
+  return body.data;
+}
+
+/** 弹系统文件夹选择框（桌面端），返回绝对路径；取消返回空串 */
+export async function pickFolder(): Promise<string> {
+  const res = await apiFetch('/api/dialog/pick-folder', { method: 'POST' });
+  const body = (await res.json().catch(() => ({}))) as { data?: { path?: string }; error?: string };
+  if (!res.ok) throw new Error(body.error || '打开文件夹选择框失败');
+  return String(body.data?.path ?? '');
+}
+
 /* ---------- 浏览器离线包 / SSH ---------- */
 
 export interface BrowserToolkitInfo {

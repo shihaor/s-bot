@@ -65,6 +65,8 @@ export interface Conversation {
   updatedAt: number;
   p2pGroupId?: string | null;
   p2pHostId?: string | null;
+  /** 会话绑定的外部代码目录（拖入仓库目录时设置）；空表示默认工作区 */
+  workspaceDir?: string;
   members: Member[];
   lastMessage: LastMessage | null;
 }

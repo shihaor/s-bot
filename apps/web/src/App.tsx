@@ -5,6 +5,9 @@ import {
   addHumanMember,
   acceptP2PInvite,
   addMember as addMemberApi,
+  bindConversationWorkspace,
+  unbindConversationWorkspace,
+  pickFolder,
   createAgent as createAgentApi,
   importAgentPack,
   createGroup as createGroupApi,
@@ -67,7 +70,7 @@ import {
   type LanPeer,
   type AgentCoachDraft,
 } from './api';
-import { hasMemberDrag, readMemberDrag, setMemberDrag, type MemberPayload } from './drag';
+import { droppedPath, hasFileDrag, hasMemberDrag, isDirectoryDrag, readFileDrag, readMemberDrag, setFileDrag, setMemberDrag, type MemberPayload } from './drag';
 import Home from './Home';
 import Intro from './Intro';
 import AgentsPage from './AgentsPage';
@@ -450,6 +453,7 @@ function renderParts(
 
   const files: any[] = [];
   const cards: any[] = [];
+  const refs: Array<{ name: string; path: string }> = [];
   const handoffs: Array<{ part: any; key: string }> = [];
   const tools: Array<{ toolId: string; name: string; detail?: string; file?: string | null; status: 'running' | 'ok' | 'failed' }> = [];
   const citations: Array<{ n: number; kb: string; doc: string; score: number; text: string }> = [];
@@ -472,8 +476,13 @@ function renderParts(
       kb?: string;
       doc?: string;
       score?: number;
+      path?: string;
       text?: string;
     };
+    if (part.type === 'file-ref' && part.path) {
+      refs.push({ name: part.name || part.path.split(/[\\/]/).pop() || part.path, path: part.path });
+      return;
+    }
     if (part.type === 'handoff' || part.type === 'handoff-new' || part.type === 'handoff-received') {
       handoffs.push({ part, key: `${m.id}:${i}` });
       return;
@@ -551,6 +560,18 @@ function renderParts(
 
   return (
     <>
+      {refs.length > 0 && (
+        <div className="msg-refs">
+          {refs.map((r, i) => (
+            <span key={`${r.path}_${i}`} className="msg-ref" title={r.path}>
+              <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M14 3v5h5M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z" />
+              </svg>
+              {r.name}
+            </span>
+          ))}
+        </div>
+      )}
       {files.length > 0 && <div className="msg-files">{files}</div>}
       <ToolRow tools={tools} collapsible />
       {citations.length > 0 && (
@@ -801,6 +822,8 @@ export default function App() {
   const [draggingMember, setDraggingMember] = useState<MemberPayload | null>(null);
   const [dropTargetId, setDropTargetId] = useState<string | null>(null);
   const [chatDrop, setChatDrop] = useState(false);
+  /** 文件夹拖到聊天区：提示松开绑定代码目录 */
+  const [dirDrop, setDirDrop] = useState(false);
   const [humanWait, setHumanWait] = useState<{
     runId: string;
     conversationId: string;
@@ -817,6 +840,8 @@ export default function App() {
   const [user, setUser] = useState<{ id?: string; name: string; role: string; initial: string } | null>(null);
   const [profile, setProfile] = useState<LocalProfile>(loadLocalProfile);
   const [attachments, setAttachments] = useState<Attachment[]>([]);
+  /** 从代码面板拖过来的文件引用（绝对路径，发给智能体让它自己读） */
+  const [fileRefs, setFileRefs] = useState<Array<{ path: string; name: string; size?: number }>>([]);
   const [mention, setMention] = useState<string | null>(null);
   const [mentionIndex, setMentionIndex] = useState(0);
   const [dragOver, setDragOver] = useState(false);
@@ -843,6 +868,11 @@ export default function App() {
   const [outlineActive, setOutlineActive] = useState<string | null>(null);
   /** 右侧面板页签：对话目录 / 代码 */
   const [dockTab, setDockTab] = useState<'outline' | 'code'>('outline');
+  /** 代码目录变化时 +1，让代码面板重新挂载 */
+  const [wsVersion, setWsVersion] = useState(0);
+  /** 输入框高度：右侧面板底部要跟它保持和顶部一样的间距 */
+  const composerRef = useRef<HTMLElement | null>(null);
+  const composerRo = useRef<ResizeObserver | null>(null);
 
   const active = useMemo(
     () => conversations.find((c) => c.id === activeId) ?? null,
@@ -2500,9 +2530,78 @@ export default function App() {
     }
   }
 
+  useEffect(() => () => composerRo.current?.disconnect(), []);
+
+  /** 拖入代码仓库目录：绑定成这个会话的工作目录，并把右侧面板切到「代码」 */
+  async function bindWorkspaceDir(convId: string, dir: string) {
+    try {
+      const r = await bindConversationWorkspace(convId, dir);
+      setActiveId(convId);
+      setView('chat');
+      setDockTab('code');
+      setOutlineOpen(true);
+      setWsVersion((v) => v + 1);
+      await refreshConversations();
+      const name = dir.split(/[\\/]/).filter(Boolean).pop() ?? dir;
+      showToast(`已绑定代码目录：${name}`);
+      return r;
+    } catch (e) {
+      showToast(String((e as Error).message ?? e));
+      return null;
+    }
+  }
+
+  /** 点按钮选文件夹（拖拽拿不到路径时用） */
+  async function pickFolderAndBind(convId: string) {
+    try {
+      const dir = await pickFolder();
+      if (dir) await bindWorkspaceDir(convId, dir);
+    } catch (e) {
+      showToast(String((e as Error).message ?? e));
+    }
+  }
+
+  async function unbindWorkspaceDir(convId: string) {    try {
+      await unbindConversationWorkspace(convId);
+      setWsVersion((v) => v + 1);
+      await refreshConversations();
+      showToast('已解绑代码目录，回到默认工作区');
+    } catch (e) {
+      showToast(String((e as Error).message ?? e));
+    }
+  }
+
+  function addFileRef(path: string, name?: string, size?: number) {
+    const clean = String(path ?? '').trim();
+    if (!clean) return;
+    setFileRefs((prev) => (
+      prev.some((r) => r.path === clean)
+        ? prev
+        : [...prev, { path: clean, name: name || clean.split(/[\\/]/).pop() || clean, size }]
+    ));
+  }
+
+  /** 把文件夹拖到会话列表项上，也能绑定 */
+  function convDirDrop(convId: string) {
+    return {
+      onDragOver: (e: { preventDefault: () => void; dataTransfer: DataTransfer }) => {
+        if (!isDirectoryDrag(e)) return;
+        e.preventDefault();
+        e.dataTransfer.dropEffect = 'copy';
+      },
+      onDrop: (e: { preventDefault: () => void; dataTransfer: DataTransfer }) => {
+        if (!isDirectoryDrag(e)) return;
+        e.preventDefault();
+        const p = droppedPath(e);
+        if (p) void bindWorkspaceDir(convId, p);
+      },
+    };
+  }
+
   async function handleSend(override?: string) {
     const text = (override ?? input).trim();
-    const parts = override ? [] : attachments.map((a) => ({ ...a }));
+    const refParts = override ? [] : fileRefs.map((r) => ({ type: 'file-ref', name: r.name, path: r.path, size: r.size ?? 0, mime: '' }));
+    const parts = override ? [] : [...attachments.map((a) => ({ ...a })), ...refParts];
     if ((!text && parts.length === 0) || !activeId) return;
 
     const runConv = activeId;
@@ -2519,6 +2618,7 @@ export default function App() {
       setError('');
     }
     setAttachments([]);
+    setFileRefs([]);
 
     const optimistic: Message = {
       id: `local_${Date.now()}`,
@@ -2941,6 +3041,7 @@ export default function App() {
                 className={`conv ${activeId === c.id ? 'active' : ''} ${dropTargetId === c.id ? 'drop-target' : ''}`}
                 onClick={() => { setActiveId(c.id); setView('chat'); setDrawerOpen(false); setSearchOpen(false); }}
                 onContextMenu={(e) => { e.preventDefault(); setCtxMenu({ x: e.clientX, y: e.clientY, conv: c }); }}
+                {...convDirDrop(c.id)}
                 onDragOver={(e) => {
                   if (!hasMemberDrag(e)) return;
                   e.preventDefault();
@@ -2992,6 +3093,7 @@ export default function App() {
                   key={c.id}
                   className={`conv ${activeId === c.id ? 'active' : ''} ${draggingMember?.id === m?.memberId ? 'dragging' : ''}`}
                   draggable={!!m}
+                  {...convDirDrop(c.id)}
                   onDragStart={(e) => {
                     if (!m) return;
                     const payload: MemberPayload = { kind: 'agent', id: m.memberId, name: m.name };
@@ -3167,15 +3269,32 @@ export default function App() {
         <main
           className={`main ${chatDrop ? 'drop-member' : ''} ${view === 'chat' && active && outlineOpen ? 'outline-open' : ''} ${view === 'chat' && active && outlineOpen && dockTab === 'code' ? 'dock-code' : ''}`}
           onDragOver={(e) => {
-            if (view !== 'chat' || !active || active.type !== 'group' || !hasMemberDrag(e)) return;
+            if (view !== 'chat' || !active) return;
+            if (isDirectoryDrag(e)) {
+              e.preventDefault();
+              e.dataTransfer.dropEffect = 'copy';
+              setDirDrop(true);
+              return;
+            }
+            if (active.type !== 'group' || !hasMemberDrag(e)) return;
             e.preventDefault();
             e.dataTransfer.dropEffect = 'copy';
             setChatDrop(true);
           }}
           onDragLeave={(e) => {
-            if (!(e.currentTarget as HTMLElement).contains(e.relatedTarget as Node | null)) setChatDrop(false);
+            if (!(e.currentTarget as HTMLElement).contains(e.relatedTarget as Node | null)) {
+              setChatDrop(false);
+              setDirDrop(false);
+            }
           }}
           onDrop={(e) => {
+            if (view === 'chat' && active && isDirectoryDrag(e)) {
+              e.preventDefault();
+              setDirDrop(false);
+              const p = droppedPath(e);
+              if (p) void bindWorkspaceDir(active.id, p);
+              return;
+            }
             if (view !== 'chat' || !active || active.type !== 'group' || !hasMemberDrag(e)) return;
             e.preventDefault();
             const payload = readMemberDrag(e);
@@ -3189,6 +3308,14 @@ export default function App() {
               <div className="chat-drop-card">
                 <span>松开加入「{active.title}」</span>
                 <b>{draggingMember?.name ?? '这位成员'}</b>
+              </div>
+            </div>
+          )}
+          {dirDrop && (
+            <div className="chat-drop">
+              <div className="chat-drop-card">
+                <span>松开把这个文件夹绑定为「{active?.title}」的代码目录</span>
+                <b>之后智能体就在这里改代码，右侧面板会显示文件和改动</b>
               </div>
             </div>
           )}
@@ -3334,25 +3461,32 @@ export default function App() {
                     </>
                   ) : (
                     <Suspense fallback={<div className="code-panel"><div className="cp-empty">正在加载编辑器…</div></div>}>
-                      <CodePanel conversationId={active.id} messages={messages} running={isRunning} />
+                      <CodePanel
+                        key={`${active.id}:${wsVersion}`}
+                        conversationId={active.id}
+                        messages={messages}
+                        running={isRunning}
+                        onRef={(p, n, s) => addFileRef(p, n, s)}
+                        onPickFolder={() => void pickFolderAndBind(active.id)}
+                      />
                     </Suspense>
                   )}
                 </aside>
               ) : (
-                <>
+                <div className="chat-outline-tabs">
                   <button className="chat-outline-tab" title="打开对话目录" onClick={() => { setDockTab('outline'); setOutlineOpen(true); }}>
                     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round">
                       <path d="M4 6h16M4 12h10M4 18h13" />
                     </svg>
                     <span>目录</span>
                   </button>
-                  <button className="chat-outline-tab code-tab" title="打开代码面板" onClick={() => { setDockTab('code'); setOutlineOpen(true); }}>
+                  <button className="chat-outline-tab" title="打开代码面板" onClick={() => { setDockTab('code'); setOutlineOpen(true); }}>
                     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
                       <path d="m8 6-5 6 5 6M16 6l5 6-5 6" />
                     </svg>
                     <span>代码</span>
                   </button>
-                </>
+                </div>
               )}
               <header className="chat-head">
                 <div>
@@ -3365,6 +3499,32 @@ export default function App() {
                           const h = m ? humans.find((x) => x.id === m.memberId) : null;
                           return h ? `${h.online ? '在线' : '离线'} · ${h.role || '同事'}` : m?.role;
                         })()}
+                    {active.workspaceDir ? (
+                      <span className="ws-badge" title={active.workspaceDir}>
+                        <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+                          <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
+                        </svg>
+                        {active.workspaceDir.split(/[\\/]/).filter(Boolean).pop()}
+                        <button
+                          className="ws-unbind"
+                          title="解绑代码目录，回到默认工作区"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void unbindWorkspaceDir(active.id);
+                          }}
+                        >
+                          ×
+                        </button>
+                      </span>
+                    ) : (
+                      <button
+                        className="ws-bind"
+                        title="把本地代码文件夹拖进聊天区，或点这里选择"
+                        onClick={() => void pickFolderAndBind(active.id)}
+                      >
+                        绑定代码目录
+                      </button>
+                    )}
                   </p>
                 </div>
                 <div className="spacer" />
@@ -3588,7 +3748,23 @@ export default function App() {
 
               {error && <div className="error-line">{error}</div>}
 
-              <footer className="composer-wrap">
+              <footer
+                className="composer-wrap"
+                ref={(el) => {
+                  composerRef.current = el;
+                  if (!el) return;
+                  const apply = () => {
+                    const h = Math.round(el.getBoundingClientRect().height);
+                    if (h) document.documentElement.style.setProperty('--sbot-composer-h', `${h}px`);
+                  };
+                  apply();
+                  composerRo.current?.disconnect();
+                  if (typeof ResizeObserver !== 'undefined') {
+                    composerRo.current = new ResizeObserver(apply);
+                    composerRo.current.observe(el);
+                  }
+                }}
+              >
                 {active?.type === 'group' && active.workflowDone && (
                   <div className="wf-done-bar">
                     <span className="wf-done-text">✅ 已按流程出结论，现在是自由讨论</span>
@@ -3669,6 +3845,13 @@ export default function App() {
                     if (hasMemberDrag(e)) return;
                     e.preventDefault();
                     setDragOver(false);
+                    if (hasFileDrag(e)) {
+                      const f = readFileDrag(e);
+                      if (f) {
+                        addFileRef(f.path, f.name, f.size);
+                        return;
+                      }
+                    }
                     void handleFiles(e.dataTransfer.files);
                   }}
                 >
@@ -3679,6 +3862,17 @@ export default function App() {
                           {f.dataUrl ? <img src={f.dataUrl} alt="" /> : <div className="ico">📄</div>}
                           <div className="meta"><div className="nm">{f.name}</div><div className="sz">{fmtSize(f.size)}</div></div>
                           <button className="x" onClick={() => setAttachments((a) => a.filter((_, x) => x !== i))}>×</button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                  {fileRefs.length > 0 && (
+                    <div className="attach-row refs">
+                      {fileRefs.map((f) => (
+                        <div key={f.path} className="file-ref-chip" title={f.path}>
+                          <span className="ico">{'</>'}</span>
+                          <span className="nm">{f.name}</span>
+                          <button className="x" onClick={() => setFileRefs((a) => a.filter((x) => x.path !== f.path))}>×</button>
                         </div>
                       ))}
                     </div>

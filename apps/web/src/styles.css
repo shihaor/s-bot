@@ -1641,3 +1641,39 @@ html { transition: background-color 0.16s ease, color 0.16s ease; }
 .cp-empty { padding: 12px; color: var(--text-faint); font-size: 11.5px; text-align: center; }
 [data-theme="light"] .chat-outline.dock-code { border-color: #d7deea; }
 [data-theme="light"] .code-progress { background: #f3f6fb; }
+
+
+/* 面板上下留白一致（顶部贴聊天区，底部离输入框同样距离） */
+.chat-outline { top: 76px; bottom: calc(76px + var(--sbot-composer-h, 132px)); height: auto; }
+
+/* 收起后的两个竖标签：垂直排列、中间留间距 */
+.chat-outline-tabs { position: absolute; right: 0; top: 50%; transform: translateY(-50%); display: flex; flex-direction: column; gap: 8px; z-index: 6; }
+.chat-outline-tabs .chat-outline-tab { position: static; transform: none; }
+
+/* 会话绑定的代码目录标识 */
+.ws-badge { display: inline-flex; align-items: center; gap: 4px; margin-left: 8px; padding: 1px 4px 1px 6px; border: 1px solid var(--border-soft); border-radius: 999px; background: var(--bg-soft); font-size: 10.5px; color: var(--text-dim); vertical-align: 1px; }
+.ws-badge svg { flex: none; opacity: 0.8; }
+.ws-unbind { border: 0; background: transparent; color: var(--text-faint); cursor: pointer; font-size: 12px; line-height: 1; padding: 0 2px; border-radius: 50%; }
+.ws-unbind:hover { color: #f26d6d; }
+.ws-bind { margin-left: 8px; border: 1px dashed var(--border-soft); background: transparent; color: var(--text-faint); font-family: inherit; font-size: 10.5px; padding: 1px 8px; border-radius: 999px; cursor: pointer; }
+.ws-bind:hover { color: var(--text); border-color: var(--border); }
+
+/* 消息里的文件引用 */
+.msg-refs { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0 2px; }
+.msg-ref { display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px; border: 1px solid var(--border-soft); border-radius: 999px; background: var(--bg-soft); font-size: 11px; color: var(--text-dim); }
+.file-ref-chip { display: inline-flex; align-items: center; gap: 6px; padding: 3px 6px 3px 8px; border: 1px solid rgba(77,155,255,0.35); border-radius: 8px; background: rgba(77,155,255,0.08); font-size: 11px; color: var(--text-dim); }
+.file-ref-chip .ico { color: #6db4ff; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 10px; }
+.file-ref-chip .nm { max-width: 160px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.file-ref-chip .x { border: 0; background: transparent; color: var(--text-faint); cursor: pointer; font-size: 12px; line-height: 1; padding: 0 2px; }
+.file-ref-chip .x:hover { color: #f26d6d; }
+
+/* 文件树右键菜单 */
+.code-menu { position: fixed; z-index: 40; min-width: 168px; padding: 4px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg-elev); box-shadow: 0 12px 30px rgba(0,0,0,0.35); display: flex; flex-direction: column; }
+.code-menu button { border: 0; background: transparent; color: var(--text-dim); font-family: inherit; font-size: 11.5px; text-align: left; padding: 6px 10px; border-radius: 6px; cursor: pointer; }
+.code-menu button:hover { background: var(--bg-hover); color: var(--text); }
+.code-pick { margin-left: auto; border: 0; background: transparent; color: var(--text-faint); font-family: inherit; font-size: 10.5px; cursor: pointer; padding: 0 2px; }
+.code-pick:hover { color: var(--text); }
+
+/* 代码树长路径横向可见 */
+.code-tree-list { scrollbar-width: thin; }
+.code-file-row .p { direction: ltr; }

@@ -1,7 +1,7 @@
 import { serve } from '@hono/node-server';
 import { serveStatic } from '@hono/node-server/serve-static';
 import { createConnection } from 'node:net';
-import { exec, spawn, spawnSync } from 'node:child_process';
+import { exec, execFile, spawn, spawnSync } from 'node:child_process';
 import { Readable } from 'node:stream';
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, relative, resolve } from 'node:path';
@@ -73,6 +73,9 @@ import {
   updateMember,
   updateModel,
   updateTask,
+  conversationWorkspaceDir,
+  setConversationWorkspaceDir,
+  resetAgentSessions,
 } from './repo.js';
 import { generateReply, completeChat, type ChatTurn, type ModelConfig } from './runtime.js';
 import {
@@ -4581,6 +4584,65 @@ app.get('/api/artifacts/:convId/:file', (c) => {
 });
 
 /** ---------- 会话工作区（代码面板） ---------- */
+
+/** 弹系统文件夹选择框（桌面端）：拖拽拿不到路径时的兜底 */
+app.post('/api/dialog/pick-folder', async (c) => {
+  if (process.platform !== 'win32') return c.json({ error: '仅 Windows 桌面端支持' }, 400);
+  const script = [
+    'Add-Type -AssemblyName System.Windows.Forms | Out-Null;',
+    '$d = New-Object System.Windows.Forms.FolderBrowserDialog;',
+    "$d.Description = '选择代码目录';",
+    '$d.ShowNewFolderButton = $false;',
+    'if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { Write-Output $d.SelectedPath }',
+  ].join(' ');
+  const picked = await new Promise<string>((done) => {
+    execFile('powershell', ['-NoProfile', '-STA', '-Command', script], { windowsHide: true, timeout: 300000, maxBuffer: 1024 * 1024 }, (err, stdout) => {
+      done(err ? '' : String(stdout || '').trim());
+    });
+  });
+  return c.json({ data: { path: picked } });
+});
+
+/** 绑定/解绑会话的代码目录（把仓库文件夹拖到会话上） */
+app.get('/api/conversations/:id/workspace', (c) => {
+  const id = c.req.param('id');
+  const conv = getConversation(id);
+  if (!conv) return c.json({ error: 'conversation not found' }, 404);
+  const bound = conversationWorkspaceDir(id);
+  return c.json({ data: { dir: bound || workspaceDirFor(id), external: !!bound } });
+});
+
+app.post('/api/conversations/:id/workspace', async (c) => {
+  const id = c.req.param('id');
+  const conv = getConversation(id);
+  if (!conv) return c.json({ error: 'conversation not found' }, 404);
+  const b = await c.req.json().catch(() => ({} as any));
+  const input = String(b?.path ?? '').trim();
+  if (!input) return c.json({ error: 'path required' }, 400);
+  let dir = '';
+  try {
+    dir = resolve(input);
+    if (!existsSync(dir) || !statSync(dir).isDirectory()) return c.json({ error: '不是有效的文件夹：' + input }, 400);
+  } catch (e) {
+    return c.json({ error: String((e as Error).message ?? e) }, 400);
+  }
+  setConversationWorkspaceDir(id, dir);
+  // 换目录后必须重新开引擎会话，否则智能体还在旧目录里干活
+  const reset = resetAgentSessions(id);
+  await ensureGitBaseline(dir);
+  broadcast('conversations', { action: 'update', conversationId: id });
+  return c.json({ data: { dir, external: true, resetSessions: reset } }, 201);
+});
+
+app.delete('/api/conversations/:id/workspace', (c) => {
+  const id = c.req.param('id');
+  const conv = getConversation(id);
+  if (!conv) return c.json({ error: 'conversation not found' }, 404);
+  setConversationWorkspaceDir(id, '');
+  resetAgentSessions(id);
+  broadcast('conversations', { action: 'update', conversationId: id });
+  return c.json({ data: { dir: workspaceDirFor(id), external: false } });
+});
 
 /** 展示目录统一用会话根目录：智能体既可能写在根目录，也可能写在自己的子目录里 */
 function pickWorkspaceDir(conversationId: string): { root: string; dir: string } {
