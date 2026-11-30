@@ -145,8 +145,21 @@ function fmtTaskTime(ts: number) {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
 }
 
-function celebrate() {
-  try {
+/** 根据回复内容给几个下一步快捷操作 */
+function quickRepliesFor(text: string): string[] {
+  const t = String(text || '');
+  const hasPlan = /方案|计划|步骤|实施|落地|排期|设计/.test(t) || /(^|\n)\s*(1[.、]|一、)/.test(t);
+  const hasCode = /```/.test(t);
+  const asks = /[？?]\s*$/.test(t.trim());
+  const out: string[] = [];
+  if (hasPlan) out.push('按这个方案开始执行', '再细化一下步骤', '把方案整理成 Word 文档');
+  else if (hasCode) out.push('运行一下看看', '解释一下这段代码');
+  else if (asks) out.push('是的，继续', '不是，换个方向');
+  else out.push('继续', '再详细说说', '换个思路');
+  return out.slice(0, 3);
+}
+
+function celebrate() {  try {
     const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     if (reduce) return;
     confetti({ particleCount: 120, spread: 70, startVelocity: 42, origin: { x: 0.5, y: 0.7 } });
@@ -648,6 +661,8 @@ export default function App() {
   const [loginOpen, setLoginOpen] = useState(false);
   /** 默认中心地址连不上、且没有单独配置服务端时，提示去设置 */
   const [centerIssue, setCenterIssue] = useState(false);
+  /** 手动收起过快捷操作的回复 id */
+  const [dismissedQuick, setDismissedQuick] = useState<string | null>(null);
   const [p2pInvite, setP2pInvite] = useState<{
     inviteId: string;
     groupId: string;
@@ -758,6 +773,14 @@ export default function App() {
   const headerTasks = active
     ? tasks.filter((t) => t.conversationId === active.id || (!!dmAgent && t.assigneeId === dmAgent.memberId))
     : [];
+  /** 最后一条智能体回复：快捷操作只挂在它下面 */
+  const lastAgentMsgId = useMemo(() => {
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const m = messages[i]!;
+      if (m.authorType === 'agent' && m.role === 'assistant' && m.status === 'done') return m.id;
+    }
+    return null;
+  }, [messages]);
   /** 当前会话是不是跨机 P2P：只有这种会话才需要把附件传到本机文件中心 */
   const p2pActive = !!(active && (active.p2pGroupId || active.p2pHostId));
   const filePercent = fileJob && fileJob.total > 0
@@ -1359,6 +1382,7 @@ export default function App() {
   useEffect(() => {
     setInput(activeId ? draftsRef.current[activeId] ?? '' : '');
     setMention(null);
+    setDismissedQuick(null);
   }, [activeId]);
 
   // 打开会话时强制回到最新消息（历史加载完后布局会变，补两帧再拉一次）
@@ -3359,6 +3383,14 @@ export default function App() {
                             <button className="copy-btn" title="复制 Markdown 源码" onClick={() => void copyMessage(m.text)}>复制</button>
                           </div>
                           {renderParts(m, (id, status) => void handleTaskStatus(id, status), decidedTasks, (c) => setSelectedCitation(c), (p) => void saveMessageFile(p))}
+                          {active.type === 'dm' && m.id === lastAgentMsgId && !isRunning && dismissedQuick !== m.id && (
+                            <div className="quick-replies">
+                              {quickRepliesFor(m.text).map((q) => (
+                                <button key={q} className="quick-reply" onClick={() => void handleSend(q)}>{q}</button>
+                              ))}
+                              <button className="quick-dismiss" title="收起快捷操作" onClick={() => setDismissedQuick(m.id)}>✕</button>
+                            </div>
+                          )}
                           {m.status === 'interrupted' && <div className="interrupted">■ 已中断</div>}
                         </div>
                       </div>

@@ -1551,3 +1551,11 @@ html { transition: background-color 0.16s ease, color 0.16s ease; }
 .kb-create-row .input { flex: 1; }
 .kb-manage-sheet .kb-list { max-height: 46vh; overflow: auto; }
 .kb-item .btn.danger { width: auto; }
+
+
+/* 智能体回复后的快捷操作 */
+.quick-replies { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 8px; }
+.quick-reply { border: 1px solid rgba(77,155,255,0.35); background: rgba(77,155,255,0.08); color: #9fd0ff; font-size: 11.5px; padding: 5px 10px; border-radius: 999px; cursor: pointer; font-family: inherit; }
+.quick-reply:hover { background: rgba(77,155,255,0.16); border-color: rgba(77,155,255,0.55); }
+[data-theme="light"] .quick-reply { color: #2f6bd6; background: rgba(77,155,255,0.1); }
+.quick-dismiss { border: 0; background: transparent; color: var(--text-faint); cursor: pointer; font-size: 11px; padding: 2px 4px; }
