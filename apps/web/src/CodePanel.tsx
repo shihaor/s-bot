@@ -1,0 +1,418 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { Message } from '@sbot/shared';
+import { fetchWorkspaceFile, fetchWorkspaceTree, type WorkspaceChanges, type WorkspaceEntry, type WorkspaceFile } from './api';
+import monaco, { languageOf, monacoTheme } from './monacoSetup';
+
+/**
+ * 右侧「代码」页签：本次编码进度 + 工作区文件树 + 只读 Monaco 编辑器（文件 / 改动两种视图）。
+ * 智能体在改文件时自动跟随打开，改动行由 Monaco 的 diff 视图高亮。
+ */
+
+interface ToolStep {
+  id: string;
+  name: string;
+  detail?: string;
+  file?: string | null;
+  status: 'running' | 'ok' | 'failed';
+}
+
+function collectSteps(messages: Message[]): ToolStep[] {
+  const out: ToolStep[] = [];
+  for (const m of messages) {
+    if (!Array.isArray(m.parts)) continue;
+    for (const p of m.parts as Array<Record<string, unknown>>) {
+      if (!p || p.type !== 'tool') continue;
+      out.push({
+        id: String(p.toolId ?? p.id ?? `${m.id}_${out.length}`),
+        name: String(p.name ?? 'tool'),
+        detail: p.detail ? String(p.detail) : undefined,
+        file: p.file ? String(p.file) : null,
+        status: (p.status as ToolStep['status']) ?? 'ok',
+      });
+    }
+  }
+  return out;
+}
+
+const isFileTool = (name: string) => /write|edit|patch|create|append|multiedit|replace/i.test(name);
+
+function stepLabel(s: ToolStep): string {
+  if (s.name && s.name !== 'execute' && s.name !== 'tool') return s.name;
+  const d = (s.detail ?? '').split('\n').find((l) => l.trim());
+  return d ? d.trim().slice(0, 42) : (s.name || 'tool');
+}
+
+function shortPath(p: string): string {
+  const parts = p.split('/');
+  return parts.length > 2 ? `${parts[parts.length - 2]}/${parts[parts.length - 1]}` : p;
+}
+
+export function CodePanel({
+  conversationId,
+  messages,
+  running,
+}: {
+  conversationId: string;
+  messages: Message[];
+  running: boolean;
+}) {
+  const [entries, setEntries] = useState<WorkspaceEntry[]>([]);
+  const [changes, setChanges] = useState<WorkspaceChanges | null>(null);
+  const [truncated, setTruncated] = useState(false);
+  const [path, setPath] = useState<string | null>(null);
+  const [file, setFile] = useState<WorkspaceFile | null>(null);
+  const [mode, setMode] = useState<'diff' | 'file'>('diff');
+  const [follow, setFollow] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [stepsOpen, setStepsOpen] = useState(false);
+  const [dark, setDark] = useState(() => document.documentElement.dataset.theme !== 'light');
+  const [query, setQuery] = useState('');
+
+  const hostRef = useRef<HTMLDivElement | null>(null);
+  const editorRef = useRef<monaco.editor.IStandaloneCodeEditor | monaco.editor.IStandaloneDiffEditor | null>(null);
+  const modelsRef = useRef<monaco.editor.ITextModel[]>([]);
+  const treeBusy = useRef(false);
+  const lastFollowed = useRef<string | null>(null);
+  const lastFollowMtime = useRef<number>(0);
+  const lastRevealed = useRef<string | null>(null);
+
+  const steps = useMemo(() => collectSteps(messages), [messages]);
+  const changedMap = useMemo(() => {
+    const m = new Map<string, { added: number; removed: number; status: string }>();
+    for (const f of changes?.files ?? []) m.set(f.path, { added: f.added, removed: f.removed, status: f.status });
+    return m;
+  }, [changes]);
+
+  /* ---------- 数据 ---------- */
+
+  const loadTree = useCallback(async () => {
+    if (treeBusy.current) return;
+    treeBusy.current = true;
+    try {
+      const t = await fetchWorkspaceTree(conversationId);
+      setEntries(t.entries);
+      setChanges(t.changes);
+      setTruncated(t.truncated);
+      setError(null);
+      // 没选文件时自动挑一个改动过的文件
+      const first = t.changes.files.find((f) => f.status !== 'deleted')?.path
+        ?? t.entries.find((e) => e.type === 'file')?.path
+        ?? null;
+      setPath((prev) => prev ?? first);
+    } catch (e) {
+      setError(String((e as Error).message ?? e));
+    } finally {
+      treeBusy.current = false;
+    }
+  }, [conversationId]);
+
+  const loadFile = useCallback(async (p: string) => {
+    try {
+      const f = await fetchWorkspaceFile(conversationId, p);
+      setFile(f);
+      setError(null);
+    } catch (e) {
+      setFile(null);
+      setError(String((e as Error).message ?? e));
+    }
+  }, [conversationId]);
+
+  useEffect(() => {
+    setEntries([]);
+    setChanges(null);
+    setPath(null);
+    setFile(null);
+    setError(null);
+    lastFollowed.current = null;
+    lastFollowMtime.current = 0;
+    lastRevealed.current = null;
+    void loadTree();
+  }, [conversationId, loadTree]);
+
+  useEffect(() => {
+    if (!path) {
+      setFile(null);
+      return;
+    }
+    void loadFile(path);
+  }, [path, loadFile]);
+
+  // 常驻轻量轮询：外部触发的任务（定时、其他设备）也能看到进度在长
+  useEffect(() => {
+    const tick = () => {
+      if (document.hidden) return;
+      void loadTree();
+      if (path) void loadFile(path);
+    };
+    const timer = window.setInterval(tick, 3000);
+    window.addEventListener('focus', tick);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener('focus', tick);
+    };
+  }, [path, loadTree, loadFile]);
+
+  // 跑完刷新一次
+  useEffect(() => {
+    if (running) return;
+    void loadTree();
+  }, [running, loadTree]);
+
+  /* ---------- 跟随最新编辑 ---------- */
+
+  useEffect(() => {
+    if (!follow) return;
+    // 主信号：改动文件里 mtime 最新的那个（智能体用 execute 写文件时没有 filePath，只能靠它）
+    let newest: { path: string; mtime: number } | null = null;
+    for (const e of entries) {
+      if (e.type !== 'file' || !e.mtime) continue;
+      const ch = changedMap.get(e.path);
+      if (!ch || ch.status === 'deleted') continue;
+      if (!newest || e.mtime > newest.mtime) newest = { path: e.path, mtime: e.mtime };
+    }
+    if (newest && newest.mtime > lastFollowMtime.current) {
+      lastFollowMtime.current = newest.mtime;
+      if (newest.path !== path) {
+        setMode('diff');
+        setPath(newest.path);
+      }
+      return;
+    }
+    // 次信号：工具事件里带了文件路径
+    for (let i = steps.length - 1; i >= 0; i--) {
+      const s = steps[i]!;
+      if (!s.file || !isFileTool(s.name)) continue;
+      if (lastFollowed.current === s.id) break;
+      lastFollowed.current = s.id;
+      const rel = s.file.replace(/\\/g, '/');
+      const match = entries.find((e) => e.type === 'file' && (e.path === rel || rel.endsWith(`/${e.path}`) || e.path.endsWith(rel)));
+      const target = match?.path ?? (/^[a-zA-Z]:/.test(rel) || rel.startsWith('/') ? null : rel);
+      if (target) {
+        setMode('diff');
+        setPath(target);
+      }
+      break;
+    }
+  }, [steps, entries, changedMap, follow, path]);
+
+  /* ---------- 主题 ---------- */
+
+  useEffect(() => {
+    const root = document.documentElement;
+    const update = () => setDark(root.dataset.theme !== 'light');
+    const obs = new MutationObserver(update);
+    obs.observe(root, { attributes: true, attributeFilter: ['data-theme'] });
+    return () => obs.disconnect();
+  }, []);
+
+  /* ---------- Monaco ---------- */
+
+  // 只在「改动/文件」切换时重建编辑器，内容变化走 setValue，不闪
+  useEffect(() => {
+    const host = hostRef.current;
+    if (!host) return;
+    const common = {
+      readOnly: true,
+      domReadOnly: true,
+      automaticLayout: true,
+      minimap: { enabled: false },
+      scrollBeyondLastLine: false,
+      fontSize: 12,
+      lineHeight: 18,
+      renderLineHighlight: 'none' as const,
+      wordWrap: 'on' as const,
+      fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
+      padding: { top: 8 },
+      contextmenu: false,
+    };
+
+    let ed: monaco.editor.IStandaloneCodeEditor | monaco.editor.IStandaloneDiffEditor;
+    if (mode === 'diff') {
+      const diff = monaco.editor.createDiffEditor(host, {
+        ...common,
+        renderSideBySide: false,
+        enableSplitViewResizing: false,
+        ignoreTrimWhitespace: false,
+        renderOverviewRuler: false,
+      });
+      const original = monaco.editor.createModel('', 'plaintext');
+      const modified = monaco.editor.createModel('', 'plaintext');
+      modelsRef.current = [original, modified];
+      diff.setModel({ original, modified });
+      ed = diff;
+    } else {
+      modelsRef.current = [];
+      ed = monaco.editor.create(host, { ...common, value: '', language: 'plaintext' });
+    }
+    editorRef.current = ed;
+    monaco.editor.setTheme(monacoTheme(dark));
+
+    return () => {
+      ed.dispose();
+      editorRef.current = null;
+      for (const m of modelsRef.current) m.dispose();
+      modelsRef.current = [];
+    };
+    // dark 变化只需要换主题，不重建
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mode]);
+
+  // 内容更新
+  useEffect(() => {
+    const ed = editorRef.current;
+    if (!ed || !file) return;
+    const lang = languageOf(file.path);
+    if (mode === 'diff') {
+      const [original, modified] = modelsRef.current;
+      if (!original || !modified) return;
+      monaco.editor.setModelLanguage(original, lang);
+      monaco.editor.setModelLanguage(modified, lang);
+      if (original.getValue() !== (file.original ?? '')) original.setValue(file.original ?? '');
+      if (modified.getValue() !== file.text) modified.setValue(file.text);
+      if (lastRevealed.current !== file.path) {
+        lastRevealed.current = file.path;
+        const a = (file.original ?? '').split('\n');
+        const b = file.text.split('\n');
+        let first = 0;
+        const n = Math.min(a.length, b.length);
+        while (first < n && a[first] === b[first]) first++;
+        window.setTimeout(() => {
+          try { (ed as monaco.editor.IStandaloneDiffEditor).revealLineInCenter(first + 1); } catch { /* ignore */ }
+        }, 60);
+      }
+    } else {
+      const code = ed as monaco.editor.IStandaloneCodeEditor;
+      const model = code.getModel();
+      if (!model) return;
+      monaco.editor.setModelLanguage(model, lang);
+      if (model.getValue() !== file.text) code.setValue(file.text);
+      if (lastRevealed.current !== file.path) {
+        lastRevealed.current = file.path;
+        code.revealLineInCenter(1);
+      }
+    }
+  }, [file, mode]);
+
+  // 主题
+  useEffect(() => {
+    monaco.editor.setTheme(monacoTheme(dark));
+  }, [dark]);
+
+  /* ---------- 渲染 ---------- */
+
+  const files = useMemo(() => entries.filter((e) => e.type === 'file'), [entries]);
+  const shown = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    const list = q ? files.filter((f) => f.path.toLowerCase().includes(q)) : files;
+    // 改动过的排前面
+    return [...list].sort((a, b) => {
+      const ca = changedMap.has(a.path) ? 0 : 1;
+      const cb = changedMap.has(b.path) ? 0 : 1;
+      if (ca !== cb) return ca - cb;
+      return a.path.localeCompare(b.path);
+    });
+  }, [files, query, changedMap]);
+
+  const current = steps[steps.length - 1];
+  const changedCount = changes?.files.length ?? 0;
+  const busy = running || (messages.length > 0 && messages[messages.length - 1]!.status === 'streaming');
+
+  return (
+    <div className="code-panel">
+      <div className="code-progress">
+        <span className={`cp-dot ${busy ? 'on' : ''}`} />
+        <span className="cp-title">{busy ? '编码中' : '本次编码'}</span>
+        <span className="cp-now" title={current ? `${current.name}${current.detail ? ` · ${current.detail}` : ''}` : ''}>
+          {current ? (current.file ? `${stepLabel(current)} · ${shortPath(current.file.replace(/\\/g, '/'))}` : stepLabel(current)) : '暂无步骤'}
+        </span>
+        <span className="cp-stat">
+          {changedCount > 0 && <><b className="add">+{changes?.added ?? 0}</b> <b className="del">−{changes?.removed ?? 0}</b></>}
+          {changedCount > 0 ? ` · ${changedCount} 文件` : ''}
+        </span>
+        <button className="cp-toggle" onClick={() => setStepsOpen((v) => !v)}>
+          {stepsOpen ? '收起' : '步骤'}
+        </button>
+      </div>
+      {stepsOpen && (
+        <div className="cp-steps">
+          {steps.length === 0 ? (
+            <div className="cp-empty">还没有执行步骤</div>
+          ) : steps.slice(-40).map((s, i) => (
+            <button
+              key={`${s.id}_${i}`}
+              className={`cp-step ${s.status}`}
+              title={s.detail || s.name}
+              onClick={() => {
+                if (!s.file) return;
+                const rel = s.file.replace(/\\/g, '/');
+                const match = entries.find((e) => e.type === 'file' && (e.path === rel || rel.endsWith(`/${e.path}`)));
+                if (match) {
+                  setMode('diff');
+                  setPath(match.path);
+                  setFollow(false);
+                }
+              }}
+            >
+              <span className="dot" />
+              <span className="n">{stepLabel(s)}</span>
+              {s.file && <span className="f">{shortPath(s.file.replace(/\\/g, '/'))}</span>}
+            </button>
+          ))}
+        </div>
+      )}
+
+      <div className="code-body">
+        <div className="code-tree">
+          <div className="code-tree-head">
+            <span>文件</span>
+            <span className="n">{files.length}</span>
+          </div>
+          <input
+            className="code-search"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="过滤文件"
+          />
+          <div className="code-tree-list">
+            {shown.length === 0 ? (
+              <div className="cp-empty">工作区还没有文件</div>
+            ) : shown.map((f) => {
+              const ch = changedMap.get(f.path);
+              return (
+                <button
+                  key={f.path}
+                  className={`code-file-row ${path === f.path ? 'on' : ''} ${ch ? ch.status : ''}`}
+                  title={f.path}
+                  onClick={() => setPath(f.path)}
+                >
+                  <span className="p">{f.path}</span>
+                  {ch && (ch.status === 'added' ? <span className="s a">A</span> : ch.status === 'deleted' ? <span className="s d">D</span> : <span className="s m">M</span>)}
+                </button>
+              );
+            })}
+            {truncated && <div className="cp-empty">文件太多，只显示前 1500 个</div>}
+          </div>
+        </div>
+
+        <div className="code-editor">
+          <div className="code-editor-head">
+            <span className="code-file" title={path ?? ''}>{path ?? '未选择文件'}</span>
+            <div className="code-seg">
+              <button className={mode === 'diff' ? 'on' : ''} onClick={() => setMode('diff')}>改动</button>
+              <button className={mode === 'file' ? 'on' : ''} onClick={() => setMode('file')}>文件</button>
+            </div>
+            <label className="code-follow" title="智能体改文件时自动打开">
+              <input type="checkbox" checked={follow} onChange={(e) => setFollow(e.target.checked)} />
+              跟随
+            </label>
+          </div>
+          <div className="code-editor-host" ref={hostRef}>
+            {!file && <div className="code-empty">{error || '选一个文件查看内容'}</div>}
+            {file?.binary && <div className="code-empty">二进制文件，无法预览</div>}
+            {file?.truncated && <div className="code-empty">文件超过 2 MB，未加载</div>}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

@@ -100,12 +100,14 @@ import {
   shutdown as shutdownOpencode,
   steerSession,
   syncModelConfig,
+  workspaceDirFor,
 } from './opencode.js';
 import { createDataset, deleteDatasets, deleteDocuments, listChunks, listDatasets, listDocuments, ragflowStatus, retrieve, updateChunk, uploadDocuments } from './ragflow.js';
 import { getLanIdentity, getLanPeers, registerPeer, setLanIdentity, setLanPort } from './lan.js';
 import { reporterStatus, reportToCenter, startReporter } from './sbotCenter.js';
 import { browserToolkitInfo, ensureBrowserMcpStarted, openBrowserDir } from './browserMcp.js';
 import { browserKitInstallState, browserKitStatus, installBrowserKit } from './browserKit.js';
+import { ensureGitBaseline, listTree, originalFile, readWorkspaceFile, safeRel, workspaceChanges } from './workspace.js';
 import { generateAgentKeyPair, runSshCommand, testSshConnection } from './sshTest.js';
 import { installOffice, officeInstallState, officeStatus } from './office.js';
 import { downloadCloudAgent, listCloudTerminals, viewCloudTerminal } from './cloud.js';
@@ -4576,6 +4578,47 @@ app.get('/api/artifacts/:convId/:file', (c) => {
   c.header('Content-Security-Policy', "sandbox allow-scripts allow-forms allow-popups");
   c.header('Cache-Control', 'no-store');
   return c.html(readFileSync(path, 'utf8'));
+});
+
+/** ---------- 会话工作区（代码面板） ---------- */
+
+/** 展示目录统一用会话根目录：智能体既可能写在根目录，也可能写在自己的子目录里 */
+function pickWorkspaceDir(conversationId: string): { root: string; dir: string } {
+  const root = workspaceDirFor(conversationId);
+  return { root, dir: root };
+}
+
+app.get('/api/workspace/:conversationId/changes', async (c) => {
+  const { root, dir } = pickWorkspaceDir(c.req.param('conversationId'));
+  if (!existsSync(dir)) return c.json({ data: { dir, root, changes: { git: false, files: [], added: 0, removed: 0 } } });
+  await ensureGitBaseline(root);
+  const changes = await workspaceChanges(root, dir);
+  return c.json({ data: { dir, root, changes } });
+});
+
+app.get('/api/workspace/:conversationId/tree', async (c) => {
+  const { root, dir } = pickWorkspaceDir(c.req.param('conversationId'));
+  if (!existsSync(dir)) return c.json({ data: { dir, root, entries: [], truncated: false, changes: { git: false, files: [], added: 0, removed: 0 } } });
+  await ensureGitBaseline(root);
+  const changes = await workspaceChanges(root, dir);
+  const tree = listTree(dir);
+  return c.json({ data: { dir, root, entries: tree.entries, truncated: tree.truncated, changes } });
+});
+
+app.get('/api/workspace/:conversationId/file', async (c) => {
+  const { root, dir } = pickWorkspaceDir(c.req.param('conversationId'));
+  const rel = safeRel(dir, String(c.req.query('path') ?? ''));
+  if (rel === null) return c.json({ error: '非法路径' }, 400);
+  if (!rel) return c.json({ error: 'path required' }, 400);
+  const abs = join(dir, rel);
+  if (!existsSync(abs) || !statSync(abs).isFile()) return c.json({ error: '文件不存在' }, 404);
+  try {
+    const file = readWorkspaceFile(dir, rel);
+    const original = file.binary || file.truncated ? { text: '', exists: false } : await originalFile(root, dir, rel);
+    return c.json({ data: { ...file, original: original.text, originalExists: original.exists } });
+  } catch (e) {
+    return c.json({ error: String((e as Error).message ?? e) }, 500);
+  }
 });
 
 /** 预览智能体操作过的文件内容（文本文件） */

@@ -10,6 +10,7 @@ import type { Agent, ModelInfo } from '@sbot/shared';
 import { getAgentSession, getDefaultModel, getSettings, listModels, saveAgentSession, saveSettings } from './repo.js';
 import { officePluginDir } from './office.js';
 import { ensureMcpShim, kitChromium } from './browserKit.js';
+import { ensureGitBaseline } from './workspace.js';
 
 const isWin = process.platform === 'win32';
 const exeName = isWin ? 'opencode.exe' : 'opencode';
@@ -1056,6 +1057,8 @@ export async function ensureSession(conversationId: string, agent: Agent): Promi
   const existing = getAgentSession(conversationId, agent.id);
   const workspace = existing?.workspace ?? agentWorkspaceDir(conversationId, agent.id);
   mkdirSync(workspace, { recursive: true });
+  // 会话工作区初始化成 git 仓库并提交 baseline，代码面板据此算「本次改了什么」
+  await ensureGitBaseline(dirname(workspace));
 
   // 人设写进工作区 AGENTS.md：opencode 会把它作为「项目指令」追加到系统提示，
   // 而不是像 agent.system 那样把开放的编码能力整段替换掉（那会让人设把工具用废）。

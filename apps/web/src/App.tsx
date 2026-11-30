@@ -76,6 +76,8 @@ import AgentCoach from './AgentCoach';
 
 /** 实验室只在进入时才加载（里面是一整套 3D 大屏，别拖慢首屏） */
 const LabPage = lazy(() => import('./LabPage'));
+/** 代码面板带着 Monaco，按需加载，别拖慢首屏 */
+const CodePanel = lazy(() => import('./CodePanel').then((m) => ({ default: m.CodePanel })));
 import SettingsPage from './SettingsPage';
 import WorkflowEditor from './WorkflowEditor';
 import WorkflowCoach from './WorkflowCoach';
@@ -839,6 +841,8 @@ export default function App() {
   /** 目录面板是否展开（收起后右侧留一个竖条） */
   const [outlineOpen, setOutlineOpen] = useState(true);
   const [outlineActive, setOutlineActive] = useState<string | null>(null);
+  /** 右侧面板页签：对话目录 / 代码 */
+  const [dockTab, setDockTab] = useState<'outline' | 'code'>('outline');
 
   const active = useMemo(
     () => conversations.find((c) => c.id === activeId) ?? null,
@@ -3161,7 +3165,7 @@ export default function App() {
         </aside>
 
         <main
-          className={`main ${chatDrop ? 'drop-member' : ''} ${view === 'chat' && active && outlineOpen ? 'outline-open' : ''}`}
+          className={`main ${chatDrop ? 'drop-member' : ''} ${view === 'chat' && active && outlineOpen ? 'outline-open' : ''} ${view === 'chat' && active && outlineOpen && dockTab === 'code' ? 'dock-code' : ''}`}
           onDragOver={(e) => {
             if (view !== 'chat' || !active || active.type !== 'group' || !hasMemberDrag(e)) return;
             e.preventDefault();
@@ -3274,53 +3278,81 @@ export default function App() {
           ) : (
             <>
               {outlineOpen ? (
-                <aside className="chat-outline">
+                <aside className={`chat-outline ${dockTab === 'code' ? 'dock-code' : ''}`}>
                   <div className="chat-outline-head">
-                    对话目录
-                    <span>{outlineItems.length}</span>
-                    <button className="chat-outline-collapse" title="收起目录" onClick={() => setOutlineOpen(false)}>
+                    <div className="dock-tabs">
+                      <button
+                        className={dockTab === 'outline' ? 'on' : ''}
+                        onClick={() => setDockTab('outline')}
+                      >
+                        对话目录 <span>{outlineItems.length}</span>
+                      </button>
+                      <button
+                        className={dockTab === 'code' ? 'on' : ''}
+                        onClick={() => setDockTab('code')}
+                      >
+                        代码
+                      </button>
+                    </div>
+                    <button className="chat-outline-collapse" title="收起面板" onClick={() => setOutlineOpen(false)}>
                       ›
                     </button>
                   </div>
-                  <label className="chat-outline-search">
-                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5" /></svg>
-                    <input
-                      value={outlineQuery}
-                      onChange={(e) => setOutlineQuery(e.target.value)}
-                      placeholder="搜索提问"
-                      aria-label="搜索对话目录"
-                    />
-                    {outlineQuery && (
-                      <button onClick={() => setOutlineQuery('')} title="清空">✕</button>
-                    )}
-                  </label>
-                  <div className="chat-outline-list">
-                    {outlineShown.length === 0 ? (
-                      <div className="chat-outline-empty">{outlineQuery ? '没有匹配的提问' : '还没有你的提问'}</div>
-                    ) : outlineShown.map((item) => (
-                      <button
-                        key={item.id}
-                        data-outline-id={item.id}
-                        className={`chat-outline-item ${outlineActive === item.id ? 'on' : ''}`}
-                        title={item.text}
-                        onClick={() => {
-                          stickBottom.current = false;
-                          document.getElementById(`m-${item.id}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-                        }}
-                      >
-                        <span className="n">{outlineItems.findIndex((x) => x.id === item.id) + 1}</span>
-                        <span className="t">{item.text}</span>
-                      </button>
-                    ))}
-                  </div>
+                  {dockTab === 'outline' ? (
+                    <>
+                      <label className="chat-outline-search">
+                        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5" /></svg>
+                        <input
+                          value={outlineQuery}
+                          onChange={(e) => setOutlineQuery(e.target.value)}
+                          placeholder="搜索提问"
+                          aria-label="搜索对话目录"
+                        />
+                        {outlineQuery && (
+                          <button onClick={() => setOutlineQuery('')} title="清空">✕</button>
+                        )}
+                      </label>
+                      <div className="chat-outline-list">
+                        {outlineShown.length === 0 ? (
+                          <div className="chat-outline-empty">{outlineQuery ? '没有匹配的提问' : '还没有你的提问'}</div>
+                        ) : outlineShown.map((item) => (
+                          <button
+                            key={item.id}
+                            data-outline-id={item.id}
+                            className={`chat-outline-item ${outlineActive === item.id ? 'on' : ''}`}
+                            title={item.text}
+                            onClick={() => {
+                              stickBottom.current = false;
+                              document.getElementById(`m-${item.id}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                            }}
+                          >
+                            <span className="n">{outlineItems.findIndex((x) => x.id === item.id) + 1}</span>
+                            <span className="t">{item.text}</span>
+                          </button>
+                        ))}
+                      </div>
+                    </>
+                  ) : (
+                    <Suspense fallback={<div className="code-panel"><div className="cp-empty">正在加载编辑器…</div></div>}>
+                      <CodePanel conversationId={active.id} messages={messages} running={isRunning} />
+                    </Suspense>
+                  )}
                 </aside>
               ) : (
-                <button className="chat-outline-tab" title="打开对话目录" onClick={() => setOutlineOpen(true)}>
-                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round">
-                    <path d="M4 6h16M4 12h10M4 18h13" />
-                  </svg>
-                  <span>目录</span>
-                </button>
+                <>
+                  <button className="chat-outline-tab" title="打开对话目录" onClick={() => { setDockTab('outline'); setOutlineOpen(true); }}>
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round">
+                      <path d="M4 6h16M4 12h10M4 18h13" />
+                    </svg>
+                    <span>目录</span>
+                  </button>
+                  <button className="chat-outline-tab code-tab" title="打开代码面板" onClick={() => { setDockTab('code'); setOutlineOpen(true); }}>
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+                      <path d="m8 6-5 6 5 6M16 6l5 6-5 6" />
+                    </svg>
+                    <span>代码</span>
+                  </button>
+                </>
               )}
               <header className="chat-head">
                 <div>

@@ -1020,6 +1020,61 @@ export async function fetchSbotReportStatus(): Promise<SbotReportStatus> {
   return r.data;
 }
 
+/* ---------- 会话工作区（代码面板） ---------- */
+
+export interface WorkspaceChangeFile {
+  path: string;
+  status: 'added' | 'modified' | 'deleted';
+  added: number;
+  removed: number;
+  binary: boolean;
+}
+
+export interface WorkspaceChanges {
+  git: boolean;
+  files: WorkspaceChangeFile[];
+  added: number;
+  removed: number;
+}
+
+export interface WorkspaceEntry {
+  name: string;
+  path: string;
+  type: 'file' | 'dir';
+  size?: number;
+  mtime?: number;
+}
+
+export interface WorkspaceTree {
+  dir: string;
+  root: string;
+  entries: WorkspaceEntry[];
+  truncated: boolean;
+  changes: WorkspaceChanges;
+}
+
+export interface WorkspaceFile {
+  path: string;
+  text: string;
+  truncated: boolean;
+  binary: boolean;
+  size: number;
+  original: string;
+  originalExists: boolean;
+}
+
+export async function fetchWorkspaceTree(conversationId: string): Promise<WorkspaceTree> {
+  const r = await getJson<{ data: WorkspaceTree }>(`/api/workspace/${encodeURIComponent(conversationId)}/tree`);
+  return r.data;
+}
+
+export async function fetchWorkspaceFile(conversationId: string, path: string): Promise<WorkspaceFile> {
+  const r = await getJson<{ data: WorkspaceFile }>(
+    `/api/workspace/${encodeURIComponent(conversationId)}/file?path=${encodeURIComponent(path)}`,
+  );
+  return r.data;
+}
+
 /* ---------- 浏览器离线包 / SSH ---------- */
 
 export interface BrowserToolkitInfo {
@@ -1042,8 +1097,7 @@ export async function openBrowserDir(): Promise<boolean> {
   return body.data?.ok === true;
 }
 
-export interface BrowserKitStep {
-  key: string;
+export interface BrowserKitStep {  key: string;
   label: string;
   status: 'pending' | 'running' | 'done' | 'failed';
   detail?: string;
