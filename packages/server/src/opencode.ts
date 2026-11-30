@@ -975,6 +975,11 @@ class Channel {
     else this.queue.push(v);
   }
 
+  /** 清掉上一轮残留的事件（中止后可能留下 __abort / 旧输出） */
+  drain(): void {
+    this.queue.length = 0;
+  }
+
   next(timeout = 1200000): Promise<unknown> {
     const q = this.queue.shift();
     if (q !== undefined) return Promise.resolve(q);
@@ -986,6 +991,8 @@ class Channel {
 }
 
 const channels = new Map<string, Channel>();
+/** 每个会话最近一次被用户中止的时间：下次发问前等引擎收尾，避免立刻空失败 */
+const lastAbortAt = new Map<string, number>();
 let pumpStarted = false;
 
 function channelOf(sessionId: string): Channel {
@@ -1397,6 +1404,10 @@ export async function* runAgent(input: RunInput): AsyncGenerator<OpencodeEvent> 
   startPump();
   const { sessionId, prompt, signal, opencodeAgent } = input;
   const ch = channelOf(sessionId);
+  /** 本轮的标识：中止事件带 token，丢弃上一轮残留的 __abort */
+  const runToken = `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+  // 上一轮被中断后可能还有没消费完的事件，先清掉，避免这一轮刚起步就收到旧的 __abort
+  ch.drain();
 
   let aborted = false;
   /** 插话后等待续跑输出的事件超时（毫秒）；0 表示用默认 */
@@ -1408,7 +1419,8 @@ export async function* runAgent(input: RunInput): AsyncGenerator<OpencodeEvent> 
     // __abort 读不到，会话一直被占用（表现就是"停止后卡住 + 下一条立刻失败"）
     abortPendingForSession(sessionId);
     void interruptSession(sessionId);
-    ch.push({ type: '__abort' });
+    lastAbortAt.set(sessionId, Date.now());
+    ch.push({ type: '__abort', token: runToken });
   };
   signal.addEventListener('abort', onAbort);
 
@@ -1418,6 +1430,13 @@ export async function* runAgent(input: RunInput): AsyncGenerator<OpencodeEvent> 
   try {
     const sendPrompt = () =>
       client!.session.prompt({ sessionID: sessionId, text: prompt, ...(opencodeAgent ? { agent: opencodeAgent } : {}) });
+
+    // 上一轮刚被用户中止：先等引擎把中断收尾，再发新问题（否则容易立刻空失败）
+    const abortedAt = lastAbortAt.get(sessionId);
+    if (abortedAt) {
+      const wait = 2500 - (Date.now() - abortedAt);
+      if (wait > 0) await new Promise((r) => setTimeout(r, wait));
+    }
 
     try {
       await sendPrompt();
@@ -1449,6 +1468,8 @@ export async function* runAgent(input: RunInput): AsyncGenerator<OpencodeEvent> 
       steerGrace = 0;
 
       if (raw.type === '__abort') {
+        // 只认本轮的中止信号，忽略上一轮残留的
+        if ((raw as { token?: string }).token !== runToken) continue;
         yield { type: 'done', interrupted: true };
         return;
       }
