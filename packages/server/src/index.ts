@@ -3,7 +3,7 @@ import { serveStatic } from '@hono/node-server/serve-static';
 import { createConnection } from 'node:net';
 import { exec, execFile, spawn, spawnSync } from 'node:child_process';
 import { Readable } from 'node:stream';
-import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, relative, resolve } from 'node:path';
 import { homedir } from 'node:os';
 import { Hono } from 'hono';
@@ -2422,9 +2422,13 @@ app.post('/api/handoff/accept', async (c) => {
   const b = await c.req.json().catch(() => ({} as any));
   const targetId = String(b?.targetId ?? '').trim();
   const candidate = b?.candidate && typeof b.candidate === 'object' ? b.candidate : null;
-  const summary = String(b?.summary ?? '').slice(0, 2000);
+  const summary = String(b?.summary ?? '').slice(0, 4000);
+  const detail = String(b?.detail ?? '').slice(0, 12000);
   const reason = String(b?.reason ?? '').slice(0, 300);
   const fromAgentId = b?.fromAgentId ? String(b.fromAgentId) : null;
+  const pathRefs = Array.isArray(b?.files) ? b.files.map(String).filter(Boolean).slice(0, 20) : [];
+  const fileIds = Array.isArray(b?.fileIds) ? b.fileIds.map(String).filter(Boolean).slice(0, 20) : [];
+  const sourceConversationId = b?.sourceConversationId ? String(b.sourceConversationId) : '';
 
   let agent = targetId ? getAgent(targetId) : null;
   if (!agent && candidate) {
@@ -2454,7 +2458,44 @@ app.post('/api/handoff/accept', async (c) => {
 
   const conv = ensureDm(agent.id);
   const from = fromAgentId ? getAgent(fromAgentId) : null;
-  const text = `【转交摘要${from ? ` · 来自${from.name}` : ''}】\n${summary || '（无摘要）'}${reason ? `\n\n原因：${reason}` : ''}`;
+
+  // 转交时把附件也带过去：上传的文件复制到数据目录（带原文件名），代码文件直接给绝对路径
+  const attached: string[] = [...pathRefs];
+  if (fileIds.length) {
+    const outDir = join(dataDir, 'handoff', conv.id);
+    try { mkdirSync(outDir, { recursive: true }); } catch { /* ignore */ }
+    for (const id of fileIds) {
+      const meta = getFileMeta(id);
+      if (!meta) continue;
+      try {
+        const dest = join(outDir, meta.name);
+        copyFileSync(fileBlobPath(id), dest);
+        attached.push(dest);
+      } catch { /* ignore */ }
+    }
+  }
+  const unique = [...new Set(attached)];
+
+  const body = detail || summary;
+  // 把源会话里用户最后一条需求也带上：方案/文档往往就写在里面
+  let request = '';
+  if (sourceConversationId) {
+    try {
+      const recent = listMessages(sourceConversationId, 12);
+      const users = [...recent].reverse().filter((m) => m.role === 'user' && m.text.trim());
+      // 优先带信息量大的那条（方案/文档通常在长消息里），实在没有就带最后一条
+      const picked = users.find((m) => m.text.trim().length >= 40) ?? users[0];
+      if (picked && !body.includes(picked.text.trim().slice(0, 40))) request = picked.text.trim().slice(0, 8000);
+    } catch { /* ignore */ }
+  }
+  const text = [
+    `【转交内容${from ? ` · 来自${from.name}` : ''}】`,
+    reason ? `原因：${reason}` : '',
+    body ? `\n${body}` : '（对方没有留下正文，请先向用户确认要做什么）',
+    request ? `\n\n用户原始需求：\n${request}` : '',
+    unique.length ? `\n\n相关文件（可直接读取）：\n${unique.map((p) => `- ${p}`).join('\n')}` : '',
+  ].filter(Boolean).join('\n');
+
   const msg = addMessage({
     conversationId: conv.id,
     authorType: 'agent',
@@ -2464,7 +2505,10 @@ app.post('/api/handoff/accept', async (c) => {
     authorInitial: from?.initial ?? null,
     role: 'assistant',
     text,
-    parts: [{ type: 'handoff-received', fromName: from?.name ?? '智能体', summary, reason }],
+    parts: [
+      { type: 'handoff-received', fromName: from?.name ?? '智能体', summary: body.slice(0, 4000), reason },
+      ...unique.map((p) => ({ type: 'file-ref', name: p.replace(/\\/g, '/').split('/').pop() ?? p, path: p })),
+    ],
   });
   return c.json({ data: { conversationId: conv.id, agent, messageId: msg.id } }, 201);
 });
@@ -4016,9 +4060,11 @@ function buildOpencodePrompt(
     ? ''
     : [
       '如果用户的需求明显超出你的职责范围（例如你只负责方案、用户要你实际执行，或你不具备对应领域能力），不要硬答：先用一两句话说明，然后另起一行输出交接标记（必须是合法 JSON，只输出一次）：',
-      '[[HANDOFF:{"target":"要转交的智能体名字","reason":"一句话原因","summary":"给对方的交接摘要，200 字以内，包含用户目标和已确认信息"}]]',
+      '[[HANDOFF:{"target":"要转交的智能体名字","reason":"一句话原因","summary":"给对方的交接正文，800 字以内"}]]',
+      'summary 是对方能看到的唯一内容，必须写成可以独立执行的材料：把方案要点、结论、已确认的参数、待办事项直接写进去；不要写"用户提供了某文档""我指出了几处问题"这种描述，对方看不到你的聊天记录，也打不开你的工作区。',
+      '如果对方还需要原始文档或代码，请在 summary 里写明文件的完整路径（用户上传的文档路径、代码目录路径）。',
       '如果没有合适的智能体，改用：',
-      '[[HANDOFF:{"new":[{"name":"新智能体名字","role":"岗位","prompt":"它的系统提示词"}],"reason":"一句话原因","summary":"交接摘要"}]]（new 给 2-3 个候选）',
+      '[[HANDOFF:{"new":[{"name":"新智能体名字","role":"岗位","prompt":"它的系统提示词"}],"reason":"一句话原因","summary":"交接正文，同样要能独立执行"}]]（new 给 2-3 个候选）',
       '正常回答、不需要转交时，绝对不要输出这个标记。',
     ].join('\n');
   const persona = [
@@ -4063,7 +4109,7 @@ function extractHandoff(text: string): { text: string; part: Record<string, unkn
   try {
     const spec = JSON.parse(m[1]!);
     const reason = String(spec?.reason ?? '').slice(0, 200);
-    const summary = String(spec?.summary ?? '').slice(0, 1200);
+    const summary = String(spec?.summary ?? '').slice(0, 4000);
     if (Array.isArray(spec?.new)) {
       const candidates = spec.new
         .slice(0, 3)

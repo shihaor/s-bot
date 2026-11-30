@@ -1990,10 +1990,27 @@ export default function App() {
   async function acceptHandoff(m: Message, part: any, candidate: any, key: string) {
     setHandoffBusy(key);
     try {
+      const files = new Set<string>();
+      const fileIds = new Set<string>();
+      // 源消息 + 最近几条消息里引用过的文件和附件，一起带过去
+      const recent = messages.slice(-12);
+      for (const msg of recent) {
+        for (const p of (msg.parts || []) as Array<Record<string, unknown>>) {
+          if (!p) continue;
+          const path = typeof p.path === 'string' ? p.path : '';
+          if ((p.type === 'file-ref' || p.type === 'file-lines') && path) files.add(path);
+          if (p.type === 'tool' && typeof p.file === 'string' && p.file) files.add(p.file);
+          if ((p.type === 'file' || p.type === 'image') && typeof p.fileId === 'string' && p.fileId) fileIds.add(p.fileId);
+        }
+      }
       const r = await acceptHandoffApi({
         targetId: candidate ? undefined : part.targetId,
         candidate: candidate ? { name: candidate.name, role: candidate.role, prompt: candidate.prompt } : undefined,
         summary: part.summary,
+        detail: m.text,
+        files: [...files],
+        fileIds: [...fileIds],
+        sourceConversationId: m.conversationId,
         reason: part.reason,
         fromAgentId: m.authorId,
       });

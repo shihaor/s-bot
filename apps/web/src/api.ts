@@ -1462,6 +1462,14 @@ export async function acceptHandoff(input: {
   targetId?: string;
   candidate?: { name: string; role?: string; prompt?: string };
   summary?: string;
+  /** 源消息正文：对方看到的交接内容，避免只转一句摘要 */
+  detail?: string;
+  /** 需要随转交带过去的工作区文件（绝对路径） */
+  files?: string[];
+  /** 源消息里上传的附件 id，服务端会复制一份带原文件名的副本 */
+  fileIds?: string[];
+  /** 源会话：服务端会把用户最后一条需求一起带过去 */
+  sourceConversationId?: string;
   reason?: string;
   fromAgentId?: string | null;
 }): Promise<{ conversationId: string; agent: Agent }> {
