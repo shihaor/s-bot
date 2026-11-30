@@ -4640,7 +4640,7 @@ app.post('/api/conversations/:id/workspace', async (c) => {
   setConversationWorkspaceDir(id, dir);
   // 换目录后必须重新开引擎会话，否则智能体还在旧目录里干活
   const reset = resetAgentSessions(id);
-  void ensureGitBaseline(dir);
+  await ensureGitBaseline(dir);
   broadcast('conversations', { action: 'update', conversationId: id });
   return c.json({ data: { dir, external: true, resetSessions: reset } }, 201);
 });
@@ -4664,7 +4664,7 @@ function pickWorkspaceDir(conversationId: string): { root: string; dir: string }
 app.get('/api/workspace/:conversationId/changes', async (c) => {
   const { root, dir } = pickWorkspaceDir(c.req.param('conversationId'));
   if (!existsSync(dir)) return c.json({ data: { dir, root, changes: { git: false, files: [], added: 0, removed: 0 } } });
-  void ensureGitBaseline(root);
+  await ensureGitBaseline(root);
   const changes = await workspaceChanges(root, dir);
   return c.json({ data: { dir, root, changes } });
 });
@@ -4672,7 +4672,7 @@ app.get('/api/workspace/:conversationId/changes', async (c) => {
 app.get('/api/workspace/:conversationId/tree', async (c) => {
   const { root, dir } = pickWorkspaceDir(c.req.param('conversationId'));
   if (!existsSync(dir)) return c.json({ data: { dir, root, entries: [], truncated: false, changes: { git: false, files: [], added: 0, removed: 0 } } });
-  void ensureGitBaseline(root);
+  await ensureGitBaseline(root);
   const changes = await workspaceChanges(root, dir);
   const tree = listTree(dir);
   return c.json({ data: { dir, root, entries: tree.entries, truncated: tree.truncated, changes } });

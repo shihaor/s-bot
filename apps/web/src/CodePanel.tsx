@@ -49,6 +49,42 @@ function shortPath(p: string): string {
   return parts.length > 2 ? `${parts[parts.length - 2]}/${parts[parts.length - 1]}` : p;
 }
 
+interface TreeNode {
+  name: string;
+  path: string;
+  type: 'dir' | 'file';
+  size?: number;
+  children: TreeNode[];
+}
+
+/** 按路径把扁平文件列表拼成目录树（空目录不显示） */
+function buildTree(entries: WorkspaceEntry[], prefix: string): TreeNode[] {
+  const base = prefix ? `${prefix}/` : '';
+  const roots: TreeNode[] = [];
+  const dirs = new Map<string, TreeNode>();
+  for (const e of entries) {
+    if (e.type !== 'file') continue;
+    if (prefix && !e.path.startsWith(base)) continue;
+    const rel = prefix ? e.path.slice(base.length) : e.path;
+    if (!rel) continue;
+    const parts = rel.split('/');
+    let children = roots;
+    let walked = '';
+    for (let i = 0; i < parts.length - 1; i++) {
+      walked = walked ? `${walked}/${parts[i]}` : parts[i]!;
+      let node = dirs.get(walked);
+      if (!node) {
+        node = { name: parts[i]!, path: walked, type: 'dir', children: [] };
+        dirs.set(walked, node);
+        children.push(node);
+      }
+      children = node.children;
+    }
+    children.push({ name: parts[parts.length - 1]!, path: e.path, type: 'file', size: e.size, children: [] });
+  }
+  return roots;
+}
+
 export function CodePanel({
   conversationId,
   messages,
@@ -85,6 +121,7 @@ export function CodePanel({
   const [query, setQuery] = useState('');
   const [loading, setLoading] = useState(true);
   const [prefix, setPrefix] = useState('');
+  const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
   const [gotoText, setGotoText] = useState('');
   const [menu, setMenu] = useState<{ x: number; y: number; path: string; size?: number } | null>(null);
   const [selLines, setSelLines] = useState<{ start: number; end: number } | null>(null);
@@ -458,9 +495,80 @@ export function CodePanel({
     onRefLines(ref);
   };
 
-  const absPath = (rel: string) => {    const sep = root.includes('\\') ? '\\' : '/';
+  const absPath = (rel: string) => {
+    const sep = root.includes('\\') ? '\\' : '/';
     return `${root.replace(/[\\/]+$/, '')}${sep}${rel.split('/').join(sep)}`;
   };
+
+  /** 目录树：默认全部展开，点文件夹可折叠 */
+  const tree = useMemo(() => buildTree(entries, prefix), [entries, prefix]);
+
+  const toggleDir = (p: string) => {
+    setCollapsed((prev) => {
+      const next = new Set(prev);
+      if (next.has(p)) next.delete(p);
+      else next.add(p);
+      return next;
+    });
+  };
+
+  // 跟随/跳转打开文件时，把它的上级目录都展开
+  useEffect(() => {
+    if (!path) return;
+    const parts = path.split('/');
+    if (parts.length < 2) return;
+    setCollapsed((prev) => {
+      let changed = false;
+      const next = new Set(prev);
+      for (let i = 1; i < parts.length; i++) {
+        if (next.delete(parts.slice(0, i).join('/'))) changed = true;
+      }
+      return changed ? next : prev;
+    });
+  }, [path]);
+
+  const renderTree = (nodes: TreeNode[], depth: number): React.ReactNode => nodes.map((n) => {
+    if (n.type === 'dir') {
+      const open = !collapsed.has(n.path);
+      return (
+        <div key={`d:${n.path}`} className="code-dir">
+          <button
+            className="code-dir-row"
+            style={{ paddingLeft: 4 + depth * 11 }}
+            title={n.path}
+            onClick={() => toggleDir(n.path)}
+          >
+            <span className="caret">{open ? '▾' : '▸'}</span>
+            <span className="nm">{n.name}</span>
+          </button>
+          {open && renderTree(n.children, depth + 1)}
+        </div>
+      );
+    }
+    const ch = changedMap.get(n.path);
+    return (
+      <button
+        key={`f:${n.path}`}
+        className={`code-file-row ${path === n.path ? 'on' : ''} ${ch ? ch.status : ''}`}
+        style={{ paddingLeft: 6 + depth * 11 + 12 }}
+        title={`${n.path}\n左键预览 · 右键更多 · 可拖到输入框引用`}
+        draggable
+        onDragStart={(e) => {
+          e.dataTransfer.effectAllowed = 'copy';
+          setFileDrag(e, { path: absPath(n.path), name: n.name, size: n.size });
+        }}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          setMenu({ x: e.clientX, y: e.clientY, path: n.path, size: n.size });
+        }}
+        onClick={() => setPath(n.path)}
+      >
+        <span className="p">{n.name}</span>
+        {ch && (ch.status === 'added' ? <span className="s a">A</span> : ch.status === 'deleted' ? <span className="s d">D</span> : <span className="s m">M</span>)}
+      </button>
+    );
+  });
 
   useEffect(() => {
     if (!menu) return;
@@ -563,30 +671,35 @@ export function CodePanel({
           <div className="code-tree-list">
             {shown.length === 0 ? (
               <div className="cp-empty">{loading ? '正在读取目录…' : '这个目录里还没有文件'}</div>
-            ) : shown.map((f) => {
-              const ch = changedMap.get(f.path);
-              return (
-                <button
-                  key={f.path}
-                  className={`code-file-row ${path === f.path ? 'on' : ''} ${ch ? ch.status : ''}`}
-                  title={`${f.path}\n左键预览 · 右键更多 · 可拖到输入框引用`}
-                  draggable
-                  onDragStart={(e) => {
-                    e.dataTransfer.effectAllowed = 'copy';
-                    setFileDrag(e, { path: absPath(f.path), name: f.name, size: f.size });
-                  }}
-                  onContextMenu={(e) => {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    setMenu({ x: e.clientX, y: e.clientY, path: f.path, size: f.size });
-                  }}
-                  onClick={() => setPath(f.path)}
-                >
-                  <span className="p">{prefix ? f.path.slice(prefix.length + 1) : f.path}</span>
-                  {ch && (ch.status === 'added' ? <span className="s a">A</span> : ch.status === 'deleted' ? <span className="s d">D</span> : <span className="s m">M</span>)}
-                </button>
-              );
-            })}
+            ) : query.trim() ? (
+              // 搜索时平铺，方便直接找到文件
+              shown.map((f) => {
+                const ch = changedMap.get(f.path);
+                return (
+                  <button
+                    key={f.path}
+                    className={`code-file-row ${path === f.path ? 'on' : ''} ${ch ? ch.status : ''}`}
+                    title={`${f.path}\n左键预览 · 右键更多 · 可拖到输入框引用`}
+                    draggable
+                    onDragStart={(e) => {
+                      e.dataTransfer.effectAllowed = 'copy';
+                      setFileDrag(e, { path: absPath(f.path), name: f.name, size: f.size });
+                    }}
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      setMenu({ x: e.clientX, y: e.clientY, path: f.path, size: f.size });
+                    }}
+                    onClick={() => setPath(f.path)}
+                  >
+                    <span className="p">{prefix ? f.path.slice(prefix.length + 1) : f.path}</span>
+                    {ch && (ch.status === 'added' ? <span className="s a">A</span> : ch.status === 'deleted' ? <span className="s d">D</span> : <span className="s m">M</span>)}
+                  </button>
+                );
+              })
+            ) : (
+              renderTree(tree, 0)
+            )}
             {truncated && <div className="cp-empty">文件太多，只显示前 1500 个</div>}
           </div>
         </div>

@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 
 /**
@@ -59,12 +59,29 @@ function repoGit(repo: string, workTree: string, args: string[], timeout = 15000
   return runGit([`--git-dir=${repo}`, `--work-tree=${workTree}`, ...args], { timeout });
 }
 
-/** 工作区 baseline：仓库建在数据目录，只提交一次；没装 git 就静默跳过 */
-export async function ensureGitBaseline(workTree: string): Promise<string> {
+/** 工作区 baseline：仓库建在数据目录，只提交一次；没装 git 就静默跳过。
+ *  并发调用（绑定接口 + 代码面板同时请求）会复用同一个 job，避免索引锁冲突。 */
+const baselineJobs = new Map<string, Promise<string>>();
+
+export function ensureGitBaseline(workTree: string): Promise<string> {
+  const key = resolve(workTree);
+  const running = baselineJobs.get(key);
+  if (running) return running;
+  const job = createBaseline(key).finally(() => baselineJobs.delete(key));
+  baselineJobs.set(key, job);
+  return job;
+}
+
+async function createBaseline(workTree: string): Promise<string> {
   const repo = repoDirFor(workTree);
   try {
     if (!existsSync(workTree)) return '';
     if (existsSync(join(repo, 'HEAD'))) return repo;
+    // 上次进程被杀可能留下索引锁，超时后自动清掉
+    const lock = join(repo, 'index.lock');
+    try {
+      if (existsSync(lock) && Date.now() - statSync(lock).mtimeMs > 60_000) rmSync(lock, { force: true });
+    } catch { /* ignore */ }
     mkdirSync(dirname(repo), { recursive: true });
     const init = await runGit(['init', '-q', '--bare', repo]);
     if (!init.ok) return '';
@@ -74,9 +91,10 @@ export async function ensureGitBaseline(workTree: string): Promise<string> {
       mkdirSync(join(repo, 'info'), { recursive: true });
       writeFileSync(join(repo, 'info', 'exclude'), EXCLUDES, 'utf8');
     } catch { /* ignore */ }
-    await repoGit(repo, workTree, ['add', '-A'], 60000);
-    await repoGit(repo, workTree, ['-c', 'user.name=S-BOT', '-c', 'user.email=sbot@local', 'commit', '-q', '-m', 'baseline', '--allow-empty'], 60000);
-    return repo;
+    const add = await repoGit(repo, workTree, ['add', '-A'], 120000);
+    if (!add.ok) return '';
+    const commit = await repoGit(repo, workTree, ['-c', 'user.name=S-BOT', '-c', 'user.email=sbot@local', 'commit', '-q', '-m', 'baseline', '--allow-empty'], 120000);
+    return commit.ok ? repo : '';
   } catch {
     return '';
   }
