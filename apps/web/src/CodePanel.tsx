@@ -73,6 +73,7 @@ export function CodePanel({
   const [stepsOpen, setStepsOpen] = useState(false);
   const [dark, setDark] = useState(() => document.documentElement.dataset.theme !== 'light');
   const [query, setQuery] = useState('');
+  const [loading, setLoading] = useState(true);
   const [menu, setMenu] = useState<{ x: number; y: number; path: string; size?: number } | null>(null);
 
   const hostRef = useRef<HTMLDivElement | null>(null);
@@ -111,6 +112,7 @@ export function CodePanel({
       setError(String((e as Error).message ?? e));
     } finally {
       treeBusy.current = false;
+      setLoading(false);
     }
   }, [conversationId]);
 
@@ -404,7 +406,7 @@ export function CodePanel({
           />
           <div className="code-tree-list">
             {shown.length === 0 ? (
-              <div className="cp-empty">工作区还没有文件</div>
+              <div className="cp-empty">{loading ? '正在读取目录…' : '这个目录里还没有文件'}</div>
             ) : shown.map((f) => {
               const ch = changedMap.get(f.path);
               return (

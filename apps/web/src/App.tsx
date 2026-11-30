@@ -2535,6 +2535,12 @@ export default function App() {
   /** 拖入代码仓库目录：绑定成这个会话的工作目录，并把右侧面板切到「代码」 */
   async function bindWorkspaceDir(convId: string, dir: string) {
     try {
+      // 先把界面切过去，读目录的请求随后就到
+      setActiveId(convId);
+      setView('chat');
+      setDockTab('code');
+      setOutlineOpen(true);
+      showToast('正在读取代码目录…');
       const r = await bindConversationWorkspace(convId, dir);
       setActiveId(convId);
       setView('chat');
@@ -2581,6 +2587,22 @@ export default function App() {
     ));
   }
 
+  /**
+   * 取拖进来的文件夹路径。
+   * Electron 里 webUtils 能拿到绝对路径；浏览器（开发时）拿不到，就退回系统选择框，
+   * 否则用户会觉得"拖了没反应"。
+   */
+  async function resolveDroppedDir(e: { dataTransfer: DataTransfer }): Promise<string> {
+    const direct = droppedPath(e);
+    if (direct) return direct;
+    try {
+      showToast('这个环境拿不到文件夹路径，请在弹窗里选中它');
+      return await pickFolder();
+    } catch {
+      return '';
+    }
+  }
+
   /** 把文件夹拖到会话列表项上，也能绑定 */
   function convDirDrop(convId: string) {
     return {
@@ -2589,11 +2611,11 @@ export default function App() {
         e.preventDefault();
         e.dataTransfer.dropEffect = 'copy';
       },
-      onDrop: (e: { preventDefault: () => void; dataTransfer: DataTransfer }) => {
+      onDrop: async (e: { preventDefault: () => void; dataTransfer: DataTransfer }) => {
         if (!isDirectoryDrag(e)) return;
         e.preventDefault();
-        const p = droppedPath(e);
-        if (p) void bindWorkspaceDir(convId, p);
+        const p = await resolveDroppedDir(e);
+        if (p) await bindWorkspaceDir(convId, p);
       },
     };
   }
@@ -3291,8 +3313,9 @@ export default function App() {
             if (view === 'chat' && active && isDirectoryDrag(e)) {
               e.preventDefault();
               setDirDrop(false);
-              const p = droppedPath(e);
-              if (p) void bindWorkspaceDir(active.id, p);
+              void resolveDroppedDir(e).then((p) => {
+                if (p && active) void bindWorkspaceDir(active.id, p);
+              });
               return;
             }
             if (view !== 'chat' || !active || active.type !== 'group' || !hasMemberDrag(e)) return;
