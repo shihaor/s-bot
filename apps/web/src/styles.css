@@ -1576,3 +1576,6 @@ html { transition: background-color 0.16s ease, color 0.16s ease; }
 .handoff-candidate-main span { font-size: 10.5px; color: var(--text-faint); }
 .handoff-candidate-main em { font-style: normal; font-size: 10.5px; color: var(--text-faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 [data-theme="light"] .handoff-card { background: rgba(77,155,255,0.08); }
+
+
+.browser-kit-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 12px; padding: 8px 10px; border: 1px solid var(--border-soft); border-radius: 8px; background: var(--bg-soft); flex-wrap: wrap; }

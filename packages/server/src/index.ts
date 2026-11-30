@@ -105,6 +105,7 @@ import { createDataset, deleteDatasets, deleteDocuments, listChunks, listDataset
 import { getLanIdentity, getLanPeers, registerPeer, setLanIdentity, setLanPort } from './lan.js';
 import { reporterStatus, reportToCenter, startReporter } from './sbotCenter.js';
 import { browserToolkitInfo, ensureBrowserMcpStarted, openBrowserDir } from './browserMcp.js';
+import { browserKitInstallState, browserKitStatus, installBrowserKit } from './browserKit.js';
 import { generateAgentKeyPair, runSshCommand, testSshConnection } from './sshTest.js';
 import { installOffice, officeInstallState, officeStatus } from './office.js';
 import { downloadCloudAgent, listCloudTerminals, viewCloudTerminal } from './cloud.js';
@@ -519,6 +520,21 @@ app.get('/api/browser/info', (c) => c.json({ data: browserToolkitInfo() }));
 
 /** 在资源管理器里打开离线包目录 */
 app.post('/api/browser/open-dir', (c) => c.json({ data: { ok: openBrowserDir() } }));
+
+/* ---------- 浏览器离线包（按需解压） ---------- */
+
+app.get('/api/browser/kit/status', (c) => c.json({ data: browserKitStatus() }));
+
+app.get('/api/browser/kit/install/status', (c) => c.json({ data: browserKitInstallState() }));
+
+app.post('/api/browser/kit/install', (c) => {
+  const r = installBrowserKit(() => {
+    refreshConfig();
+    restartSidecar();
+  });
+  if (!r.ok) return c.json({ error: r.error ?? '安装失败', data: r.status }, 500);
+  return c.json({ data: { status: r.status, install: r.state } }, r.started ? 202 : 200);
+});
 
 /* ---------- Office 工具（docx/pptx，不用 LibreOffice 渲染） ---------- */
 

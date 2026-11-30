@@ -20,6 +20,14 @@ if (officeMissing.length) {
   for (const p of officeMissing) console.warn('  - 缺少 ' + p);
 }
 
+// 浏览器离线包：随安装包分发，用户点「加载浏览器插件」时才解压
+const kitZip = path.join(desktop, 'resources/offline-kit.zip');
+if (!existsSync(kitZip)) {
+  console.warn('[prepare] 警告：缺少浏览器离线包 resources/offline-kit.zip，安装包将不含浏览器插件');
+} else {
+  console.log(`[prepare] 浏览器离线包 ${(statSync(kitZip).size / 1024 / 1024).toFixed(0)} MB`);
+}
+
 // 修补 Office 插件的中文编码问题：Windows 管道默认 GBK，Node/Bun 写的是 UTF-8，
 // 不强制 UTF-8 时 office_create/edit 里的中文会变成乱码或直接报代理字符错误。
 try {

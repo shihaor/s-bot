@@ -11,6 +11,11 @@ import {
   fetchRagflowDocuments,
   fetchRagflowChunks,
   fetchBrowserInfo,
+  fetchBrowserKitStatus,
+  fetchBrowserKitInstallState,
+  installBrowserKit,
+  type BrowserKitStatus,
+  type BrowserKitInstallState,
   openBrowserDir,
   fetchOfficeStatus,
   fetchOfficeInstallState,
@@ -159,6 +164,9 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onConfirm 
   const [browserDir, setBrowserDir] = useState('');
   const [browserPath, setBrowserPath] = useState('');
   const [browserInfo, setBrowserInfo] = useState<BrowserToolkitInfo | null>(null);
+  const [browserKit, setBrowserKit] = useState<BrowserKitStatus | null>(null);
+  const [browserKitInstall, setBrowserKitInstall] = useState<BrowserKitInstallState | null>(null);
+  const [kitBusy, setKitBusy] = useState(false);
   const [browserDetecting, setBrowserDetecting] = useState(false);
   const [browserBusy, setBrowserBusy] = useState(false);
   /* ---- Office 工具 ---- */
@@ -300,6 +308,36 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onConfirm 
     }
     const s = await fetchOfficeStatus().catch(() => null);
     if (s) setOffice(s);
+  }
+
+  async function trackBrowserKit() {
+    for (let i = 0; i < 1200; i++) {
+      const st = await fetchBrowserKitInstallState().catch(() => null);
+      if (st) setBrowserKitInstall(st);
+      if (!st || !st.running) break;
+      await new Promise((r) => setTimeout(r, 600));
+    }
+    const s = await fetchBrowserKitStatus().catch(() => null);
+    if (s) setBrowserKit(s);
+    const info = await fetchBrowserInfo().catch(() => null);
+    if (info) setBrowserInfo(info);
+  }
+
+  async function installKit() {
+    setKitBusy(true);
+    try {
+      const r = await installBrowserKit();
+      if (r.status) setBrowserKit(r.status);
+      if (r.install) setBrowserKitInstall(r.install);
+      await trackBrowserKit();
+      setBrowserEnabled(true);
+      onToast('浏览器插件已加载（执行引擎正在重启）');
+    } catch (e) {
+      onToast(String((e as Error).message ?? e));
+      void fetchBrowserKitStatus().then(setBrowserKit).catch(() => { /* ignore */ });
+    } finally {
+      setKitBusy(false);
+    }
   }
 
   async function copyText(text?: string) {
@@ -526,6 +564,14 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onConfirm 
         if (!st) return;
         setOfficeInstall(st);
         if (st.running) void trackOfficeInstall();
+      })
+      .catch(() => { /* ignore */ });
+    void fetchBrowserKitStatus().then(setBrowserKit).catch(() => { /* ignore */ });
+    void fetchBrowserKitInstallState()
+      .then((st) => {
+        if (!st) return;
+        setBrowserKitInstall(st);
+        if (st.running) void trackBrowserKit();
       })
       .catch(() => { /* ignore */ });
   }, []);
@@ -1223,7 +1269,7 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onConfirm 
           <div>
             <h3>浏览器操作（实验）</h3>
             <p className="sub" style={{ marginBottom: 0 }}>
-              默认开启。启动 S-BOT 时会在离线包目录下执行 `powershell -ExecutionPolicy Bypass -File .\import.ps1` 打开 MCP（已经在跑就跳过），执行引擎会多出浏览器工具，智能体可以打开网页、点击、填表和截图。浏览器窗口会显示在执行引擎所在的电脑上，方便围观。
+              安装包已内置浏览器离线包（node + Playwright MCP + Chromium）。点「加载浏览器插件」解压到本机后，执行引擎会多出浏览器工具，智能体可以打开网页、点击、填表和截图；浏览器窗口会显示在执行引擎所在的电脑上。
             </p>
           </div>
           <div
@@ -1231,13 +1277,42 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onConfirm 
             onClick={() => setBrowserEnabled((v) => !v)}
           />
         </div>
+
+        <div className="browser-kit-row">
+          <span className="sub" style={{ margin: 0 }}>
+            离线包：{browserKit?.kitReady ? '已解压' : browserKit?.zipReady ? '已内置，待加载' : '缺失'}
+            {browserKit?.dir ? ` · ${browserKit.dir}` : ''}
+          </span>
+          <button
+            className="btn primary"
+            disabled={kitBusy || !!browserKitInstall?.running}
+            onClick={() => void installKit()}
+          >
+            {kitBusy || browserKitInstall?.running ? '加载中…' : browserKit?.kitReady ? '重新解压' : '加载浏览器插件'}
+          </button>
+        </div>
+        {browserKitInstall && (
+          <div className="office-install">
+            {browserKitInstall.steps.map((s) => (
+              <div key={s.key} className={`office-step ${s.status}`}>
+                <span className="dot" />
+                <span className="label">{s.label}</span>
+                {s.detail && <span className="detail">{s.detail}</span>}
+              </div>
+            ))}
+            {browserKitInstall.running && browserKitInstall.log.length > 0 && (
+              <pre className="office-log">{browserKitInstall.log.slice(-3).join('\n')}</pre>
+            )}
+            {browserKitInstall.error && <div className="office-error">{browserKitInstall.error}</div>}
+          </div>
+        )}
         <label className="field" style={{ marginTop: 12 }}>
-          <span>浏览器插件目录（离线包，留空用默认）</span>
+          <span>浏览器插件目录（默认用内置解压目录，一般不用改）</span>
           <input
             className="input"
             value={browserDir}
             onChange={(e) => setBrowserDir(e.target.value)}
-            placeholder="C:\Users\Public\offline-kit"
+            placeholder={browserKit?.dir ?? ''}
           />
         </label>
         <div className="settings-actions" style={{ marginTop: 8 }}>
@@ -1303,7 +1378,7 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onConfirm 
           />
         </label>
         <p className="sub" style={{ margin: '6px 0 0' }}>
-          离线包目录默认 `C:\Users\Public\offline-kit`；目录里有 `node\node.exe` 和 `mcp\...\cli.js` 时优先用它们，浏览器位置留空时用离线包自带浏览器，填了就用指定的 Edge/Chrome。启动时执行 `import.ps1` 只用于把配置**合并**进你本机 OpenCode 的配置，不会覆盖已有内容。
+          安装包内置了浏览器离线包。点「加载浏览器插件」会解压到本机并执行 import.ps1（把 Playwright MCP 配置合并进本机 OpenCode 配置，不覆盖已有内容），然后自动打开上面的开关。目录里有 `node\node.exe` 和 `mcp\...\cli.js` 时优先用它们；浏览器位置留空时用离线包自带的 Chromium，填了就用指定的 Edge/Chrome。
         </p>
         <div className="settings-actions">
           <button

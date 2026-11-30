@@ -41,6 +41,10 @@
         "to": "office.zip"
       },
       {
+        "from": "resources/offline-kit.zip",
+        "to": "offline-kit.zip"
+      },
+      {
         "from": "resources/sidecar",
         "to": "sidecar"
       },

@@ -9,6 +9,7 @@ import { OpenCode } from '@opencode/client';
 import type { Agent, ModelInfo } from '@sbot/shared';
 import { getAgentSession, getDefaultModel, getSettings, listModels, saveAgentSession, saveSettings } from './repo.js';
 import { officePluginDir } from './office.js';
+import { ensureMcpShim, kitChromium } from './browserKit.js';
 
 const isWin = process.platform === 'win32';
 const exeName = isWin ? 'opencode.exe' : 'opencode';
@@ -492,7 +493,12 @@ function splitCommand(line: string): string[] {
 export const DEFAULT_BROWSER_MCP_DIR = 'C:\\Users\\Public\\offline-kit';
 
 export function browserMcpDir(): string {
-  return (getSettings().browserMcpDir ?? '').trim() || DEFAULT_BROWSER_MCP_DIR;
+  const configured = (getSettings().browserMcpDir ?? '').trim();
+  if (configured) return configured;
+  // 用户点过「加载浏览器插件」后一般会把目录记到设置里；这里再兜底一次内置解压目录
+  const builtin = join(dataDir, 'offline-kit');
+  if (existsSync(join(builtin, 'import.ps1'))) return builtin;
+  return DEFAULT_BROWSER_MCP_DIR;
 }
 
 /** 离线包里的启动脚本（存在才用） */
@@ -529,10 +535,21 @@ function browserMcpConfig(): Record<string, unknown> | null {
     const cli = join(kit.dir, 'mcp', 'node_modules', '@playwright', 'mcp', 'cli.js');
     const browsers = join(kit.dir, 'browsers');
     if (existsSync(node) && existsSync(cli)) {
+      // 内置引擎（opencode 2.1.4）要求 MCP 工具 inputSchema 带 type: object，
+      // 而 @playwright/mcp 0.0.30 的无参工具缺这个字段，会整组工具加载失败。
+      // 有垫片就走垫片，透明补齐 schema。
+      const shim = ensureMcpShim(kit.dir);
+      const launch = shim ? [node, shim, node, cli] : [node, cli];
+      // 离线环境通常没装 Chrome：默认用离线包自带的 Chromium，找不到再退回系统 Edge
+      const exe = browserPath || kitChromium(kit.dir);
       return {
         type: 'local',
         // 默认显示浏览器窗口，方便围观操作；需要无头时在自定义命令里加 --headless
-        command: [node, cli, '--isolated', ...(browserPath ? ['--executable-path', browserPath] : [])],
+        command: [
+          ...launch,
+          '--isolated',
+          ...(exe ? ['--executable-path', exe] : ['--browser', 'msedge']),
+        ],
         environment: { PLAYWRIGHT_BROWSERS_PATH: browsers },
         timeout: { startup: 60000 },
         enabled: true,

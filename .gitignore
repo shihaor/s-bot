@@ -17,6 +17,8 @@ node_modules/
 apps/desktop/resources/office/
 # 构建时生成的 Office 资源压缩包（由 prepare.mjs 打包）
 apps/desktop/resources/office.zip
+# 浏览器离线包（node + playwright mcp + chromium，用户点击后再解压）
+apps/desktop/resources/offline-kit.zip
 
 # 内置执行引擎（构建时从 node_modules 复制，体积大不入库）
 apps/desktop/resources/sidecar/opencode.exe

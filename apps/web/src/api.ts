@@ -1042,6 +1042,54 @@ export async function openBrowserDir(): Promise<boolean> {
   return body.data?.ok === true;
 }
 
+export interface BrowserKitStep {
+  key: string;
+  label: string;
+  status: 'pending' | 'running' | 'done' | 'failed';
+  detail?: string;
+}
+
+export interface BrowserKitStatus {
+  dir: string;
+  zipPath: string;
+  zipReady: boolean;
+  kitReady: boolean;
+  enabled: boolean;
+  installing: boolean;
+  steps: BrowserKitStep[];
+  error?: string;
+}
+
+export interface BrowserKitInstallState {
+  running: boolean;
+  done: boolean;
+  error?: string;
+  startedAt: number;
+  finishedAt?: number;
+  steps: BrowserKitStep[];
+  log: string[];
+}
+
+export async function fetchBrowserKitStatus(): Promise<BrowserKitStatus> {
+  const r = await getJson<{ data: BrowserKitStatus }>('/api/browser/kit/status');
+  return r.data;
+}
+
+export async function fetchBrowserKitInstallState(): Promise<BrowserKitInstallState | null> {
+  const r = await getJson<{ data: BrowserKitInstallState | null }>('/api/browser/kit/install/status');
+  return r.data;
+}
+
+export async function installBrowserKit(): Promise<{ status?: BrowserKitStatus; install?: BrowserKitInstallState | null }> {
+  const res = await apiFetch('/api/browser/kit/install', { method: 'POST' });
+  const body = (await res.json().catch(() => ({}))) as {
+    data?: { status?: BrowserKitStatus; install?: BrowserKitInstallState | null };
+    error?: string;
+  };
+  if (!res.ok) throw new Error(body.error || '安装失败');
+  return body.data ?? {};
+}
+
 export interface SshStatus {
   available: boolean;
   version: string;
