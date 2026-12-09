@@ -35,6 +35,11 @@ export function ragflowConfig(): RfConfig {
 let datasetCache: { at: number; data: KbDataset[] } | null = null;
 let lastError = '';
 
+/** 同步取知识库名字（列表缓存里没有就返回空串），用于提示词里给智能体列可用知识库 */
+export function kbNameOf(id: string): string {
+  return datasetCache?.data?.find((d) => d.id === id)?.name ?? '';
+}
+
 async function rf(path: string, init: RequestInit = {}, timeout = 6000): Promise<any> {
   const { baseUrl, apiKey } = ragflowConfig();
   if (!baseUrl) throw new Error('没有配置 RAGFlow 地址');

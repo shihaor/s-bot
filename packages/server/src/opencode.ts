@@ -10,6 +10,7 @@ import type { Agent, ModelInfo } from '@sbot/shared';
 import { conversationWorkspaceDir, getAgentSession, getDefaultModel, getSettings, listModels, saveAgentSession, saveSettings } from './repo.js';
 import { officePluginDir } from './office.js';
 import { ensureMcpShim, kitChromium } from './browserKit.js';
+import { kbMcpConfig } from './kbMcp.js';
 import { ensureGitBaseline } from './workspace.js';
 
 const isWin = process.platform === 'win32';
@@ -631,20 +632,22 @@ function writeConfig(preferred?: ModelInfo | null) {
   else delete config.skills;
 
   // 浏览器 MCP：开启后执行引擎会多出 navigate/click/screenshot 等工具
-  const mcp = browserMcpConfig();
-  if (mcp) {
-    const current = (config.mcp && typeof config.mcp === 'object') ? config.mcp : {};
-    const servers = { ...((current as any).servers ?? {}) };
-    servers.playwright = mcp;
-    config.mcp = { ...(current as any), servers };
-    delete (config.mcp as any).browser;
-  } else if (config.mcp) {
-    delete (config.mcp as any).browser;
-    if ((config.mcp as any).servers) {
-      delete (config.mcp as any).servers.playwright;
-      if (!Object.keys((config.mcp as any).servers).length) delete (config.mcp as any).servers;
+  // 知识库 MCP：kb_search，让智能体可以自己多轮检索 RAGFlow 里的方案文档
+  {
+    const current = (config.mcp && typeof config.mcp === 'object') ? config.mcp as Record<string, any> : {};
+    const servers = { ...(current.servers ?? {}) as Record<string, unknown> };
+    const browser = browserMcpConfig();
+    if (browser) servers.playwright = browser;
+    else delete servers.playwright;
+    const kb = kbMcpConfig();
+    if (kb) servers['sbot-kb'] = kb;
+    else delete servers['sbot-kb'];
+    if (Object.keys(servers).length) {
+      config.mcp = { ...current, servers };
+      delete (config.mcp as Record<string, unknown>).browser;
+    } else {
+      delete config.mcp;
     }
-    if (!Object.keys(config.mcp as any).length) delete config.mcp;
   }
 
   // Office 工具：开关打开时把插件目录注册给引擎。

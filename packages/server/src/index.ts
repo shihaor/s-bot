@@ -105,7 +105,7 @@ import {
   syncModelConfig,
   workspaceDirFor,
 } from './opencode.js';
-import { createDataset, deleteDatasets, deleteDocuments, listChunks, listDatasets, listDocuments, ragflowStatus, retrieve, updateChunk, uploadDocuments } from './ragflow.js';
+import { createDataset, deleteDatasets, deleteDocuments, kbNameOf, listChunks, listDatasets, listDocuments, ragflowStatus, retrieve, updateChunk, uploadDocuments } from './ragflow.js';
 import { getLanIdentity, getLanPeers, registerPeer, setLanIdentity, setLanPort } from './lan.js';
 import { reporterStatus, reportToCenter, startReporter } from './sbotCenter.js';
 import { browserToolkitInfo, ensureBrowserMcpStarted, openBrowserDir } from './browserMcp.js';
@@ -515,6 +515,10 @@ app.patch('/api/settings', async (c) => {
   if (b?.browserEnabled !== undefined || b?.browserMcpCommand !== undefined || b?.browserMcpDir !== undefined || b?.browserPath !== undefined) {
     restartSidecar();
     ensureBrowserMcpStarted();
+  }
+  // RAGFlow 配置变了：重写引擎配置，让 kb_search 工具按新地址/密钥生效
+  if (b?.ragflowBaseUrl !== undefined || b?.ragflowApiKey !== undefined || b?.ragflowEnabledKbs !== undefined) {
+    refreshConfig();
   }
   resetBinaryCache();
   return c.json({ data: getSettings() });
@@ -4020,7 +4024,7 @@ function serversContext(): string {
 /** 把「人设 + 群聊最近发言 + 这次要回的话」拼成给 opencode 的 prompt */
 function buildOpencodePrompt(
   conv: Conversation,
-  agent: { id: string; name: string; role: string; systemPrompt: string },
+  agent: { id: string; name: string; role: string; systemPrompt: string; kbIds?: string[] },
   text: string,
   beforeAt: number,
   citations: Array<{ n: number; doc: string; text: string }> = [],
@@ -4085,10 +4089,24 @@ function buildOpencodePrompt(
   const memory = crossConversationMemory(agent.id, conv.id);
   const servers = serversContext();
 
+  const kbList = (agent.kbIds ?? []).map((id) => {
+    const name = kbNameOf(id);
+    return name ? `${name}（id: ${id}）` : id;
+  });
+  const kbSection = kbList.length
+    ? [
+      '【可用知识库】',
+      '你可以调用 kb_search 工具，在用户上传的方案文档里检索。一次没查准就换关键词再查，可以多轮调用。',
+      '写代码前先把接口、表结构、字段、约束查清楚再动手；回答里用 [n] 标注引用了哪段。',
+      `已绑定：${kbList.join('、')}`,
+    ].join('\n')
+    : '';
+
   return [
     persona,
     ...(memory ? ['', memory] : []),
     ...(servers ? ['', servers] : []),
+    ...(kbSection ? ['', kbSection] : []),
     ...(referral ? ['', referral] : []),
     ...(handoffRule ? ['', handoffRule] : []),
     ...(isGroup ? ['', '【群聊最近的发言】', context || '（还没有）'] : []),
