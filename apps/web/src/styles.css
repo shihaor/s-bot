@@ -1706,3 +1706,11 @@ html { transition: background-color 0.16s ease, color 0.16s ease; }
 .code-dir-row .caret { width: 10px; flex: none; color: var(--text-faint); font-size: 9px; line-height: 1; }
 .code-dir-row .nm { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .code-dir-row .cnt { margin-left: auto; font-size: 9.5px; color: var(--text-faint); padding-left: 6px; }
+
+
+/* 回到会话底部 */
+.scroll-bottom { position: absolute; right: 26px; bottom: calc(var(--sbot-composer-h, 132px) + 18px); z-index: 7; width: 34px; height: 34px; border-radius: 50%; border: 1px solid var(--border); background: var(--bg-elev); color: var(--text-dim); display: flex; align-items: center; justify-content: center; cursor: pointer; box-shadow: 0 8px 20px rgba(0, 0, 0, 0.24); transition: transform 0.15s ease, color 0.15s ease, background 0.15s ease; }
+.scroll-bottom:hover { color: var(--text); background: var(--bg-hover); transform: translateY(2px); }
+.main.outline-open .scroll-bottom { right: calc(clamp(220px, 22vw, 320px) + 42px); }
+.main.outline-open.dock-code .scroll-bottom { right: calc(clamp(360px, 34vw, 620px) + 42px); }
+[data-theme="light"] .scroll-bottom { box-shadow: 0 6px 16px rgba(24, 38, 65, 0.16); }

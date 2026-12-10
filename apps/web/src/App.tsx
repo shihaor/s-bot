@@ -875,6 +875,8 @@ export default function App() {
   const msgWrapRef = useRef<HTMLDivElement | null>(null);
   /** 用户是否停留在底部：是的话新消息自动跟随，否则不打扰阅读 */
   const stickBottom = useRef(true);
+  /** 是否已经滚到底（控制右下角「回到底部」按钮） */
+  const [atBottom, setAtBottom] = useState(true);
   /** 已经定位过底部的会话（消息加载完成后再定位，避免 activeId 早就设置好但消息晚到） */
   const positionedConv = useRef<string | null>(null);
   /** 屏幕够宽时，在左侧空白处显示对话目录 */
@@ -1514,9 +1516,23 @@ export default function App() {
     if (!el) return;
     const jump = () => { el.scrollTop = el.scrollHeight; };
     jump();
+    setAtBottom(true);
     const raf = requestAnimationFrame(() => { jump(); requestAnimationFrame(jump); });
     return () => cancelAnimationFrame(raf);
   }, [messages, streaming?.text]);
+
+  /** 一键回到会话最新位置 */
+  function jumpToBottom() {
+    const el = scrollRef.current;
+    if (!el) return;
+    stickBottom.current = true;
+    setAtBottom(true);
+    try {
+      el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+    } catch {
+      el.scrollTop = el.scrollHeight;
+    }
+  }
 
   // 切换会话时恢复该会话的输入草稿
   useEffect(() => {
@@ -3705,7 +3721,9 @@ export default function App() {
                 ref={scrollRef}
                 onScroll={(e) => {
                   const el = e.currentTarget;
-                  stickBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 140;
+                  const near = el.scrollHeight - el.scrollTop - el.clientHeight < 140;
+                  stickBottom.current = near;
+                  setAtBottom((prev) => (prev === near ? prev : near));
                   if (outlineOpen) scheduleOutlineActive();
                 }}
               >
@@ -3835,6 +3853,14 @@ export default function App() {
                   })()}
                 </div>
               </div>
+
+              {!atBottom && (
+                <button className="scroll-bottom" title="回到最新" onClick={jumpToBottom}>
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M12 5v14M6 13l6 6 6-6" />
+                  </svg>
+                </button>
+              )}
 
               {error && <div className="error-line">{error}</div>}
 
