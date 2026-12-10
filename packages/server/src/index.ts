@@ -4021,8 +4021,21 @@ function serversContext(): string {
   ].join('\n');
 }
 
-/** 引擎新开会话时，补一段最近的对话，避免换目录/重建会话后「失忆」 */
-function recentRecap(conversationId: string, beforeAt: number): string {
+/** 只说不做：「我这就去查 / 稍等」这类收尾，说明模型打算下一轮再动手 */
+function looksLikePromise(text: string): boolean {
+  const t = String(text || '').trim();
+  if (!t || t.length > 800) return false;
+  if (/```/.test(t)) return false;
+  return /(我这就|我现在就|马上(去|来|查|看)|稍等|等我(一下|查|看)|我去(查|看)|先(去)?(查|看)一下|正在(查|看))/.test(t);
+}
+
+const CONTINUE_NUDGE = [
+  '继续。上一轮你只说了要去做，但没有真正调用工具。',
+  '现在直接调用工具（read / shell / glob，或 kb_search）把要确认的事情查完，再给结论。',
+  '不要再说「稍等 / 我这就去」，也不要把事情留到下一轮。',
+].join('\n');
+
+/** 引擎新开会话时，补一段最近的对话，避免换目录/重建会话后「失忆」 */function recentRecap(conversationId: string, beforeAt: number): string {
   try {
     const rows = listMessages(conversationId, 20)
       .filter((m) => m.createdAt < beforeAt && m.status === 'done' && (m.role === 'user' || m.role === 'assistant'))
@@ -4098,6 +4111,7 @@ function buildOpencodePrompt(
       : '用户直接发消息给你，请回应。',
     isGroup ? '如果这件事需要别的智能体接手（比如你只出 SQL/方案、需要别人执行或评审），就在句末 @ 那个智能体的名字，把交接说清楚，不要只丢一句结论就没了。' : '',
     '根据问题需要给足细节，不要为了「简短」而省略关键判断。只有用户只是简单寒暄/指示（比如「以后大家听我安排」）时才简短确认；要你出方案、给判断、看代码时，该展开就展开，可以写完整代码、长分析和多步操作，不要怕长。',
+    '能用工具确认的事情就直接调用工具做完再回答，不要只说「我这就去查」「稍等」然后停下来等用户；这一轮就要有结果。',
     refs ? '如果用了下面的资料，请在句末用 [1][2] 这样的角标标出来。' : '',
   ].filter(Boolean).join('\n');
 
@@ -5191,7 +5205,16 @@ app.post('/api/conversations/:id/messages', async (c) => {
           const recap = sess.created ? recentRecap(id, userMessage.createdAt) : '';
           const prompt = buildOpencodePrompt(conv, agent, roundText, userMessage.createdAt, citations, recap);
 
-          for await (const ev of runAgent({ sessionId: sess.sessionId, prompt, signal: abortCtl.signal, autoApprove: agent.tools?.shell === true })) {
+          // 模型有时只回一句「我这就去查」就停了：自动补一轮「继续，直接动手」
+          for (let attempt = 0; attempt < 2; attempt++) {
+          const toolsBefore = tools.length;
+          const textBefore = full.length;
+          for await (const ev of runAgent({
+            sessionId: sess.sessionId,
+            prompt: attempt === 0 ? prompt : CONTINUE_NUDGE,
+            signal: abortCtl.signal,
+            autoApprove: agent.tools?.shell === true,
+          })) {
             if (aborted) break;
             if (ev.type === 'delta') {
               sawEvent = true;
@@ -5274,6 +5297,15 @@ app.post('/api/conversations/:id/messages', async (c) => {
             } else if (ev.type === 'done') {
               break;
             }
+          }
+
+          if (attempt === 0 && !failed && !aborted && tools.length === toolsBefore && looksLikePromise(full.slice(textBefore))) {
+            const sep = '\n\n';
+            full += sep;
+            await stream.writeSSE({ event: 'message.delta', data: JSON.stringify({ id: messageId, delta: sep }) });
+            continue;
+          }
+          break;
           }
 
           touchAgentSession(id, agentId, Date.now());
