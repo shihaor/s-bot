@@ -100,6 +100,7 @@ import {
   resolvePermission,
   runAgent,
   scanBinaryCandidates,
+  browserMcpLauncher,
   shutdown as shutdownOpencode,
   steerSession,
   syncModelConfig,
@@ -4118,6 +4119,16 @@ function buildOpencodePrompt(
   const memory = crossConversationMemory(agent.id, conv.id);
   const servers = serversContext();
 
+  // 浏览器 MCP：告诉模型直接用 playwright 工具，别去跑 npm/npx 安装
+  const browserKit = getSettings().browserEnabled ? browserMcpLauncher() : null;
+  const browserSection = browserKit
+    ? [
+      '【浏览器】',
+      '需要操作浏览器时，直接用 playwright 工具（browser_navigate / browser_click / browser_type / browser_take_screenshot 等；在 execute 里可以用 search("browser") 找到它们）。',
+      '不要用 shell 执行 npm/npx 安装 playwright，也不要下载浏览器内核：离线包里已经内置 Chromium，联网安装通常失败还浪费时间。',
+    ].join('\n')
+    : '';
+
   const kbList = (agent.kbIds ?? []).map((id) => {
     const name = kbNameOf(id);
     return name ? `${name}（id: ${id}）` : id;
@@ -4135,6 +4146,7 @@ function buildOpencodePrompt(
     persona,
     ...(memory ? ['', memory] : []),
     ...(servers ? ['', servers] : []),
+    ...(browserSection ? ['', browserSection] : []),
     ...(kbSection ? ['', kbSection] : []),
     ...(referral ? ['', referral] : []),
     ...(handoffRule ? ['', handoffRule] : []),
