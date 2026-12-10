@@ -4021,6 +4021,20 @@ function serversContext(): string {
   ].join('\n');
 }
 
+/** 引擎新开会话时，补一段最近的对话，避免换目录/重建会话后「失忆」 */
+function recentRecap(conversationId: string, beforeAt: number): string {
+  try {
+    const rows = listMessages(conversationId, 20)
+      .filter((m) => m.createdAt < beforeAt && m.status === 'done' && (m.role === 'user' || m.role === 'assistant'))
+      .slice(-8);
+    return rows
+      .map((m) => `${m.role === 'user' ? '用户' : (m.authorName || '你')}：${m.text.replace(/\s+/g, ' ').slice(0, 500)}`)
+      .join('\n');
+  } catch {
+    return '';
+  }
+}
+
 /** 把「人设 + 群聊最近发言 + 这次要回的话」拼成给 opencode 的 prompt */
 function buildOpencodePrompt(
   conv: Conversation,
@@ -4028,6 +4042,7 @@ function buildOpencodePrompt(
   text: string,
   beforeAt: number,
   citations: Array<{ n: number; doc: string; text: string }> = [],
+  recap: string = '',
 ): string {
   const isGroup = conv.type === 'group';
   // 私聊不拉别的智能体的发言，避免上下文串味
@@ -4110,6 +4125,7 @@ function buildOpencodePrompt(
     ...(referral ? ['', referral] : []),
     ...(handoffRule ? ['', handoffRule] : []),
     ...(isGroup ? ['', '【群聊最近的发言】', context || '（还没有）'] : []),
+    ...(recap ? ['', '【之前的对话（引擎新会话，补给你）】', recap] : []),
     '',
     '【用户刚刚说】',
     text || '（发了附件）',
@@ -5172,7 +5188,8 @@ app.post('/api/conversations/:id/messages', async (c) => {
             tools: [],
             startedAt: Date.now(),
           });
-          const prompt = buildOpencodePrompt(conv, agent, roundText, userMessage.createdAt, citations);
+          const recap = sess.created ? recentRecap(id, userMessage.createdAt) : '';
+          const prompt = buildOpencodePrompt(conv, agent, roundText, userMessage.createdAt, citations, recap);
 
           for await (const ev of runAgent({ sessionId: sess.sessionId, prompt, signal: abortCtl.signal, autoApprove: agent.tools?.shell === true })) {
             if (aborted) break;

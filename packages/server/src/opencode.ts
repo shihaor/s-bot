@@ -1053,6 +1053,8 @@ function startPump() {
 export interface EnsureSessionResult {
   sessionId: string;
   workspace: string;
+  /** 本次是否新建了引擎会话（新建时需要补一段历史摘要，避免换目录后失忆） */
+  created?: boolean;
 }
 
 export async function ensureSession(conversationId: string, agent: Agent): Promise<EnsureSessionResult> {
@@ -1077,7 +1079,11 @@ export async function ensureSession(conversationId: string, agent: Agent): Promi
     } catch { /* ignore */ }
   }
 
-  if (!bound && existing && existsSync(existing.workspace)) {
+  // 复用引擎会话（引擎自己保存上下文）。绑定目录后只要目录没变，也必须复用，
+  // 否则每条消息都会新开会话，上一轮给的方案/结论就丢了。
+  const sameDir = !!existing && existsSync(existing.workspace)
+    && (!bound || resolve(existing.workspace).toLowerCase() === resolve(bound).toLowerCase());
+  if (existing && sameDir) {
     return { sessionId: existing.sessionId, workspace: existing.workspace };
   }
 
@@ -1091,7 +1097,7 @@ export async function ensureSession(conversationId: string, agent: Agent): Promi
     sessionId: session.id,
     workspace,
   });
-  return { sessionId: session.id, workspace };
+  return { sessionId: session.id, workspace, created: true };
 }
 
 export async function resetSession(conversationId: string, agentId: string): Promise<void> {
