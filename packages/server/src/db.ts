@@ -215,6 +215,18 @@ ensureColumn('tasks', 'mr_url', "mr_url TEXT NOT NULL DEFAULT ''");
 ensureColumn('tasks', 'mr_title', "mr_title TEXT NOT NULL DEFAULT ''");
 
 db.exec(`
+CREATE TABLE IF NOT EXISTS skill_versions (
+  id TEXT PRIMARY KEY,
+  skill_id TEXT NOT NULL,
+  version TEXT NOT NULL,
+  manifest TEXT NOT NULL,
+  note TEXT NOT NULL DEFAULT '',
+  author TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL
+);
+`);
+
+db.exec(`
 CREATE TABLE IF NOT EXISTS agent_versions (
   id TEXT PRIMARY KEY,
   agent_id TEXT NOT NULL,

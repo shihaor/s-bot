@@ -412,6 +412,52 @@ export function listAgentVersions(agentId: string): AgentVersion[] {
     .filter(Boolean);
 }
 
+/* ---------- 技能结构化定义版本 ---------- */
+
+export interface SkillVersion {
+  id: string;
+  skillId: string;
+  version: string;
+  manifest: Record<string, unknown>;
+  note: string;
+  author: string;
+  createdAt: number;
+}
+
+export function addSkillVersion(input: {
+  skillId: string;
+  version: string;
+  manifest: Record<string, unknown>;
+  note?: string;
+  author?: string;
+}): SkillVersion {
+  const id = `skv_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+  db.prepare(
+    'INSERT INTO skill_versions (id, skill_id, version, manifest, note, author, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+  ).run(id, input.skillId, input.version, JSON.stringify(input.manifest), input.note ?? '', input.author ?? '', Date.now());
+  return getSkillVersion(id)!;
+}
+
+export function getSkillVersion(id: string): SkillVersion | null {
+  const r = db.prepare('SELECT * FROM skill_versions WHERE id = ?').get(id) as any;
+  if (!r) return null;
+  return {
+    id: r.id,
+    skillId: r.skill_id,
+    version: r.version,
+    manifest: (() => { try { return JSON.parse(r.manifest || '{}'); } catch { return {}; } })(),
+    note: r.note ?? '',
+    author: r.author ?? '',
+    createdAt: r.created_at,
+  };
+}
+
+export function listSkillVersions(skillId: string): SkillVersion[] {
+  return (db.prepare('SELECT id FROM skill_versions WHERE skill_id = ? ORDER BY created_at DESC').all(skillId) as Array<{ id: string }>)
+    .map((r) => getSkillVersion(r.id)!)
+    .filter(Boolean);
+}
+
 /* ---------- 模型 ---------- */
 
 const mapModel = (r: any): ModelInfo => ({

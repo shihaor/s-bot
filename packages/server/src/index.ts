@@ -89,6 +89,9 @@ import {
   addAgentVersion,
   getAgentVersion,
   listAgentVersions,
+  addSkillVersion,
+  getSkillVersion,
+  listSkillVersions,
   conversationWorkspaceDir,
   setConversationWorkspaceDir,
   resetAgentSessions,
@@ -119,6 +122,7 @@ import {
   runAgent,
   scanBinaryCandidates,
   browserMcpLauncher,
+  skillDirOf,
   shutdown as shutdownOpencode,
   steerSession,
   syncModelConfig,
@@ -135,6 +139,10 @@ import {
   postMrNote, searchProjects, setCommitStatus,
 } from './gitlab.js';
 import { manifestFromAgent, manifestToPrompt, manifestToYaml, parseManifest, type AgentManifest } from './agentSchema.js';
+import {
+  parseSkillManifest, skillManifestFromMarkdown, skillManifestToMarkdown, skillManifestToYaml,
+  slugifySkill, type SkillManifest,
+} from './skillSchema.js';
 import { generateAgentKeyPair, runSshCommand, testSshConnection } from './sshTest.js';
 import { installOffice, officeInstallState, officeStatus } from './office.js';
 import { downloadCloudAgent, listCloudTerminals, viewCloudTerminal } from './cloud.js';
@@ -474,6 +482,135 @@ app.get('/api/skills', async (c) => {
     return c.json({ data, status: getOpencodeStatus() });
   } catch (e) {
     return c.json({ data: [], error: String((e as Error).message ?? e), status: getOpencodeStatus() }, 500);
+  }
+});
+
+/* ---------- 技能结构化定义（版本管理） ---------- */
+
+const withSkillYaml = <T extends { manifest: Record<string, unknown> }>(v: T) => ({
+  ...v,
+  yaml: skillManifestToYaml(v.manifest as unknown as SkillManifest),
+});
+
+function writeSkillFiles(dir: string, m: SkillManifest): void {
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, 'skill.yaml'), skillManifestToYaml(m), 'utf8');
+  writeFileSync(join(dir, 'SKILL.md'), skillManifestToMarkdown(m), 'utf8');
+}
+
+app.get('/api/skills/:id/manifest', (c) => {
+  const id = c.req.param('id');
+  const dir = skillDirOf(id);
+  if (!dir) return c.json({ error: 'skill not found（只支持本机技能目录里的技能）' }, 404);
+  try {
+    const yamlFile = join(dir, 'skill.yaml');
+    let manifest: SkillManifest;
+    const legacy = !existsSync(yamlFile);
+    if (!legacy) {
+      const parsed = parseSkillManifest(readFileSync(yamlFile, 'utf8'));
+      manifest = parsed.manifest ?? skillManifestFromMarkdown(id, readFileSync(join(dir, 'SKILL.md'), 'utf8'));
+    } else {
+      manifest = skillManifestFromMarkdown(id, readFileSync(join(dir, 'SKILL.md'), 'utf8'));
+    }
+    manifest.basic.id = id;
+    return c.json({
+      data: {
+        manifest,
+        legacy,
+        yaml: skillManifestToYaml(manifest),
+        versions: listSkillVersions(id).map(withSkillYaml),
+      },
+    });
+  } catch (e) {
+    return c.json({ error: String((e as Error).message ?? e) }, 500);
+  }
+});
+
+app.put('/api/skills/:id/manifest', async (c) => {
+  const id = c.req.param('id');
+  const dir = skillDirOf(id);
+  if (!dir) return c.json({ error: 'skill not found' }, 404);
+  const b = await c.req.json().catch(() => ({} as any));
+  const parsed = parseSkillManifest(String(b?.yaml ?? ''));
+  if (!parsed.manifest) return c.json({ error: parsed.errors.join('；') || '定义不合法' }, 400);
+  const m = parsed.manifest;
+  m.basic.id = id;
+  try {
+    writeSkillFiles(dir, m);
+    const v = addSkillVersion({
+      skillId: id,
+      version: m.basic.version,
+      manifest: m as unknown as Record<string, unknown>,
+      note: String(b?.note ?? ''),
+      author: String(b?.author ?? ''),
+    });
+    resetSkillInventory();
+    return c.json({ data: { version: v, yaml: skillManifestToYaml(m) } });
+  } catch (e) {
+    return c.json({ error: String((e as Error).message ?? e) }, 500);
+  }
+});
+
+app.get('/api/skills/:id/versions', (c) => {
+  const id = c.req.param('id');
+  if (!skillDirOf(id)) return c.json({ error: 'skill not found' }, 404);
+  return c.json({ data: listSkillVersions(id).map(withSkillYaml) });
+});
+
+app.post('/api/skills/:id/versions/:versionId/rollback', (c) => {
+  const id = c.req.param('id');
+  const dir = skillDirOf(id);
+  if (!dir) return c.json({ error: 'skill not found' }, 404);
+  const v = getSkillVersion(c.req.param('versionId'));
+  if (!v || v.skillId !== id) return c.json({ error: 'version not found' }, 404);
+  const m = v.manifest as unknown as SkillManifest;
+  m.basic.id = id;
+  try {
+    writeSkillFiles(dir, m);
+    const saved = addSkillVersion({
+      skillId: id,
+      version: m.basic.version,
+      manifest: v.manifest,
+      note: `回滚到 ${v.version}`,
+      author: 'rollback',
+    });
+    resetSkillInventory();
+    return c.json({ data: { version: saved, yaml: skillManifestToYaml(m) } });
+  } catch (e) {
+    return c.json({ error: String((e as Error).message ?? e) }, 500);
+  }
+});
+
+app.post('/api/skills/import-manifest', async (c) => {
+  const b = await c.req.json().catch(() => ({} as any));
+  const parsed = parseSkillManifest(String(b?.yaml ?? ''));
+  if (!parsed.manifest) return c.json({ error: parsed.errors.join('；') || '定义不合法' }, 400);
+  const m = parsed.manifest;
+  const id = m.basic.id || slugifySkill(m.basic.name);
+  try {
+    if (skillDirOf(id) && b?.overwrite !== true) {
+      return c.json({ error: `技能「${id}」已存在，传 overwrite: true 覆盖` }, 409);
+    }
+    createSkill({
+      id,
+      name: m.basic.name,
+      description: m.basic.description,
+      content: skillManifestToMarkdown(m),
+      overwrite: true,
+    });
+    const dir = skillDirOf(id);
+    if (dir) writeSkillFiles(dir, m);
+    addSkillVersion({
+      skillId: id,
+      version: m.basic.version,
+      manifest: m as unknown as Record<string, unknown>,
+      note: String(b?.note ?? '导入'),
+      author: String(b?.author ?? ''),
+    });
+    resetSkillInventory();
+    return c.json({ data: { id, manifest: m } }, 201);
+  } catch (e) {
+    return c.json({ error: String((e as Error).message ?? e) }, 400);
   }
 });
 

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { fetchOpencodeSkills, fetchSettings, importSkillFile, patchSettings, type OpencodeSkill } from './api';
 import SkillCoach from './SkillCoach';
+import { SkillManifestDialog } from './SkillManifestDialog';
 
 const GROUP_ORDER = ['内置', '全局', 'Claude 兼容', 'Agents 兼容', '项目', '工作区'] as const;
 
@@ -20,6 +21,7 @@ export default function SkillsPage() {
   const [error, setError] = useState<string | null>(null);
   const [query, setQuery] = useState('');
   const [openId, setOpenId] = useState<string | null>(null);
+  const [manifestFor, setManifestFor] = useState<{ id: string; name: string } | null>(null);
   const [copied, setCopied] = useState(false);
   const [coachOpen, setCoachOpen] = useState(false);
   const [notice, setNotice] = useState('');
@@ -245,6 +247,11 @@ export default function SkillsPage() {
               <pre className="skill-content">{current.content}</pre>
             </div>
             <div className="sheet-foot">
+              {current.path.replace(/\\/g, '/').includes('/skills/') && (
+                <button className="btn" onClick={() => setManifestFor({ id: current.id, name: current.name })}>
+                  结构化定义 / 版本
+                </button>
+              )}
               <button className="btn" onClick={() => void copyContent(current)}>
                 {copied ? '已复制' : '复制全文'}
               </button>
@@ -271,6 +278,15 @@ export default function SkillsPage() {
               window.setTimeout(() => setNotice(''), 4000);
             });
           }}
+        />
+      )}
+
+      {manifestFor && (
+        <SkillManifestDialog
+          skill={manifestFor}
+          onClose={() => setManifestFor(null)}
+          onSaved={() => { void load(); }}
+          onToast={(m) => setNotice(m)}
         />
       )}
     </div>

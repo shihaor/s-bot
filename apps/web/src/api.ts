@@ -662,6 +662,54 @@ export async function importAgentManifest(yaml: string, overwrite = false): Prom
   return body.data;
 }
 
+/* ---------- 技能结构化定义 ---------- */
+
+export interface SkillVersionInfo {
+  id: string;
+  skillId: string;
+  version: string;
+  manifest: Record<string, unknown>;
+  note: string;
+  author: string;
+  createdAt: number;
+  yaml?: string;
+}
+
+export async function fetchSkillManifest(id: string): Promise<{ manifest: Record<string, unknown>; yaml: string; versions: SkillVersionInfo[]; legacy?: boolean }> {
+  const r = await getJson<{ data: { manifest: Record<string, unknown>; yaml: string; versions: SkillVersionInfo[]; legacy?: boolean } }>(`/api/skills/${encodeURIComponent(id)}/manifest`);
+  return r.data;
+}
+
+export async function saveSkillManifest(id: string, yaml: string, note = ''): Promise<{ yaml: string; version: SkillVersionInfo }> {
+  const res = await apiFetch(`/api/skills/${encodeURIComponent(id)}/manifest`, {
+    method: 'PUT',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ yaml, note }),
+  });
+  const body = (await res.json().catch(() => ({}))) as { data?: any; error?: string };
+  if (!res.ok || !body.data) throw new Error(body.error || '保存失败');
+  return body.data;
+}
+
+export async function rollbackSkillVersion(id: string, versionId: string): Promise<void> {
+  const res = await apiFetch(`/api/skills/${encodeURIComponent(id)}/versions/${versionId}/rollback`, { method: 'POST' });
+  if (!res.ok) {
+    const body = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(body.error || '回滚失败');
+  }
+}
+
+export async function importSkillManifest(yaml: string, overwrite = false): Promise<{ id: string }> {
+  const res = await apiFetch('/api/skills/import-manifest', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ yaml, overwrite }),
+  });
+  const body = (await res.json().catch(() => ({}))) as { data?: { id: string }; error?: string };
+  if (!res.ok || !body.data) throw new Error(body.error || '导入失败');
+  return body.data;
+}
+
 export async function fetchModelIds(baseUrl: string, apiKey: string): Promise<string[]> {
   const res = await apiFetch('/api/models/fetch-list', {
     method: 'POST',

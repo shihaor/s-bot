@@ -1281,6 +1281,16 @@ export function resetSkillInventory(): void {
   inventorySessionId = null;
 }
 
+/** 找到某个本机技能的目录（用于结构化定义读写） */
+export function skillDirOf(id: string): string | null {
+  if (!/^[a-z0-9][a-z0-9_-]*$/.test(id)) return null;
+  for (const root of localSkillDirs()) {
+    const dir = join(root, id);
+    if (existsSync(join(dir, 'SKILL.md'))) return dir;
+  }
+  return null;
+}
+
 /**
  * 导入外部 SKILL.md：按原文件写入 ~/.config/opencode/skills/<id>/SKILL.md。
  * 与 createSkill 不同，这里保留原 front matter 和正文格式，方便从服务端下载后原样导回。
