@@ -1017,6 +1017,18 @@ export async function heartbeatPresence(): Promise<void> {
   await apiFetch('/api/presence', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
 }
 
+/** 手动切换在线状态（离线后别人看不到我在线） */
+export async function setPresenceOffline(offline: boolean): Promise<{ offline: boolean; online: boolean }> {
+  const res = await apiFetch('/api/presence/status', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ offline }),
+  });
+  const body = (await res.json().catch(() => ({}))) as { data?: { offline: boolean; online: boolean }; error?: string };
+  if (!res.ok || !body.data) throw new Error(body.error || '切换状态失败');
+  return body.data;
+}
+
 export interface LanPeer {
   id: string;
   name: string;
@@ -1207,6 +1219,7 @@ export interface AppSettingsData {
   browserPath: string;
   gitlabBaseUrl: string;
   gitlabToken: string;
+  presenceOffline: boolean;
 }
 
 export async function fetchSettings(): Promise<AppSettingsData> {

@@ -71,6 +71,21 @@ function subnetBroadcasts(): string[] {
   return [...out];
 }
 
+let paused = false;
+
+/** 手动离线时暂停广播（对方 12 秒内会自动把我们当成离线） */
+export function setLanPaused(value: boolean): void {
+  paused = value;
+  if (paused) {
+    for (const [id] of peers) {
+      if (!manualPeerIds.has(id)) peers.delete(id);
+    }
+    broadcast('lan.peers', getLanPeers());
+  } else {
+    beacon();
+  }
+}
+
 export function setLanPort(port: number): void {
   if (!Number.isFinite(port) || port <= 0) return;
   serverPort = port;
@@ -78,7 +93,7 @@ export function setLanPort(port: number): void {
 }
 
 function beacon() {
-  if (!socket) return;
+  if (!socket || paused) return;
   const payload = JSON.stringify({
     app: 's-bot',
     v: 1,

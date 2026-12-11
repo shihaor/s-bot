@@ -125,7 +125,7 @@ import {
   workspaceDirFor,
 } from './opencode.js';
 import { createDataset, deleteDatasets, deleteDocuments, kbNameOf, listChunks, listDatasets, listDocuments, ragflowStatus, retrieve, updateChunk, uploadDocuments } from './ragflow.js';
-import { getLanIdentity, getLanPeers, registerPeer, setLanIdentity, setLanPort } from './lan.js';
+import { getLanIdentity, getLanPeers, registerPeer, setLanIdentity, setLanPaused, setLanPort } from './lan.js';
 import { reporterStatus, reportToCenter, startReporter } from './sbotCenter.js';
 import { browserToolkitInfo, ensureBrowserMcpStarted, openBrowserDir } from './browserMcp.js';
 import { browserKitInstallState, browserKitStatus, installBrowserKit } from './browserKit.js';
@@ -1097,6 +1097,8 @@ function sweepPresence(): void {
 }
 
 function markHumanOnline(id: string): void {
+  // 手动离线：不发心跳、不广播在线
+  if (getSettings().presenceOffline) return;
   touchHumanSeen(id);
   sweepPresence();
 }
@@ -1118,7 +1120,13 @@ app.post('/api/login', async (c) => {
   return c.json({ data: { ...human, online: true } });
 });
 
-app.get('/api/humans', (c) => c.json({ data: humansWithPresence() }));
+app.get('/api/humans', (c) => {
+  const self = c.req.header('x-sbot-user') ?? '';
+  const offline = getSettings().presenceOffline;
+  const list = humansWithPresence();
+  // 手动离线时，本机看到的自己立刻是离线（last_seen 已清，双保险）
+  return c.json({ data: offline && self ? list.map((h) => (h.id === self ? { ...h, online: false } : h)) : list });
+});
 
 /** 给真人设置/清除备注（本机生效，聊天里的成员名也会跟着变） */
 app.patch('/api/humans/:id', async (c) => {
@@ -1812,8 +1820,35 @@ app.post('/api/presence', async (c) => {
   if (!id) return c.json({ ok: false, error: 'humanId required' }, 400);
   const h = getHuman(id);
   if (!h) return c.json({ ok: false, error: 'human not found' }, 404);
+  if (getSettings().presenceOffline) {
+    return c.json({ ok: true, data: { id, online: false, offline: true } });
+  }
   markHumanOnline(id);
   return c.json({ ok: true, data: { id, online: true } });
+});
+
+/** 手动切换在线/离线：离线后不发心跳、不广播局域网身份 */
+app.post('/api/presence/status', async (c) => {
+  const b = await c.req.json().catch(() => ({} as any));
+  const offline = b?.offline === true;
+  const id = String(c.req.header('x-sbot-user') ?? b?.humanId ?? '').trim();
+  saveSettings({ presenceOffline: offline });
+  setLanPaused(offline);
+  if (id) {
+    const h = getHuman(id);
+    if (h) {
+      if (offline) {
+        // 立刻把 last_seen 清掉：本机列表和后续查询都不会再显示我在线
+        touchHumanSeen(id, 0);
+        onlineMemo.delete(id);
+        broadcast('presence', { humanId: id, name: h.name, online: false });
+      } else {
+        markHumanOnline(id);
+        broadcast('presence', { humanId: id, name: h.name, online: true });
+      }
+    }
+  }
+  return c.json({ data: { offline, online: !offline } });
 });
 
 /** 找同事：服务端合并 S-BOT 本地真人和 Mattermost 用户，按关键字搜索 */
@@ -6045,6 +6080,7 @@ app.post('/api/runs/:runId/reply', async (c) => {
 
 const port = Number(process.env.PORT ?? 8787);
 setLanPort(port);
+setLanPaused(getSettings().presenceOffline);
 
 // 技术组件中心上报：默认每 10 秒一次
 startReporter();

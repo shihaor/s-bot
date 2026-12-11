@@ -1080,6 +1080,8 @@ export interface AppSettings {
   gitlabBaseUrl: string;
   /** GitLab Access Token（PRIVATE-TOKEN） */
   gitlabToken: string;
+  /** 手动离线：为 true 时不发心跳、不广播在线状态 */
+  presenceOffline: boolean;
 }
 
 export const DEFAULT_OPENCODE_URL = 'http://10.201.1.19:80/artifactory/installer/opencode/OpenCode.zip';
@@ -1154,6 +1156,7 @@ export function getSettings(): AppSettings {
     officeEnabled: map.office_enabled === '1' || map.office_enabled === 'true',
     gitlabBaseUrl: map.gitlab_base_url ?? '',
     gitlabToken: map.gitlab_token ?? '',
+    presenceOffline: map.presence_offline === '1',
   };
 }
 
@@ -1180,6 +1183,7 @@ export function saveSettings(next: Partial<AppSettings>): void {
   if (next.officeEnabled !== undefined) stmt.run('office_enabled', next.officeEnabled ? '1' : '0');
   if (next.gitlabBaseUrl !== undefined) stmt.run('gitlab_base_url', next.gitlabBaseUrl);
   if (next.gitlabToken !== undefined) stmt.run('gitlab_token', next.gitlabToken);
+  if (next.presenceOffline !== undefined) stmt.run('presence_offline', next.presenceOffline ? '1' : '0');
 }
 
 /* ---------- 会话维护 ---------- */

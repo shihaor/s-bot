@@ -38,6 +38,7 @@ import {
   generateGroupWorkflow,
   importConversation as importConversationApi,
   heartbeatPresence,
+  setPresenceOffline as setPresenceOfflineApi,
   inviteLanPeer,
   openLanDm,
   apiUrl,
@@ -879,6 +880,8 @@ export default function App() {
   const stickBottom = useRef(true);
   /** 是否已经滚到底（控制右下角「回到底部」按钮） */
   const [atBottom, setAtBottom] = useState(true);
+  /** 手动离线：不发心跳、别人看不到我在线 */
+  const [presenceOffline, setPresenceOffline] = useState(false);
   /** 已经定位过底部的会话（消息加载完成后再定位，避免 activeId 早就设置好但消息晚到） */
   const positionedConv = useRef<string | null>(null);
   /** 屏幕够宽时，在左侧空白处显示对话目录 */
@@ -1233,9 +1236,9 @@ export default function App() {
     return () => window.clearTimeout(timer);
   }, [permissionReq]);
 
-  // 登录后每 30 秒报一次在线，别的客户端就能看到「真人在线」
+  // 登录后每 30 秒报一次在线，别的客户端就能看到「真人在线」；手动离线时不发
   useEffect(() => {
-    if (!user?.id) return;
+    if (!user?.id || presenceOffline) return;
     let alive = true;
     const tick = () => { if (alive) void heartbeatPresence().catch(() => {}); };
     tick();
@@ -1244,7 +1247,26 @@ export default function App() {
       alive = false;
       window.clearInterval(timer);
     };
-  }, [user?.id]);
+  }, [user?.id, presenceOffline]);
+
+  // 启动时读取上次的在线状态设置
+  useEffect(() => {
+    void fetchSettings()
+      .then((s) => setPresenceOffline(s.presenceOffline === true))
+      .catch(() => { /* ignore */ });
+  }, []);
+
+  async function togglePresence() {
+    const next = !presenceOffline;
+    setPresenceOffline(next);
+    try {
+      await setPresenceOfflineApi(next);
+      showToast(next ? '已设为离线：别人看不到你在线' : '已恢复在线');
+    } catch (e) {
+      setPresenceOffline(!next);
+      showToast(String((e as Error).message ?? e));
+    }
+  }
 
   // 把当前本地身份广播到局域网，其他 S-BOT 客户端会自动发现
   useEffect(() => {
@@ -3047,6 +3069,14 @@ export default function App() {
             {runtime || '本地'}
           </span>
           <button className="help-btn" title="使用手册" onClick={() => setManualOpen(true)}>?</button>
+          <button
+            className={`presence-pill ${presenceOffline ? 'off' : 'on'}`}
+            title={presenceOffline ? '当前离线，点击恢复在线' : '当前在线，点击设为离线'}
+            onClick={() => void togglePresence()}
+          >
+            <i />
+            {presenceOffline ? '离线' : '在线'}
+          </button>
         </div>
         <div className="title-actions" style={{ marginRight: isElectron ? 140 : 0 }}>
           {updateInfo?.hasUpdate && (
