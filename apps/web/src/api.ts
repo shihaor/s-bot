@@ -477,6 +477,138 @@ export async function probeModel(id: string): Promise<{
   return body.data;
 }
 
+/* ---------- GitLab ---------- */
+
+export interface GlProject { id: string; path: string; name: string; webUrl: string; defaultBranch: string }
+export interface GlMr {
+  iid: number; title: string; state: string; author: string; sourceBranch: string; targetBranch: string;
+  webUrl: string; updatedAt: string; sha: string; draft: boolean;
+}
+export interface GlDiffFile {
+  oldPath: string; newPath: string; newFile: boolean; deletedFile: boolean; renamedFile: boolean; diff: string;
+}
+export interface GlMessage {
+  id: string; kind: string; title: string; body: string; url: string;
+  projectId: string; projectName: string; mrIid: number | null; unread: boolean; createdAt: number;
+}
+export interface GlLink {
+  conversationId: string; projectId: string; projectPath: string; projectName: string; branch: string; createdAt: number;
+}
+
+export async function fetchGitlabStatus(): Promise<{ configured: boolean; baseUrl: string; unread: number }> {
+  const r = await getJson<{ data: { configured: boolean; baseUrl: string; unread: number } }>('/api/gitlab/status');
+  return r.data;
+}
+
+export async function testGitlab(): Promise<{ ok: boolean; username: string; name: string }> {
+  const res = await apiFetch('/api/gitlab/test', { method: 'POST' });
+  const body = (await res.json().catch(() => ({}))) as { data?: any; error?: string };
+  if (!res.ok || !body.data) throw new Error(body.error || '连接失败');
+  return body.data;
+}
+
+export async function searchGitlabProjects(search: string): Promise<GlProject[]> {
+  const r = await getJson<{ data: GlProject[] }>(`/api/gitlab/projects?search=${encodeURIComponent(search)}`);
+  return r.data;
+}
+
+export async function fetchGitlabLink(conversationId: string): Promise<GlLink | null> {
+  const r = await getJson<{ data: GlLink | null }>(`/api/gitlab/link/${encodeURIComponent(conversationId)}`);
+  return r.data;
+}
+
+export async function bindGitlabRepo(conversationId: string, projectPath: string, branch?: string): Promise<{ project: GlProject; link: GlLink }> {
+  const res = await apiFetch('/api/gitlab/link', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ conversationId, projectPath, branch }),
+  });
+  const body = (await res.json().catch(() => ({}))) as { data?: any; error?: string };
+  if (!res.ok || !body.data) throw new Error(body.error || '绑定失败');
+  return body.data;
+}
+
+export async function unbindGitlabRepo(conversationId: string): Promise<void> {
+  await apiFetch(`/api/gitlab/link/${encodeURIComponent(conversationId)}`, { method: 'DELETE' });
+}
+
+export async function fetchGitlabBranches(projectId: string): Promise<Array<{ name: string; default: boolean; commit: string }>> {
+  const r = await getJson<{ data: Array<{ name: string; default: boolean; commit: string }> }>(`/api/gitlab/branches?projectId=${encodeURIComponent(projectId)}`);
+  return r.data;
+}
+
+export async function fetchGitlabCommits(projectId: string, ref: string, page = 1): Promise<Array<{
+  id: string; shortId: string; title: string; author: string; createdAt: string; webUrl: string;
+}>> {
+  const r = await getJson<{ data: any[] }>(`/api/gitlab/commits?projectId=${encodeURIComponent(projectId)}&ref=${encodeURIComponent(ref)}&page=${page}`);
+  return r.data;
+}
+
+export async function fetchGitlabMrs(projectId: string, state = 'opened'): Promise<GlMr[]> {
+  const r = await getJson<{ data: GlMr[] }>(`/api/gitlab/mrs?projectId=${encodeURIComponent(projectId)}&state=${encodeURIComponent(state)}`);
+  return r.data;
+}
+
+export async function fetchGitlabMr(projectId: string, iid: number): Promise<{ mr: GlMr; files: GlDiffFile[] }> {
+  const r = await getJson<{ data: { mr: GlMr; files: GlDiffFile[] } }>(`/api/gitlab/mr?projectId=${encodeURIComponent(projectId)}&iid=${iid}`);
+  return r.data;
+}
+
+export async function reviewGitlabMr(input: { projectId: string; iid: number; post?: boolean; modelId?: string }): Promise<{
+  report: string; posted: boolean; noteUrl: string; messageId: string; files: number; model: string;
+}> {
+  const res = await apiFetch('/api/gitlab/mr/review', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(input),
+  });
+  const body = (await res.json().catch(() => ({}))) as { data?: any; error?: string };
+  if (!res.ok || !body.data) throw new Error(body.error || '审查失败');
+  return body.data;
+}
+
+export async function postGitlabMrStatus(input: { projectId: string; iid: number; state: string; name?: string; description?: string }): Promise<void> {
+  const res = await apiFetch('/api/gitlab/mr/status', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(input),
+  });
+  if (!res.ok) {
+    const body = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(body.error || '回写测试结果失败');
+  }
+}
+
+export async function fetchGitlabMessages(): Promise<GlMessage[]> {
+  const r = await getJson<{ data: GlMessage[] }>('/api/gitlab/messages');
+  return r.data;
+}
+
+export async function readGitlabMessages(input: { id?: string; all?: boolean }): Promise<{ unread: number }> {
+  const res = await apiFetch('/api/gitlab/messages/read', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(input),
+  });
+  const body = (await res.json().catch(() => ({}))) as { data?: { unread: number } };
+  return body.data ?? { unread: 0 };
+}
+
+export async function syncGitlab(): Promise<{ added: number; unread: number; errors: string[] }> {
+  const res = await apiFetch('/api/gitlab/sync', { method: 'POST' });
+  const body = (await res.json().catch(() => ({}))) as { data?: any; error?: string };
+  if (!res.ok || !body.data) throw new Error(body.error || '同步失败');
+  return body.data;
+}
+
+export async function linkTaskMr(taskId: string, url: string, title: string): Promise<void> {
+  await apiFetch(`/api/tasks/${taskId}/mr`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ url, title }),
+  });
+}
+
 export async function fetchModelIds(baseUrl: string, apiKey: string): Promise<string[]> {
   const res = await apiFetch('/api/models/fetch-list', {
     method: 'POST',
@@ -1020,6 +1152,8 @@ export interface AppSettingsData {
   browserMcpCommand: string;
   browserMcpDir: string;
   browserPath: string;
+  gitlabBaseUrl: string;
+  gitlabToken: string;
 }
 
 export async function fetchSettings(): Promise<AppSettingsData> {

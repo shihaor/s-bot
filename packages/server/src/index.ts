@@ -75,6 +75,17 @@ import {
   updateTask,
   addUsageEvent,
   usageTotals,
+  getGitlabLink,
+  listGitlabLinks,
+  saveGitlabLink,
+  removeGitlabLink,
+  addGitlabMessage,
+  listGitlabMessages,
+  gitlabUnreadCount,
+  markGitlabMessageRead,
+  markAllGitlabMessagesRead,
+  hasGitlabMessage,
+  setTaskMr,
   conversationWorkspaceDir,
   setConversationWorkspaceDir,
   resetAgentSessions,
@@ -116,6 +127,10 @@ import { reporterStatus, reportToCenter, startReporter } from './sbotCenter.js';
 import { browserToolkitInfo, ensureBrowserMcpStarted, openBrowserDir } from './browserMcp.js';
 import { browserKitInstallState, browserKitStatus, installBrowserKit } from './browserKit.js';
 import { ensureGitBaseline, listTree, originalFile, readWorkspaceFile, safeRel, workspaceChanges } from './workspace.js';
+import {
+  diffToPrompt, getMr, getMrDiff, getProject, gitlabConfigured, listBranches, listCommits, listMrs,
+  postMrNote, searchProjects, setCommitStatus,
+} from './gitlab.js';
 import { generateAgentKeyPair, runSshCommand, testSshConnection } from './sshTest.js';
 import { installOffice, officeInstallState, officeStatus } from './office.js';
 import { downloadCloudAgent, listCloudTerminals, viewCloudTerminal } from './cloud.js';
@@ -516,6 +531,8 @@ app.patch('/api/settings', async (c) => {
     browserMcpCommand: typeof b?.browserMcpCommand === 'string' ? b.browserMcpCommand.trim() : undefined,
     browserMcpDir: typeof b?.browserMcpDir === 'string' ? b.browserMcpDir.trim() : undefined,
     browserPath: typeof b?.browserPath === 'string' ? b.browserPath.trim() : undefined,
+    gitlabBaseUrl: typeof b?.gitlabBaseUrl === 'string' ? b.gitlabBaseUrl.trim() : undefined,
+    gitlabToken: typeof b?.gitlabToken === 'string' ? b.gitlabToken.trim() : undefined,
   });
   if (b?.browserEnabled !== undefined || b?.browserMcpCommand !== undefined || b?.browserMcpDir !== undefined || b?.browserPath !== undefined) {
     restartSidecar();
@@ -4797,6 +4814,248 @@ app.get('/api/artifacts/:convId/:file', (c) => {
   c.header('Content-Security-Policy', "sandbox allow-scripts allow-forms allow-popups");
   c.header('Cache-Control', 'no-store');
   return c.html(readFileSync(path, 'utf8'));
+});
+
+/** ---------- GitLab 集成 ---------- */
+
+app.get('/api/gitlab/status', (c) => {
+  const s = getSettings();
+  return c.json({ data: { configured: gitlabConfigured(), baseUrl: s.gitlabBaseUrl, unread: gitlabUnreadCount() } });
+});
+
+app.post('/api/gitlab/test', async (c) => {
+  try {
+    const r = await (await fetch(`${getSettings().gitlabBaseUrl.replace(/\/+$/, '')}/api/v4/user`, {
+      headers: { 'PRIVATE-TOKEN': getSettings().gitlabToken },
+      signal: AbortSignal.timeout(15000),
+    })).json();
+    return c.json({ data: { ok: true, username: r?.username ?? '', name: r?.name ?? '' } });
+  } catch (e) {
+    return c.json({ error: String((e as Error).message ?? e) }, 502);
+  }
+});
+
+app.get('/api/gitlab/projects', async (c) => {
+  try {
+    return c.json({ data: await searchProjects(String(c.req.query('search') ?? '')) });
+  } catch (e) {
+    return c.json({ error: String((e as Error).message ?? e) }, 502);
+  }
+});
+
+app.get('/api/gitlab/link/:conversationId', (c) => c.json({ data: getGitlabLink(c.req.param('conversationId')) }));
+app.get('/api/gitlab/links', (c) => c.json({ data: listGitlabLinks() }));
+
+app.post('/api/gitlab/link', async (c) => {
+  const b = await c.req.json().catch(() => ({} as any));
+  const conversationId = String(b?.conversationId ?? '').trim();
+  const projectPath = String(b?.projectPath ?? b?.projectId ?? '').trim();
+  if (!conversationId || !projectPath) return c.json({ error: 'conversationId / projectPath required' }, 400);
+  try {
+    const project = await getProject(projectPath);
+    saveGitlabLink({
+      conversationId,
+      projectId: project.id,
+      projectPath: project.path,
+      projectName: project.name,
+      branch: String(b?.branch ?? project.defaultBranch ?? ''),
+    });
+    broadcast('gitlab', { action: 'link', conversationId });
+    return c.json({ data: { project, link: getGitlabLink(conversationId) } }, 201);
+  } catch (e) {
+    return c.json({ error: String((e as Error).message ?? e) }, 502);
+  }
+});
+
+app.delete('/api/gitlab/link/:conversationId', (c) => {
+  removeGitlabLink(c.req.param('conversationId'));
+  broadcast('gitlab', { action: 'unlink', conversationId: c.req.param('conversationId') });
+  return c.json({ data: { ok: true } });
+});
+
+app.get('/api/gitlab/branches', async (c) => {
+  try {
+    return c.json({ data: await listBranches(String(c.req.query('projectId') ?? '')) });
+  } catch (e) {
+    return c.json({ error: String((e as Error).message ?? e) }, 502);
+  }
+});
+
+app.get('/api/gitlab/commits', async (c) => {
+  try {
+    return c.json({
+      data: await listCommits(
+        String(c.req.query('projectId') ?? ''),
+        String(c.req.query('ref') ?? ''),
+        Math.max(1, Number(c.req.query('page') ?? 1) || 1),
+      ),
+    });
+  } catch (e) {
+    return c.json({ error: String((e as Error).message ?? e) }, 502);
+  }
+});
+
+app.get('/api/gitlab/mrs', async (c) => {
+  try {
+    return c.json({ data: await listMrs(String(c.req.query('projectId') ?? ''), String(c.req.query('state') ?? 'opened')) });
+  } catch (e) {
+    return c.json({ error: String((e as Error).message ?? e) }, 502);
+  }
+});
+
+app.get('/api/gitlab/mr', async (c) => {
+  try {
+    const projectId = String(c.req.query('projectId') ?? '');
+    const iid = Number(c.req.query('iid') ?? 0);
+    if (!projectId || !iid) return c.json({ error: 'projectId / iid required' }, 400);
+    const [mr, files] = await Promise.all([getMr(projectId, iid), getMrDiff(projectId, iid)]);
+    return c.json({ data: { mr, files } });
+  } catch (e) {
+    return c.json({ error: String((e as Error).message ?? e) }, 502);
+  }
+});
+
+/** MR 自动审查：模型读 diff 出报告，可选择回写评论 */
+app.post('/api/gitlab/mr/review', async (c) => {
+  const b = await c.req.json().catch(() => ({} as any));
+  const projectId = String(b?.projectId ?? '');
+  const iid = Number(b?.iid ?? 0);
+  const post = b?.post !== false;
+  if (!projectId || !iid) return c.json({ error: 'projectId / iid required' }, 400);
+  try {
+    const [mr, files] = await Promise.all([getMr(projectId, iid), getMrDiff(projectId, iid)]);
+    if (!files.length) return c.json({ error: '这个 MR 没有 diff（可能已合并或没有变更）' }, 400);
+    const cfg = (b?.modelId ? getModel(String(b.modelId)) : null) ?? getDefaultModel();
+    if (!cfg || !/^https?:/i.test(cfg.baseUrl) || !cfg.apiKey) {
+      return c.json({ error: '需要一个可直连的模型（OpenAI 兼容地址 + API Key）来做审查' }, 400);
+    }
+    const diff = diffToPrompt(files);
+    const report = await completeChat(
+      { baseUrl: cfg.baseUrl, apiKey: cfg.apiKey, model: cfg.model },
+      [
+        {
+          role: 'system',
+          content: [
+            '你是严格但务实的资深代码评审。只根据给出的 diff 评审，不要编造没出现的代码。',
+            '输出 Markdown，结构固定：',
+            '## 结论（可合并 / 需修改后合并 / 不建议合并）',
+            '## 必须修改（逐条，带文件与行号线索）',
+            '## 建议修改',
+            '## 风险点（安全、并发、事务、兼容性、性能）',
+            '## 测试建议',
+            '中文回答，简洁，避免空话。',
+          ].join('\n'),
+        },
+        {
+          role: 'user',
+          content: `MR !${iid}：${mr.title}\n${mr.sourceBranch} → ${mr.targetBranch}，作者 ${mr.author}，共 ${files.length} 个文件。\n\n${diff}`,
+        },
+      ],
+      { temperature: 0.2, maxTokens: 2200 },
+    );
+
+    let posted = false;
+    let noteUrl = '';
+    if (post) {
+      const note = await postMrNote(projectId, iid, `## S-BOT 自动评审\n\n${report.slice(0, 12000)}\n\n---\n由 S-BOT 生成，仅供参考。`);
+      posted = true;
+      noteUrl = note.url;
+    }
+
+    const msg = addGitlabMessage({
+      kind: 'review',
+      title: `MR !${iid} 评审完成：${mr.title}`,
+      body: report,
+      url: mr.webUrl,
+      projectId,
+      projectName: '',
+      mrIid: iid,
+    });
+    broadcast('gitlab', { action: 'message', id: msg.id });
+    return c.json({ data: { report, posted, noteUrl, messageId: msg.id, files: files.length, model: cfg.name } });
+  } catch (e) {
+    return c.json({ error: String((e as Error).message ?? e) }, 502);
+  }
+});
+
+/** 测试结果回传：给 MR 的 head commit 写一条 commit status */
+app.post('/api/gitlab/mr/status', async (c) => {
+  const b = await c.req.json().catch(() => ({} as any));
+  const projectId = String(b?.projectId ?? '');
+  const iid = Number(b?.iid ?? 0);
+  const state = String(b?.state ?? 'success');
+  if (!projectId || !iid) return c.json({ error: 'projectId / iid required' }, 400);
+  try {
+    const mr = await getMr(projectId, iid);
+    if (!mr.sha) return c.json({ error: '拿不到 MR 的 head commit' }, 400);
+    await setCommitStatus(projectId, mr.sha, {
+      state: state as 'pending' | 'running' | 'success' | 'failed' | 'canceled',
+      name: String(b?.name ?? 'sbot-test'),
+      description: String(b?.description ?? ''),
+      targetUrl: String(b?.targetUrl ?? mr.webUrl),
+    });
+    const msg = addGitlabMessage({
+      kind: 'test',
+      title: `MR !${iid} 测试结果：${state}`,
+      body: String(b?.description ?? ''),
+      url: mr.webUrl,
+      projectId,
+      mrIid: iid,
+    });
+    broadcast('gitlab', { action: 'message', id: msg.id });
+    return c.json({ data: { ok: true, messageId: msg.id } });
+  } catch (e) {
+    return c.json({ error: String((e as Error).message ?? e) }, 502);
+  }
+});
+
+app.get('/api/gitlab/messages', (c) => c.json({ data: listGitlabMessages() }));
+
+app.post('/api/gitlab/messages/read', async (c) => {
+  const b = await c.req.json().catch(() => ({} as any));
+  if (b?.all === true) markAllGitlabMessagesRead();
+  else if (b?.id) markGitlabMessageRead(String(b.id));
+  return c.json({ data: { unread: gitlabUnreadCount() } });
+});
+
+/** 同步已绑定仓库的 MR，新出现的 MR 生成一条通知 */
+app.post('/api/gitlab/sync', async (c) => {
+  const links = listGitlabLinks();
+  let added = 0;
+  const errors: string[] = [];
+  for (const link of links) {
+    try {
+      const mrs = await listMrs(link.projectId, 'opened');
+      for (const mr of mrs) {
+        const id = `glm_${link.projectId}_${mr.iid}_${mr.updatedAt}`;
+        if (hasGitlabMessage(id)) continue;
+        addGitlabMessage({
+          id,
+          kind: 'mr',
+          title: `MR !${mr.iid} ${mr.title}`,
+          body: `${mr.author}：${mr.sourceBranch} → ${mr.targetBranch}${mr.draft ? '\n（草稿）' : ''}`,
+          url: mr.webUrl,
+          projectId: link.projectId,
+          projectName: link.projectName,
+          mrIid: mr.iid,
+        });
+        added += 1;
+      }
+    } catch (e) {
+      errors.push(`${link.projectName || link.projectPath}: ${String((e as Error).message ?? e)}`);
+    }
+  }
+  if (added) broadcast('gitlab', { action: 'sync', added });
+  return c.json({ data: { added, unread: gitlabUnreadCount(), errors } });
+});
+
+/** 任务关联 MR */
+app.post('/api/tasks/:id/mr', async (c) => {
+  const id = c.req.param('id');
+  if (!getTask(id)) return c.json({ error: 'task not found' }, 404);
+  const b = await c.req.json().catch(() => ({} as any));
+  setTaskMr(id, String(b?.url ?? ''), String(b?.title ?? ''));
+  return c.json({ data: getTask(id) });
 });
 
 /** ---------- 会话工作区（代码面板） ---------- */

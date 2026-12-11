@@ -485,6 +485,124 @@ export function usageTotals(since: number): Array<{ modelId: string; model: stri
   }
 }
 
+/* ---------- GitLab：仓库绑定 / 通知 ---------- */
+
+export interface GitlabLink {
+  conversationId: string;
+  projectId: string;
+  projectPath: string;
+  projectName: string;
+  branch: string;
+  createdAt: number;
+}
+
+export function getGitlabLink(conversationId: string): GitlabLink | null {
+  const r = db.prepare('SELECT * FROM gitlab_links WHERE conversation_id = ?').get(conversationId) as any;
+  if (!r) return null;
+  return {
+    conversationId: r.conversation_id,
+    projectId: r.project_id,
+    projectPath: r.project_path,
+    projectName: r.project_name ?? '',
+    branch: r.branch ?? '',
+    createdAt: r.created_at,
+  };
+}
+
+export function listGitlabLinks(): GitlabLink[] {
+  return (db.prepare('SELECT * FROM gitlab_links ORDER BY created_at DESC').all() as any[]).map((r) => ({
+    conversationId: r.conversation_id,
+    projectId: r.project_id,
+    projectPath: r.project_path,
+    projectName: r.project_name ?? '',
+    branch: r.branch ?? '',
+    createdAt: r.created_at,
+  }));
+}
+
+export function saveGitlabLink(input: { conversationId: string; projectId: string; projectPath: string; projectName?: string; branch?: string }): void {
+  db.prepare(
+    `INSERT INTO gitlab_links (conversation_id, project_id, project_path, project_name, branch, created_at)
+     VALUES (?, ?, ?, ?, ?, ?)
+     ON CONFLICT(conversation_id) DO UPDATE SET project_id = excluded.project_id, project_path = excluded.project_path,
+       project_name = excluded.project_name, branch = excluded.branch`,
+  ).run(input.conversationId, input.projectId, input.projectPath, input.projectName ?? '', input.branch ?? '', Date.now());
+}
+
+export function removeGitlabLink(conversationId: string): void {
+  db.prepare('DELETE FROM gitlab_links WHERE conversation_id = ?').run(conversationId);
+}
+
+export interface GitlabMessage {
+  id: string;
+  kind: string;
+  title: string;
+  body: string;
+  url: string;
+  projectId: string;
+  projectName: string;
+  mrIid: number | null;
+  unread: boolean;
+  createdAt: number;
+}
+
+function mapGitlabMessage(r: any): GitlabMessage {
+  return {
+    id: r.id,
+    kind: r.kind,
+    title: r.title,
+    body: r.body ?? '',
+    url: r.url ?? '',
+    projectId: r.project_id ?? '',
+    projectName: r.project_name ?? '',
+    mrIid: r.mr_iid ?? null,
+    unread: !!r.unread,
+    createdAt: r.created_at,
+  };
+}
+
+export function addGitlabMessage(input: {
+  id?: string;
+  kind: string;
+  title: string;
+  body?: string;
+  url?: string;
+  projectId?: string;
+  projectName?: string;
+  mrIid?: number | null;
+}): GitlabMessage {
+  const id = input.id ?? `glm_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+  db.prepare(
+    'INSERT OR REPLACE INTO gitlab_messages (id, kind, title, body, url, project_id, project_name, mr_iid, unread, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?)',
+  ).run(id, input.kind, input.title, input.body ?? '', input.url ?? '', input.projectId ?? '', input.projectName ?? '', input.mrIid ?? null, Date.now());
+  return mapGitlabMessage(db.prepare('SELECT * FROM gitlab_messages WHERE id = ?').get(id));
+}
+
+export function listGitlabMessages(limit = 100): GitlabMessage[] {
+  return (db.prepare('SELECT * FROM gitlab_messages ORDER BY created_at DESC LIMIT ?').all(limit) as any[]).map(mapGitlabMessage);
+}
+
+export function gitlabUnreadCount(): number {
+  const r = db.prepare('SELECT count(*) AS c FROM gitlab_messages WHERE unread = 1').get() as { c: number };
+  return r.c;
+}
+
+export function markGitlabMessageRead(id: string): void {
+  db.prepare('UPDATE gitlab_messages SET unread = 0 WHERE id = ?').run(id);
+}
+
+export function markAllGitlabMessagesRead(): void {
+  db.prepare('UPDATE gitlab_messages SET unread = 0').run();
+}
+
+export function hasGitlabMessage(id: string): boolean {
+  return !!db.prepare('SELECT 1 FROM gitlab_messages WHERE id = ?').get(id);
+}
+
+export function setTaskMr(id: string, url: string, title: string): void {
+  db.prepare('UPDATE tasks SET mr_url = ?, mr_title = ? WHERE id = ?').run(url, title, id);
+}
+
 export function deleteModel(id: string): void {
   db.prepare('DELETE FROM models WHERE id = ?').run(id);
   db.prepare('UPDATE agents SET model_id = NULL WHERE model_id = ?').run(id);
@@ -894,6 +1012,10 @@ export interface AppSettings {
   browserPath: string;
   /** 是否启用 Office 工具（docx/pptx） */
   officeEnabled: boolean;
+  /** GitLab 地址（如 http://gitlab.local） */
+  gitlabBaseUrl: string;
+  /** GitLab Access Token（PRIVATE-TOKEN） */
+  gitlabToken: string;
 }
 
 export const DEFAULT_OPENCODE_URL = 'http://10.201.1.19:80/artifactory/installer/opencode/OpenCode.zip';
@@ -966,6 +1088,8 @@ export function getSettings(): AppSettings {
     browserMcpDir: map.browser_mcp_dir ?? '',
     browserPath: map.browser_path ?? '',
     officeEnabled: map.office_enabled === '1' || map.office_enabled === 'true',
+    gitlabBaseUrl: map.gitlab_base_url ?? '',
+    gitlabToken: map.gitlab_token ?? '',
   };
 }
 
@@ -990,6 +1114,8 @@ export function saveSettings(next: Partial<AppSettings>): void {
   if (next.browserMcpDir !== undefined) stmt.run('browser_mcp_dir', next.browserMcpDir);
   if (next.browserPath !== undefined) stmt.run('browser_path', next.browserPath);
   if (next.officeEnabled !== undefined) stmt.run('office_enabled', next.officeEnabled ? '1' : '0');
+  if (next.gitlabBaseUrl !== undefined) stmt.run('gitlab_base_url', next.gitlabBaseUrl);
+  if (next.gitlabToken !== undefined) stmt.run('gitlab_token', next.gitlabToken);
 }
 
 /* ---------- 会话维护 ---------- */

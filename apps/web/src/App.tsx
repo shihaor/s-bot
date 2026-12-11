@@ -84,6 +84,7 @@ const LabPage = lazy(() => import('./LabPage'));
 /** 代码面板带着 Monaco，按需加载，别拖慢首屏 */
 const CodePanel = lazy(() => import('./CodePanel').then((m) => ({ default: m.CodePanel })));
 const ModelTopology = lazy(() => import('./ModelTopology').then((m) => ({ default: m.ModelTopology })));
+const GitLabPage = lazy(() => import('./GitLabPage').then((m) => ({ default: m.GitLabPage })));
 import SettingsPage from './SettingsPage';
 import WorkflowEditor from './WorkflowEditor';
 import WorkflowCoach from './WorkflowCoach';
@@ -747,7 +748,7 @@ export default function App() {
   const [runtime, setRuntime] = useState('');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
-  const [view, setView] = useState<'chat' | 'home' | 'agents' | 'skills' | 'models' | 'lab' | 'servers' | 'network' | 'cloud' | 'settings'>('chat');
+  const [view, setView] = useState<'chat' | 'home' | 'agents' | 'skills' | 'models' | 'gitlab' | 'lab' | 'servers' | 'network' | 'cloud' | 'settings'>('chat');
   const [toast, setToast] = useState('');
   const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; conv: Conversation } | null>(null);
   /** 有新版本时右上角出现的更新入口 */
@@ -3105,6 +3106,9 @@ export default function App() {
           <button className={`rail-btn ${view === 'cloud' ? 'active' : ''}`} title="云端终端" onClick={() => setView('cloud')}>
             <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><path d="M7 18h10a4 4 0 0 0 .6-7.96A6 6 0 0 0 6 9.5 4.5 4.5 0 0 0 7 18z" /><path d="M12 11v5M9.8 13.2 12 11l2.2 2.2" /></svg>
           </button>
+          <button className={`rail-btn ${view === 'gitlab' ? 'active' : ''}`} title="GitLab 消息" onClick={() => setView('gitlab')}>
+            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><path d="M18 8a6 6 0 1 0-12 0c0 6-2 7-2 7h16s-2-1-2-7" /><path d="M10.3 20a2 2 0 0 0 3.4 0" /></svg>
+          </button>
           <div className="spacer" />
           <button
             className={`rail-btn ${view === 'settings' ? 'active' : ''}`}
@@ -3123,7 +3127,7 @@ export default function App() {
 
         <aside
           className="sidebar"
-          style={{ display: view === 'agents' || view === 'skills' || view === 'models' || view === 'lab' || view === 'servers' || view === 'network' || view === 'cloud' || view === 'settings' ? 'none' : 'flex' }}
+          style={{ display: view === 'agents' || view === 'skills' || view === 'models' || view === 'gitlab' || view === 'lab' || view === 'servers' || view === 'network' || view === 'cloud' || view === 'settings' ? 'none' : 'flex' }}
         >
           <div className="side-head">
             <h1>消息</h1>
@@ -3501,6 +3505,10 @@ export default function App() {
           ) : view === 'models' ? (
             <Suspense fallback={<div className="page model-page"><div className="mt-empty">正在加载模型拓扑…</div></div>}>
               <ModelTopology onToast={showToast} />
+            </Suspense>
+          ) : view === 'gitlab' ? (
+            <Suspense fallback={<div className="page gl-page"><div className="mt-empty">正在加载 GitLab…</div></div>}>
+              <GitLabPage onToast={showToast} conversation={active ? { id: active.id, title: active.title } : null} />
             </Suspense>
           ) : view === 'cloud' ? (
             <CloudPage onToast={showToast} onSynced={() => { void fetchAgents().then(setAgents).catch(() => { /* ignore */ }); }} />

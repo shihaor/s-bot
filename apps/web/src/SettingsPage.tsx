@@ -31,6 +31,7 @@ import {
   fetchOpencodeStatus,
   fetchSettings,
   fetchSbotReportStatus,
+  testGitlab,
   installOpencodeRuntime,
   openOpencodeDataDir,
   patchSettings,
@@ -158,6 +159,11 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onConfirm 
   const [sbotUrl, setSbotUrl] = useState('');
   const [sbotBusy, setSbotBusy] = useState(false);
   const [sbotStatus, setSbotStatus] = useState<SbotReportStatus | null>(null);
+  /* ---- GitLab ---- */
+  const [glUrl, setGlUrl] = useState('');
+  const [glToken, setGlToken] = useState('');
+  const [glBusy, setGlBusy] = useState(false);
+  const [glStatus, setGlStatus] = useState<string>('');
   /* ---- 浏览器操作（Playwright MCP） ---- */
   const [browserEnabled, setBrowserEnabled] = useState(false);
   const [browserCmd, setBrowserCmd] = useState('');
@@ -287,6 +293,8 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onConfirm 
       setMmUrl(s.mattermostUrl ?? '');
       setMmToken(s.mattermostToken ?? '');
       setSbotUrl(s.sbotCenterUrl ?? '');
+      setGlUrl(s.gitlabBaseUrl ?? '');
+      setGlToken(s.gitlabToken ?? '');
       setBrowserEnabled(s.browserEnabled === true);
       setBrowserCmd(s.browserMcpCommand ?? '');
       setBrowserDir(s.browserMcpDir ?? '');
@@ -1187,6 +1195,48 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onConfirm 
         {updateInfo?.error && (
           <p className="sub" style={{ margin: '8px 0 0', color: 'var(--warn)' }}>{updateInfo.error}</p>
         )}
+      </div>
+
+      <div className="set-card">
+        <div className="card-head">
+          <div>
+            <h3>GitLab</h3>
+            <p className="sub" style={{ marginBottom: 0 }}>
+              配置 GitLab 地址和 Access Token 后，可以在「GitLab 消息」页绑定仓库、看分支提交和 MR、自动审查并回写评论/测试结果。
+            </p>
+          </div>
+        </div>
+        <label className="field">
+          <span>GitLab 地址</span>
+          <input className="input" value={glUrl} onChange={(e) => setGlUrl(e.target.value)} placeholder="http://gitlab.example.com" />
+        </label>
+        <label className="field">
+          <span>Access Token（需要 api 权限）</span>
+          <input className="input" type="password" value={glToken} onChange={(e) => setGlToken(e.target.value)} placeholder="glpat-..." />
+        </label>
+        <div className="settings-actions">
+          <button
+            className="btn primary"
+            disabled={glBusy}
+            onClick={async () => {
+              setGlBusy(true);
+              setGlStatus('');
+              try {
+                await patchSettings({ gitlabBaseUrl: glUrl.trim(), gitlabToken: glToken.trim() });
+                const r = await testGitlab();
+                setGlStatus(`连接成功：${r.name || r.username}`);
+                onToast('GitLab 配置已保存');
+              } catch (e) {
+                setGlStatus(String((e as Error).message ?? e));
+              } finally {
+                setGlBusy(false);
+              }
+            }}
+          >
+            {glBusy ? '保存中…' : '保存并测试连接'}
+          </button>
+          {glStatus && <span className="sub" style={{ margin: 0 }}>{glStatus}</span>}
+        </div>
       </div>
 
       <div className="set-card">

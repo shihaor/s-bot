@@ -185,6 +185,32 @@ ensureColumn('models', 'output_price', 'output_price REAL NOT NULL DEFAULT 0');
 ensureColumn('agents', 'route_mode', "route_mode TEXT NOT NULL DEFAULT 'bound'");
 
 db.exec(`
+CREATE TABLE IF NOT EXISTS gitlab_links (
+  conversation_id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL,
+  project_path TEXT NOT NULL,
+  project_name TEXT NOT NULL DEFAULT '',
+  branch TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS gitlab_messages (
+  id TEXT PRIMARY KEY,
+  kind TEXT NOT NULL DEFAULT 'mr',
+  title TEXT NOT NULL,
+  body TEXT NOT NULL DEFAULT '',
+  url TEXT NOT NULL DEFAULT '',
+  project_id TEXT NOT NULL DEFAULT '',
+  project_name TEXT NOT NULL DEFAULT '',
+  mr_iid INTEGER,
+  unread INTEGER NOT NULL DEFAULT 1,
+  created_at INTEGER NOT NULL
+);
+`);
+
+ensureColumn('tasks', 'mr_url', "mr_url TEXT NOT NULL DEFAULT ''");
+ensureColumn('tasks', 'mr_title', "mr_title TEXT NOT NULL DEFAULT ''");
+
+db.exec(`
 CREATE TABLE IF NOT EXISTS usage_events (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   model_id TEXT NOT NULL DEFAULT '',
