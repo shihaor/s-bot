@@ -59,7 +59,8 @@ export function ModelTopology({
   const [data, setData] = useState<TopologyData | null>(null);
   const [loading, setLoading] = useState(true);
   const [filter, setFilter] = useState<'all' | TopologyNode['kind']>('all');
-  const [selectedId, setSelectedId] = useState<string>('client');
+  const [query, setQuery] = useState('');
+  const [selectedId, setSelectedId] = useState<string | null>(null);
   const [pos, setPos] = useState<Record<string, { x: number; y: number }>>({});
   const [size, setSize] = useState({ w: 900, h: 560 });
   const [tip, setTip] = useState<{ x: number; y: number; node: TopologyNode } | null>(null);
@@ -121,8 +122,8 @@ export function ModelTopology({
     };
     const client = data.nodes.find((n) => n.id === 'client');
     if (client) place(client, size.w * 0.5, size.h * 0.44);
-    models.forEach((n, i) => place(n, size.w * 0.16, size.h * ((i + 1) / (models.length + 1))));
-    services.forEach((n, i) => place(n, size.w * 0.84, size.h * ((i + 1) / (services.length + 1))));
+    models.forEach((n, i) => place(n, size.w * 0.84, size.h * ((i + 1) / (models.length + 1))));
+    services.forEach((n, i) => place(n, size.w * 0.16, size.h * ((i + 1) / (services.length + 1))));
     if (lanNode) place(lanNode, size.w * 0.5, size.h * 0.87);
     setPos(next);
   }, [data, size.w, size.h]);
@@ -158,12 +159,26 @@ export function ModelTopology({
     };
   }, []);
 
-  const visible = useMemo(
-    () => (data?.nodes ?? []).filter((n) => filter === 'all' || n.kind === filter),
-    [data, filter],
-  );
+  const visible = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return (data?.nodes ?? []).filter((n) => {
+      if (filter !== 'all' && n.kind !== filter) return false;
+      if (!q) return true;
+      if (n.id === 'client') return true;
+      return [n.name, n.sub, n.address, n.detail].filter(Boolean).join(' ').toLowerCase().includes(q);
+    });
+  }, [data, filter, query]);
   const selected = data?.nodes.find((n) => n.id === selectedId) ?? null;
   const client = data?.nodes.find((n) => n.id === 'client');
+
+  // 数据流向：模型/数据类服务是「把数据送回客户端」，工具类基础设施是「客户端发起调用」；
+  // 局域网同事是双向的。
+  const directionOf = (n: TopologyNode): 'in' | 'out' | 'both' => {
+    if (n.id === 'lan') return 'both';
+    if (n.kind === 'model') return 'in';
+    if (['ragflow', 'gitlab', 'mattermost', 'center'].includes(n.id)) return 'in';
+    return 'out';
+  };
 
   async function probeModelNode(n: TopologyNode) {
     const id = String(n.meta.modelId ?? '');
@@ -203,6 +218,7 @@ export function ModelTopology({
           </p>
         </div>
         <div className="topo-tools">
+          <input className="topo-search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="搜索节点（名称 / 地址）" />
           {(['all', 'model', 'service', 'data', 'infra'] as const).map((k) => (
             <button key={k} className={filter === k ? 'on' : ''} onClick={() => setFilter(k)}>
               {k === 'all' ? '全部' : KIND_TEXT[k]}
@@ -213,20 +229,34 @@ export function ModelTopology({
       </div>
 
       <div className="topo-layout">
-        <div className="topo-canvas" ref={canvasRef}>
+        <div className="topo-canvas" ref={canvasRef} onClick={(e) => { if (e.target === e.currentTarget) setSelectedId(null); }}>
           <div className="topo-grid" />
-          <div className="topo-hint">拖拽节点可调整位置 · 悬浮看摘要 · 点击看详情</div>
+          <div className="topo-hint">拖拽节点可调整位置 · 悬浮看摘要 · 点击看详情；光带方向：模型/数据服务 → 客户端，工具类由客户端发起</div>
           <svg className="topo-links" width={size.w} height={size.h}>
+            <defs>
+              <marker id="topo-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                <path d="M 0 0 L 10 5 L 0 10 z" fill="#7fb6e8" />
+              </marker>
+            </defs>
             {client && pos.client && visible.filter((n) => n.id !== 'client').map((n) => {
               const a = pos.client!;
               const b = pos[n.id];
               if (!b) return null;
               const mx = (a.x + b.x) / 2;
-              const d = `M ${a.x} ${a.y} C ${mx} ${a.y}, ${mx} ${b.y}, ${b.x} ${b.y}`;
+              const out = `M ${a.x} ${a.y} C ${mx} ${a.y}, ${mx} ${b.y}, ${b.x} ${b.y}`;
+              const back = `M ${b.x} ${b.y} C ${mx} ${b.y}, ${mx} ${a.y}, ${a.x} ${a.y}`;
+              const dir = directionOf(n);
+              const dim = selectedId && n.id !== selectedId ? ' dim' : '';
+              const main = dir === 'in' ? back : out;
               return (
                 <g key={n.id}>
-                  <path className={`topo-edge ${n.status}`} d={d} />
-                  {n.status === 'online' && <path className="topo-flow" d={d} />}
+                  <path
+                    className={`topo-edge ${n.status}${dim}`}
+                    d={main}
+                    markerEnd={n.status === 'online' ? 'url(#topo-arrow)' : undefined}
+                  />
+                  {n.status === 'online' && <path className={`topo-flow ${dir}${dim}`} d={main} />}
+                  {dir === 'both' && <path className={`topo-edge ${n.status} in${dim}`} d={back} />}
                 </g>
               );
             })}
@@ -238,7 +268,7 @@ export function ModelTopology({
             return (
               <div
                 key={n.id}
-                className={`topo-node ${n.status} ${n.id === 'client' ? 'core' : ''} ${selectedId === n.id ? 'sel' : ''}`}
+                className={`topo-node ${n.status} ${n.id === 'client' ? 'core' : ''} ${selectedId === n.id ? 'sel' : ''} ${selectedId && n.id !== selectedId ? 'dim' : ''}`}
                 style={{ left: p.x, top: p.y }}
                 onPointerDown={(e) => {
                   const el = canvasRef.current;
@@ -247,7 +277,7 @@ export function ModelTopology({
                   const r = el.getBoundingClientRect();
                   dragRef.current = { id: n.id, dx: e.clientX - r.left - p.x, dy: e.clientY - r.top - p.y, moved: false };
                 }}
-                onClick={() => setSelectedId(n.id)}
+                onClick={(e) => { e.stopPropagation(); setSelectedId(n.id); }}
                 onMouseEnter={(e) => setTip({ x: e.clientX, y: e.clientY, node: n })}
                 onMouseMove={(e) => setTip((prev) => (prev?.node.id === n.id ? { ...prev, x: e.clientX, y: e.clientY } : prev))}
                 onMouseLeave={() => setTip(null)}

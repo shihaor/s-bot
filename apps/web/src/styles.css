@@ -1982,3 +1982,15 @@ html { transition: background-color 0.16s ease, color 0.16s ease; }
 .gl-markdown th, .gl-markdown td { border: 1px solid var(--border-soft); padding: 4px 8px; text-align: left; }
 .gl-markdown blockquote { margin: 6px 0; padding-left: 10px; border-left: 2px solid var(--border); color: var(--text-faint); }
 .gl-task-sheet { width: min(680px, 94vw); }
+
+
+/* 拓扑：搜索 / 选中淡化 / 流向配色 / 同事列表滚动 */
+.topo-search { height: 30px; min-width: 190px; padding: 0 10px; border-radius: 8px; border: 1px solid var(--border-soft); background: var(--bg-soft); color: var(--text); font-family: inherit; font-size: 11.5px; outline: none; }
+.topo-search:focus { border-color: rgba(77,155,255,0.5); }
+.topo-search::placeholder { color: var(--text-faint); }
+.topo-node.dim { opacity: 0.3; filter: saturate(0.45); }
+.topo-edge.dim { opacity: 0.1; }
+.topo-flow.dim { opacity: 0.06; }
+.topo-edge.in { stroke: rgba(110,231,180,0.4); }
+.topo-flow.in { stroke: #9ef0c8; }
+.topo-peers { max-height: 340px; overflow: auto; padding-right: 2px; }

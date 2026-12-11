@@ -2242,7 +2242,7 @@ app.get('/api/topology', async (c) => {
       address: center.target || '未配置', meta: { lastReportAt: center.lastReportAt, explicit: center.explicit },
     }),
     node({
-      id: 'lan', name: '局域网同事', sub: 'P2P / LAN', kind: 'service',
+      id: 'lan', name: '局域网同事', sub: `P2P / LAN · ${peers.length} 人在线`, kind: 'service',
       status: peers.length > 0 ? 'online' : 'warn', icon: 'lan',
       detail: peers.length > 0 ? `发现 ${peers.length} 个在线同事，可互相发消息、传文件。` : '暂时没发现同事（可手动添加 IP）。',
       address: `${peers.length} 个在线`,
