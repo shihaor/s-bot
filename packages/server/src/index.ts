@@ -2242,7 +2242,11 @@ app.get('/api/topology', async (c) => {
       id: 'lan', name: '局域网同事', sub: 'P2P / LAN', kind: 'service',
       status: peers.length > 0 ? 'online' : 'warn', icon: 'lan',
       detail: peers.length > 0 ? `发现 ${peers.length} 个在线同事，可互相发消息、传文件。` : '暂时没发现同事（可手动添加 IP）。',
-      address: `${peers.length} 个在线`, meta: { peers: peers.length },
+      address: `${peers.length} 个在线`,
+      meta: {
+        peers: peers.length,
+        peerList: peers.map((p) => ({ id: p.id, name: p.name, role: p.role ?? '', host: p.host, port: p.port, color: p.color, initial: p.initial })),
+      },
     }),
     ...models.map((m) => {
       const u = usageByModel.get(m.id);

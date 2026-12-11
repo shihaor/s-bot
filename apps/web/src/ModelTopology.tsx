@@ -47,7 +47,15 @@ function Glyph({ icon }: { icon: string }) {
   return <svg viewBox="0 0 24 24" {...common}><path d="M12 2.6 14.5 9l6.5 2.4-6.5 2.4L12 20.4 9.5 13.8 3 11.4 9.5 9z" /><circle cx="12" cy="11.4" r="1.8" /></svg>;
 }
 
-export function ModelTopology({ onToast, onOpenSettings }: { onToast: (msg: string) => void; onOpenSettings?: () => void }) {
+export function ModelTopology({
+  onToast,
+  onOpenSettings,
+  onOpenPeer,
+}: {
+  onToast: (msg: string) => void;
+  onOpenSettings?: () => void;
+  onOpenPeer?: (peer: { id: string; name: string; role?: string; host: string; port: number; color?: string; initial?: string }) => void;
+}) {
   const [data, setData] = useState<TopologyData | null>(null);
   const [loading, setLoading] = useState(true);
   const [filter, setFilter] = useState<'all' | TopologyNode['kind']>('all');
@@ -93,34 +101,29 @@ export function ModelTopology({ onToast, onOpenSettings }: { onToast: (msg: stri
     return () => ro.disconnect();
   }, []);
 
-  // 默认布局：客户端在左侧中间，其他节点排两列；用户拖过的用本地缓存
+  // 默认布局：模型在客户端左边、其他服务在右边、同事在下边；用户拖过的用本地缓存
   useEffect(() => {
     if (!data) return;
     let saved: Record<string, { x: number; y: number }> = {};
-    try { saved = JSON.parse(localStorage.getItem('sbot.topo.pos') ?? '{}'); } catch { saved = {}; }
+    try { saved = JSON.parse(localStorage.getItem('sbot.topo.pos.v2') ?? '{}'); } catch { saved = {}; }
     const next: Record<string, { x: number; y: number }> = {};
     const others = data.nodes.filter((n) => n.id !== 'client');
-    const cols = Math.min(2, Math.max(1, Math.floor(others.length / 4) + 1));
-    const perCol = Math.ceil(others.length / cols);
-    data.nodes.forEach((n) => {
+    const models = others.filter((n) => n.kind === 'model');
+    const services = others.filter((n) => n.kind !== 'model' && n.id !== 'lan');
+    const lanNode = others.find((n) => n.id === 'lan');
+    const place = (n: TopologyNode, x: number, y: number) => {
       const s = saved[n.id];
       if (s && Number.isFinite(s.x) && Number.isFinite(s.y)) {
         next[n.id] = { x: Math.min(size.w - 60, Math.max(60, s.x)), y: Math.min(size.h - 50, Math.max(50, s.y)) };
-        return;
+      } else {
+        next[n.id] = { x, y };
       }
-      if (n.id === 'client') {
-        next[n.id] = { x: Math.max(110, size.w * 0.2), y: size.h * 0.5 };
-        return;
-      }
-      const idx = others.findIndex((x) => x.id === n.id);
-      const col = Math.floor(idx / perCol);
-      const row = idx % perCol;
-      const x = size.w * (0.5 + (col * 0.28) / Math.max(1, cols - 1 || 1));
-      next[n.id] = {
-        x: Math.min(size.w - 70, Math.max(80, x)),
-        y: size.h * ((row + 1) / (perCol + 1)),
-      };
-    });
+    };
+    const client = data.nodes.find((n) => n.id === 'client');
+    if (client) place(client, size.w * 0.5, size.h * 0.44);
+    models.forEach((n, i) => place(n, size.w * 0.16, size.h * ((i + 1) / (models.length + 1))));
+    services.forEach((n, i) => place(n, size.w * 0.84, size.h * ((i + 1) / (services.length + 1))));
+    if (lanNode) place(lanNode, size.w * 0.5, size.h * 0.87);
     setPos(next);
   }, [data, size.w, size.h]);
 
@@ -142,7 +145,7 @@ export function ModelTopology({ onToast, onOpenSettings }: { onToast: (msg: stri
       if (!d) return;
       if (d.moved) {
         setPos((prev) => {
-          try { localStorage.setItem('sbot.topo.pos', JSON.stringify(prev)); } catch { /* ignore */ }
+          try { localStorage.setItem('sbot.topo.pos.v2', JSON.stringify(prev)); } catch { /* ignore */ }
           return prev;
         });
       }
@@ -282,6 +285,23 @@ export function ModelTopology({ onToast, onOpenSettings }: { onToast: (msg: stri
               <div className="topo-kv"><span>状态</span><b className={`topo-status ${selected.status}`}>● {STATUS_TEXT[selected.status]}</b></div>
               {selected.address && <div className="topo-kv"><span>地址</span><b title={selected.address}>{selected.address}</b></div>}
               <div className="topo-desc">{selected.detail}</div>
+              {selected.id === 'lan' && (
+                <div className="topo-peers">
+                  {((selected.meta.peerList as Array<{ id: string; name: string; role?: string; host: string; port: number; color?: string; initial?: string }>) ?? []).length === 0 ? (
+                    <div className="sub">暂时没有发现同事，可以在左侧「找同事」里手动添加 IP。</div>
+                  ) : (
+                    (selected.meta.peerList as Array<{ id: string; name: string; role?: string; host: string; port: number; color?: string; initial?: string }>).map((p) => (
+                      <div key={p.id} className="topo-peer">
+                        <div className="topo-peer-main">
+                          <div className="nm">{p.name}</div>
+                          <div className="ip">{p.host}:{p.port}{p.role ? ` · ${p.role}` : ''}</div>
+                        </div>
+                        <button className="btn" onClick={() => onOpenPeer?.(p)}>去聊天</button>
+                      </div>
+                    ))
+                  )}
+                </div>
+              )}
               {selected.kind === 'model' && (
                 <>
                   <div className="topo-kv"><span>模型</span><b>{String(selected.meta.model ?? '')}</b></div>

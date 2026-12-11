@@ -3552,7 +3552,20 @@ export default function App() {
             <NetworkPage onToast={showToast} />
           ) : view === 'models' ? (
             <Suspense fallback={<div className="page model-page"><div className="mt-empty">正在加载模型拓扑…</div></div>}>
-              <ModelTopology onToast={showToast} onOpenSettings={() => setView('settings')} />
+              <ModelTopology
+                onToast={showToast}
+                onOpenSettings={() => setView('settings')}
+                onOpenPeer={(p) => void openLanPeerDm({
+                  id: p.id,
+                  name: p.name,
+                  role: p.role ?? '',
+                  host: p.host,
+                  port: p.port,
+                  color: p.color ?? '#5B8CFF',
+                  initial: p.initial ?? p.name.slice(0, 1),
+                  lastSeen: Date.now(),
+                })}
+              />
             </Suspense>
           ) : view === 'gitlab' ? (
             <Suspense fallback={<div className="page gl-page"><div className="mt-empty">正在加载 GitLab…</div></div>}>

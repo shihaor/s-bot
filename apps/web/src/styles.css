@@ -1955,3 +1955,11 @@ html { transition: background-color 0.16s ease, color 0.16s ease; }
 .topo-legend i.online { background: #3ddc97; }
 .topo-legend i.warn { background: #f2b04d; }
 .topo-legend i.offline { background: #6b7280; }
+
+
+/* 拓扑里的同事列表 */
+.topo-peers { display: flex; flex-direction: column; gap: 6px; }
+.topo-peer { display: flex; align-items: center; gap: 8px; padding: 7px 9px; border: 1px solid var(--border-soft); border-radius: 8px; background: var(--bg-soft); }
+.topo-peer-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.topo-peer-main .nm { font-size: 12px; color: var(--text); }
+.topo-peer-main .ip { font-size: 10.5px; color: var(--text-faint); font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
