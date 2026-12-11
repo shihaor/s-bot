@@ -3134,7 +3134,7 @@ export default function App() {
           <button className={`rail-btn ${view === 'skills' ? 'active' : ''}`} title="技能" onClick={() => setView('skills')}>
             <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><path d="M13 2 4.5 13.5H11l-1 8.5 8.5-11.5H12z" /></svg>
           </button>
-          <button className={`rail-btn ${view === 'models' ? 'active' : ''}`} title="模型拓扑" onClick={() => setView('models')}>
+          <button className={`rail-btn ${view === 'models' ? 'active' : ''}`} title="连接拓扑" onClick={() => setView('models')}>
             <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
               <circle cx="5" cy="6" r="2.2" /><circle cx="5" cy="18" r="2.2" /><circle cx="19" cy="12" r="2.4" />
               <path d="M7.2 6h5.2a2 2 0 0 1 2 2v1.6M7.2 18h5.2a2 2 0 0 0 2-2v-1.6" />
@@ -3552,7 +3552,7 @@ export default function App() {
             <NetworkPage onToast={showToast} />
           ) : view === 'models' ? (
             <Suspense fallback={<div className="page model-page"><div className="mt-empty">正在加载模型拓扑…</div></div>}>
-              <ModelTopology onToast={showToast} />
+              <ModelTopology onToast={showToast} onOpenSettings={() => setView('settings')} />
             </Suspense>
           ) : view === 'gitlab' ? (
             <Suspense fallback={<div className="page gl-page"><div className="mt-empty">正在加载 GitLab…</div></div>}>

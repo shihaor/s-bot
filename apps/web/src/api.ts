@@ -464,6 +464,29 @@ export async function fetchUsageSummary(days = 30): Promise<UsageSummary> {
   return r.data;
 }
 
+export interface TopologyNode {
+  id: string;
+  name: string;
+  sub: string;
+  kind: 'infra' | 'model' | 'service' | 'data';
+  status: 'online' | 'warn' | 'offline';
+  icon: string;
+  detail: string;
+  address?: string;
+  meta: Record<string, unknown>;
+}
+
+export interface TopologyData {
+  nodes: TopologyNode[];
+  generatedAt: number;
+  summary: { online: number; warn: number; offline: number };
+}
+
+export async function fetchTopology(refresh = false): Promise<TopologyData> {
+  const r = await getJson<{ data: TopologyData }>(`/api/topology${refresh ? '?refresh=1' : ''}`);
+  return r.data;
+}
+
 export async function probeModel(id: string): Promise<{
   latencyMs: number;
   toolsOk: boolean;

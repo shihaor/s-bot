@@ -2153,6 +2153,133 @@ app.get('/api/usage/summary', async (c) => {
 });
 
 /** 轻量测评模型：延迟 + 工具调用格式，顺便把上下文长度/价格标签写进 meta */
+/** ---------- 连接拓扑（客户端 → 各服务/模型） ---------- */
+
+let topologyCache: { at: number; data: unknown } | null = null;
+
+app.get('/api/topology', async (c) => {
+  const force = c.req.query('refresh') === '1';
+  if (!force && topologyCache && Date.now() - topologyCache.at < 20_000) {
+    return c.json({ data: topologyCache.data });
+  }
+
+  const s = getSettings();
+  const withTimeout = <T,>(p: Promise<T>, ms: number): Promise<T | null> =>
+    Promise.race([p.catch(() => null), new Promise<null>((res) => setTimeout(() => res(null), ms))]);
+
+  const [mm, rf] = await Promise.all([
+    withTimeout(getMattermostStatus(), 3000),
+    s.ragflowBaseUrl && s.ragflowApiKey ? withTimeout(ragflowStatus(), 4000) : Promise.resolve(null),
+  ]);
+
+  const engine = getOpencodeStatus();
+  const office = officeStatus();
+  const browser = browserKitStatus();
+  const center = reporterStatus();
+  const peers = getLanPeers();
+  const models = listModels();
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+  const usageByModel = new Map(usageTotals(today.getTime()).map((u) => [u.modelId, u]));
+
+  const node = (input: {
+    id: string; name: string; sub: string; kind: 'infra' | 'model' | 'service' | 'data';
+    status: 'online' | 'warn' | 'offline';
+    icon: string; detail: string; address?: string; meta?: Record<string, unknown>;
+  }) => ({ ...input, meta: input.meta ?? {} });
+
+  const nodes = [
+    node({
+      id: 'client', name: 'S-BOT 客户端', sub: 'CLIENT APP', kind: 'infra', status: 'online', icon: 'client',
+      detail: '本地客户端，按设置面板里的连接配置发起模型与工具调用。',
+      address: '本机', meta: { version: process.env.SBOT_APP_VERSION ?? '', agents: listAgents().length, conversations: listConversations().length },
+    }),
+    node({
+      id: 'engine', name: '执行引擎', sub: 'OPENCODE', kind: 'infra',
+      status: engine.available ? (engine.running ? 'online' : 'warn') : 'offline', icon: 'engine',
+      detail: engine.error || (engine.running ? '引擎正在运行，可读写文件、跑命令。' : '引擎已就绪，收到第一条消息时启动。'),
+      address: engine.version ? `v${engine.version}` : '未检测到',
+      meta: { running: !!engine.running, bin: engine.bin ?? '' },
+    }),
+    node({
+      id: 'browser', name: '浏览器插件', sub: 'PLAYWRIGHT MCP', kind: 'service',
+      status: s.browserEnabled && browser.kitReady ? 'online' : s.browserEnabled ? 'warn' : 'offline', icon: 'browser',
+      detail: browser.kitReady ? '离线包已解压，智能体可使用浏览器工具。' : '还没加载离线包，去设置里点「加载浏览器插件」。',
+      address: browser.dir || '未解压', meta: { enabled: s.browserEnabled, kitReady: browser.kitReady },
+    }),
+    node({
+      id: 'office', name: 'Office 工具', sub: 'DOCX / PPTX', kind: 'service',
+      status: office.enabled && office.pluginReady && office.pythonReady && office.venvReady && office.skillReady ? 'online' : office.enabled ? 'warn' : 'offline', icon: 'office',
+      detail: office.pluginReady && office.pythonReady ? 'Python 环境和插件已就绪，可读写 Word/PPT。' : '还没安装，去设置里点「加载并安装」。',
+      address: office.enabled ? '已启用' : '未启用', meta: { pythonReady: office.pythonReady, venvReady: office.venvReady, pluginReady: office.pluginReady },
+    }),
+    node({
+      id: 'ragflow', name: 'RAGFlow 知识库', sub: 'KNOWLEDGE BASE', kind: 'data',
+      status: rf ? (rf.ok ? 'online' : 'warn') : (s.ragflowBaseUrl && s.ragflowApiKey ? 'warn' : 'offline'), icon: 'ragflow',
+      detail: rf?.ok ? `连接正常，已启用 ${s.ragflowEnabledKbs.length} 个知识库。` : (rf?.error || (s.ragflowBaseUrl ? '已配置地址，等待连接测试。' : '未配置 RAGFlow 地址。')),
+      address: s.ragflowBaseUrl || '未配置',
+      meta: { configured: !!(s.ragflowBaseUrl && s.ragflowApiKey), datasets: rf?.datasets ?? s.ragflowEnabledKbs.length },
+    }),
+    node({
+      id: 'gitlab', name: 'GitLab', sub: 'CODE / MR', kind: 'service',
+      status: gitlabConfigured() ? 'online' : 'offline', icon: 'gitlab',
+      detail: gitlabConfigured() ? '已配置地址和 Token，可绑定仓库、审查 MR。' : '未配置 GitLab 地址或 Access Token。',
+      address: s.gitlabBaseUrl || '未配置', meta: { configured: gitlabConfigured() },
+    }),
+    node({
+      id: 'mattermost', name: 'Mattermost', sub: 'CHAT', kind: 'service',
+      status: mm ? (mm.configured ? (mm.ok ? 'online' : 'warn') : 'offline') : 'warn', icon: 'mattermost',
+      detail: mm?.configured ? (mm.ok ? `已连接：${mm.bot?.name ?? mm.bot?.username ?? ''}` : '已配置但连接失败。') : '未配置，当前使用本地模拟。',
+      address: mm?.url ?? s.mattermostUrl ?? '未配置', meta: { configured: !!mm?.configured, ok: !!mm?.ok },
+    }),
+    node({
+      id: 'center', name: '技术组件中心', sub: 'S-BOT CENTER', kind: 'service',
+      status: center.lastError ? 'warn' : (center.lastReportAt && Date.now() - center.lastReportAt < 60_000 ? 'online' : 'warn'), icon: 'center',
+      detail: center.lastError ? `上报失败：${center.lastError}` : (center.lastReportAt ? '最近一次上报正常。' : '还没上报过。'),
+      address: center.target || '未配置', meta: { lastReportAt: center.lastReportAt, explicit: center.explicit },
+    }),
+    node({
+      id: 'lan', name: '局域网同事', sub: 'P2P / LAN', kind: 'service',
+      status: peers.length > 0 ? 'online' : 'warn', icon: 'lan',
+      detail: peers.length > 0 ? `发现 ${peers.length} 个在线同事，可互相发消息、传文件。` : '暂时没发现同事（可手动添加 IP）。',
+      address: `${peers.length} 个在线`, meta: { peers: peers.length },
+    }),
+    ...models.map((m) => {
+      const u = usageByModel.get(m.id);
+      const configured = m.baseUrl === 'opencode://' ? true : !!(m.baseUrl.trim() && m.apiKey.trim());
+      return node({
+        id: `model:${m.id}`, name: m.name, sub: 'MODEL', kind: 'model',
+        status: configured ? (m.meta?.toolsOk === false ? 'warn' : 'online') : 'offline',
+        icon: /deepseek/i.test(m.model) ? 'deepseek' : /qwen|qwq|tongyi/i.test(m.model) ? 'qwen' : 'model',
+        detail: configured ? `${m.model}${m.isDefault ? ' · 默认模型' : ''}` : '缺少 API Key 或地址',
+        address: m.baseUrl.replace(/\/+$/, ''),
+        meta: {
+          modelId: m.id,
+          isDefault: m.isDefault,
+          model: m.model,
+          latencyMs: m.meta?.latencyMs ?? null,
+          toolsOk: m.meta?.toolsOk ?? null,
+          contextWindow: m.meta?.contextWindow ?? null,
+          todayTokens: (u?.tokensIn ?? 0) + (u?.tokensOut ?? 0),
+          todayCost: u?.cost ?? 0,
+        },
+      });
+    }),
+  ];
+
+  const data = {
+    nodes,
+    generatedAt: Date.now(),
+    summary: {
+      online: nodes.filter((n) => n.status === 'online').length,
+      warn: nodes.filter((n) => n.status === 'warn').length,
+      offline: nodes.filter((n) => n.status === 'offline').length,
+    },
+  };
+  topologyCache = { at: Date.now(), data };
+  return c.json({ data });
+});
+
 app.post('/api/models/:id/probe', async (c) => {
   const id = c.req.param('id');
   const model = getModel(id);

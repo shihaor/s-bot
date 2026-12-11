@@ -1,50 +1,69 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import type { Agent, ModelInfo } from '@sbot/shared';
-import { fetchAgents, fetchModels, fetchUsageSummary, probeModel, setDefaultModel, type UsageModelRow, type UsageSummary } from './api';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { TopologyData, TopologyNode } from './api';
+import { fetchTopology, probeModel, setDefaultModel } from './api';
+import gitlabIcon from './icons/gitlab.svg';
+import mattermostIcon from './icons/mattermost.svg';
+import ragflowIcon from './icons/ragflow.svg';
+import qwenIcon from './icons/qwen.svg';
+import deepseekIcon from './icons/deepseek.svg';
 
 /**
- * 模型拓扑：左边是客户端，右边是已连接的模型；
- * 悬浮模型看元数据和用量，可以测评、设为默认；下面是智能体的绑定/自动路由情况。
+ * 连接拓扑：以客户端为中心，展示设置面板里配置的各服务/模型连接情况。
+ * 节点可拖动（位置存本地），悬浮看摘要，点击在右侧看详情。
  */
 
-function fmtNum(n: number): string {
-  if (n >= 1e6) return `${(n / 1e6).toFixed(2)}M`;
-  if (n >= 1e3) return `${(n / 1e3).toFixed(1)}k`;
-  return String(Math.round(n));
-}
-
-function fmtCost(n: number): string {
-  if (!n) return '$0';
-  if (n < 0.01) return `$${n.toFixed(4)}`;
-  return `$${n.toFixed(2)}`;
-}
-
-const TAG_LABEL: Record<string, string> = {
-  code: '代码',
-  tools: '工具调用',
-  fast: '快',
-  zh: '中文',
-  long: '长上下文',
+const ICONS: Record<string, string> = {
+  gitlab: gitlabIcon,
+  mattermost: mattermostIcon,
+  ragflow: ragflowIcon,
+  qwen: qwenIcon,
+  deepseek: deepseekIcon,
 };
 
-export function ModelTopology({ onToast }: { onToast: (msg: string) => void }) {
-  const [models, setModels] = useState<ModelInfo[]>([]);
-  const [usage, setUsage] = useState<UsageSummary | null>(null);
-  const [agents, setAgents] = useState<Agent[]>([]);
-  const [hover, setHover] = useState<{ id: string; x: number; y: number } | null>(null);
-  const [busy, setBusy] = useState<string | null>(null);
-  const [loading, setLoading] = useState(true);
+const STATUS_TEXT: Record<TopologyNode['status'], string> = { online: '在线', warn: '待配置 / 异常', offline: '未连接' };
+const KIND_TEXT: Record<TopologyNode['kind'], string> = { infra: '基础设施', model: '模型服务', service: '外部服务', data: '数据 / 知识库' };
 
-  const load = useCallback(async () => {
+function Glyph({ icon }: { icon: string }) {
+  if (ICONS[icon]) return <img className="topo-img" src={ICONS[icon]} alt="" />;
+  const common = { fill: 'none', stroke: 'currentColor', strokeWidth: 1.6, strokeLinecap: 'round' as const, strokeLinejoin: 'round' as const };
+  if (icon === 'client') {
+    return <svg viewBox="0 0 24 24" {...common}><rect x="3" y="4" width="18" height="13" rx="2" /><path d="M8 21h8m-4-4v4M7 9h10M7 12h6" /></svg>;
+  }
+  if (icon === 'engine') {
+    return <svg viewBox="0 0 24 24" {...common}><circle cx="12" cy="12" r="3" /><path d="M12 2v3m0 14v3M2 12h3m14 0h3M5 5l2 2m10 10 2 2M19 5l-2 2M7 17l-2 2" /></svg>;
+  }
+  if (icon === 'browser') {
+    return <svg viewBox="0 0 24 24" {...common}><circle cx="12" cy="12" r="9" /><path d="M3 9h18M3 15h18M12 3c2.5 2.6 3.8 5.7 3.8 9S14.5 18.4 12 21c-2.5-2.6-3.8-5.7-3.8-9S9.5 5.6 12 3z" /></svg>;
+  }
+  if (icon === 'office') {
+    return <svg viewBox="0 0 24 24" {...common}><path d="M14 3v5h5" /><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z" /><path d="M9 13h6M9 17h4" /></svg>;
+  }
+  if (icon === 'center') {
+    return <svg viewBox="0 0 24 24" {...common}><circle cx="12" cy="5" r="2.4" /><circle cx="5" cy="18" r="2.4" /><circle cx="19" cy="18" r="2.4" /><path d="M12 7.4v4m0 0-5 5m5-5 5 5" /></svg>;
+  }
+  if (icon === 'lan') {
+    return <svg viewBox="0 0 24 24" {...common}><circle cx="12" cy="12" r="2.2" /><circle cx="4" cy="6" r="1.8" /><circle cx="20" cy="6" r="1.8" /><circle cx="4" cy="18" r="1.8" /><circle cx="20" cy="18" r="1.8" /><path d="m5.6 7.2 4.6 3.6m8.2-3.6-4.6 3.6M5.6 16.8l4.6-3.6m8.2 3.6-4.6-3.6" /></svg>;
+  }
+  return <svg viewBox="0 0 24 24" {...common}><path d="M12 2.6 14.5 9l6.5 2.4-6.5 2.4L12 20.4 9.5 13.8 3 11.4 9.5 9z" /><circle cx="12" cy="11.4" r="1.8" /></svg>;
+}
+
+export function ModelTopology({ onToast, onOpenSettings }: { onToast: (msg: string) => void; onOpenSettings?: () => void }) {
+  const [data, setData] = useState<TopologyData | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [filter, setFilter] = useState<'all' | TopologyNode['kind']>('all');
+  const [selectedId, setSelectedId] = useState<string>('client');
+  const [pos, setPos] = useState<Record<string, { x: number; y: number }>>({});
+  const [size, setSize] = useState({ w: 900, h: 560 });
+  const [tip, setTip] = useState<{ x: number; y: number; node: TopologyNode } | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+
+  const canvasRef = useRef<HTMLDivElement | null>(null);
+  const dragRef = useRef<{ id: string; dx: number; dy: number; moved: boolean } | null>(null);
+
+  const load = useCallback(async (refresh = false) => {
     try {
-      const [ms, us, ag] = await Promise.all([
-        fetchModels(),
-        fetchUsageSummary(30).catch(() => null),
-        fetchAgents().catch(() => [] as Agent[]),
-      ]);
-      setModels(ms);
-      if (us) setUsage(us);
-      setAgents(ag);
+      const d = await fetchTopology(refresh);
+      setData(d);
     } catch (e) {
       onToast(String((e as Error).message ?? e));
     } finally {
@@ -52,34 +71,105 @@ export function ModelTopology({ onToast }: { onToast: (msg: string) => void }) {
     }
   }, [onToast]);
 
-  useEffect(() => { void load(); }, [load]);
+  useEffect(() => { void load(true); }, [load]);
 
-  const usageById = useMemo(() => {
-    const m = new Map<string, UsageModelRow>();
-    for (const r of usage?.models ?? []) m.set(r.id, r);
-    return m;
-  }, [usage]);
+  // 定时刷新状态（拓扑是只读视图，20 秒一次足够）
+  useEffect(() => {
+    const timer = window.setInterval(() => { void load(true); }, 20000);
+    return () => window.clearInterval(timer);
+  }, [load]);
 
-  const boundAgents = useMemo(() => {
-    const m = new Map<string, Agent[]>();
-    for (const a of agents) {
-      if (!a.modelId) continue;
-      const list = m.get(a.modelId) ?? [];
-      list.push(a);
-      m.set(a.modelId, list);
-    }
-    return m;
-  }, [agents]);
+  // 画布尺寸
+  useEffect(() => {
+    const el = canvasRef.current;
+    if (!el) return;
+    const apply = () => {
+      const r = el.getBoundingClientRect();
+      if (r.width && r.height) setSize({ w: Math.round(r.width), h: Math.round(r.height) });
+    };
+    apply();
+    const ro = new ResizeObserver(apply);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
 
-  const autoAgents = agents.filter((a) => !a.modelId && a.routeMode === 'auto');
+  // 默认布局：客户端在左侧中间，其他节点排两列；用户拖过的用本地缓存
+  useEffect(() => {
+    if (!data) return;
+    let saved: Record<string, { x: number; y: number }> = {};
+    try { saved = JSON.parse(localStorage.getItem('sbot.topo.pos') ?? '{}'); } catch { saved = {}; }
+    const next: Record<string, { x: number; y: number }> = {};
+    const others = data.nodes.filter((n) => n.id !== 'client');
+    const cols = Math.min(2, Math.max(1, Math.floor(others.length / 4) + 1));
+    const perCol = Math.ceil(others.length / cols);
+    data.nodes.forEach((n) => {
+      const s = saved[n.id];
+      if (s && Number.isFinite(s.x) && Number.isFinite(s.y)) {
+        next[n.id] = { x: Math.min(size.w - 60, Math.max(60, s.x)), y: Math.min(size.h - 50, Math.max(50, s.y)) };
+        return;
+      }
+      if (n.id === 'client') {
+        next[n.id] = { x: Math.max(110, size.w * 0.2), y: size.h * 0.5 };
+        return;
+      }
+      const idx = others.findIndex((x) => x.id === n.id);
+      const col = Math.floor(idx / perCol);
+      const row = idx % perCol;
+      const x = size.w * (0.5 + (col * 0.28) / Math.max(1, cols - 1 || 1));
+      next[n.id] = {
+        x: Math.min(size.w - 70, Math.max(80, x)),
+        y: size.h * ((row + 1) / (perCol + 1)),
+      };
+    });
+    setPos(next);
+  }, [data, size.w, size.h]);
 
-  async function probe(id: string) {
-    setBusy(id);
+  // 拖动
+  useEffect(() => {
+    const move = (e: PointerEvent) => {
+      const d = dragRef.current;
+      const el = canvasRef.current;
+      if (!d || !el) return;
+      const r = el.getBoundingClientRect();
+      const x = Math.min(r.width - 40, Math.max(40, e.clientX - r.left - d.dx));
+      const y = Math.min(r.height - 30, Math.max(30, e.clientY - r.top - d.dy));
+      d.moved = true;
+      setPos((prev) => ({ ...prev, [d.id]: { x, y } }));
+    };
+    const up = () => {
+      const d = dragRef.current;
+      dragRef.current = null;
+      if (!d) return;
+      if (d.moved) {
+        setPos((prev) => {
+          try { localStorage.setItem('sbot.topo.pos', JSON.stringify(prev)); } catch { /* ignore */ }
+          return prev;
+        });
+      }
+    };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up);
+    return () => {
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', up);
+    };
+  }, []);
+
+  const visible = useMemo(
+    () => (data?.nodes ?? []).filter((n) => filter === 'all' || n.kind === filter),
+    [data, filter],
+  );
+  const selected = data?.nodes.find((n) => n.id === selectedId) ?? null;
+  const client = data?.nodes.find((n) => n.id === 'client');
+
+  async function probeModelNode(n: TopologyNode) {
+    const id = String(n.meta.modelId ?? '');
+    if (!id) return;
+    setBusy(n.id);
     try {
       const r = await probeModel(id);
-      const tags = ((r.meta?.tags as string[]) ?? []).map((t) => TAG_LABEL[t] ?? t).join(' / ');
-      onToast(`测评完成：${r.latencyMs}ms，工具调用${r.toolsOk ? '正常' : '不支持'}${tags ? `，标签：${tags}` : ''}`);
-      await load();
+      onToast(`测评完成：${r.latencyMs}ms，工具调用${r.toolsOk ? '正常' : '不支持'}`);
+      await load(true);
     } catch (e) {
       onToast(String((e as Error).message ?? e));
     } finally {
@@ -87,128 +177,140 @@ export function ModelTopology({ onToast }: { onToast: (msg: string) => void }) {
     }
   }
 
-  async function makeDefault(id: string) {
+  async function makeDefault(n: TopologyNode) {
+    const id = String(n.meta.modelId ?? '');
+    if (!id) return;
     try {
       await setDefaultModel(id);
       onToast('已设为默认模型');
-      await load();
+      await load(true);
     } catch (e) {
       onToast(String((e as Error).message ?? e));
     }
   }
 
-  const hovered = hover ? models.find((m) => m.id === hover.id) ?? null : null;
-
   return (
-    <div className="page model-page">
-      <div className="mt-head">
+    <div className="page topo-page">
+      <div className="topo-head">
         <div>
-          <h2>模型拓扑</h2>
+          <h2>连接拓扑</h2>
           <p>
-            共 {models.length} 个模型 · 最近 {usage?.days ?? 30} 天用量 {fmtNum(usage?.totals.tokensIn ?? 0)} 输入 / {fmtNum(usage?.totals.tokensOut ?? 0)} 输出 · 成本 {fmtCost(usage?.totals.cost ?? 0)}
-            {usage && !usage.engine ? '（引擎未运行，仅统计直连用量）' : ''}
+            客户端根据设置面板的连接情况实时展示
+            {data ? ` · ${data.summary.online} 在线 / ${data.summary.warn} 待处理 / ${data.summary.offline} 未连接` : ''}
           </p>
         </div>
-        <div className="mt-actions">
-          <button className="btn" onClick={() => void load()} disabled={loading}>{loading ? '读取中…' : '刷新'}</button>
+        <div className="topo-tools">
+          {(['all', 'model', 'service', 'data', 'infra'] as const).map((k) => (
+            <button key={k} className={filter === k ? 'on' : ''} onClick={() => setFilter(k)}>
+              {k === 'all' ? '全部' : KIND_TEXT[k]}
+            </button>
+          ))}
+          <button className="topo-refresh" disabled={loading} onClick={() => void load(true)}>{loading ? '刷新中…' : '刷新'}</button>
         </div>
       </div>
 
-      <div className="mt-canvas">
-        <div className="mt-client">
-          <div className="mt-client-dot" />
-          <div className="mt-client-name">S-BOT 客户端</div>
-          <div className="mt-client-sub">{agents.length} 个智能体</div>
-          <div className="mt-client-sub">{autoAgents.length} 个自动路由</div>
-        </div>
+      <div className="topo-layout">
+        <div className="topo-canvas" ref={canvasRef}>
+          <div className="topo-grid" />
+          <div className="topo-hint">拖拽节点可调整位置 · 悬浮看摘要 · 点击看详情</div>
+          <svg className="topo-links" width={size.w} height={size.h}>
+            {client && pos.client && visible.filter((n) => n.id !== 'client').map((n) => {
+              const a = pos.client!;
+              const b = pos[n.id];
+              if (!b) return null;
+              const mx = (a.x + b.x) / 2;
+              const d = `M ${a.x} ${a.y} C ${mx} ${a.y}, ${mx} ${b.y}, ${b.x} ${b.y}`;
+              return (
+                <g key={n.id}>
+                  <path className={`topo-edge ${n.status}`} d={d} />
+                  {n.status === 'online' && <path className="topo-flow" d={d} />}
+                </g>
+              );
+            })}
+          </svg>
 
-        <div className="mt-bus" />
-
-        <div className="mt-models">
-          {models.length === 0 && !loading && (
-            <div className="mt-empty">还没有配置模型，去「设置 → 模型服务」添加。</div>
-          )}
-          {models.map((m) => {
-            const u = usageById.get(m.id);
-            const bound = boundAgents.get(m.id) ?? [];
-            const tags = m.meta?.tags ?? [];
+          {visible.map((n) => {
+            const p = pos[n.id];
+            if (!p) return null;
             return (
               <div
-                key={m.id}
-                className={`mt-card ${m.isDefault ? 'default' : ''}`}
-                onMouseEnter={(e) => setHover({ id: m.id, x: e.clientX, y: e.clientY })}
-                onMouseMove={(e) => setHover((prev) => (prev && prev.id === m.id ? { id: m.id, x: e.clientX, y: e.clientY } : prev))}
-                onMouseLeave={() => setHover(null)}
+                key={n.id}
+                className={`topo-node ${n.status} ${n.id === 'client' ? 'core' : ''} ${selectedId === n.id ? 'sel' : ''}`}
+                style={{ left: p.x, top: p.y }}
+                onPointerDown={(e) => {
+                  const el = canvasRef.current;
+                  if (!el) return;
+                  e.preventDefault();
+                  const r = el.getBoundingClientRect();
+                  dragRef.current = { id: n.id, dx: e.clientX - r.left - p.x, dy: e.clientY - r.top - p.y, moved: false };
+                }}
+                onClick={() => setSelectedId(n.id)}
+                onMouseEnter={(e) => setTip({ x: e.clientX, y: e.clientY, node: n })}
+                onMouseMove={(e) => setTip((prev) => (prev?.node.id === n.id ? { ...prev, x: e.clientX, y: e.clientY } : prev))}
+                onMouseLeave={() => setTip(null)}
               >
-                <div className="mt-card-head">
-                  <span className={`mt-dot ${m.meta?.probedAt ? 'ok' : ''}`} />
-                  <b>{m.name}</b>
-                  {m.isDefault && <span className="mt-badge">默认</span>}
-                  {bound.length > 0 && <span className="mt-badge bound">{bound.length} 绑定</span>}
-                </div>
-                <div className="mt-model-id">{m.model}</div>
-                <div className="mt-card-foot">
-                  <span>今日 {fmtNum((u?.todayTokensIn ?? 0) + (u?.todayTokensOut ?? 0))} tok</span>
-                  <span>{fmtCost(u?.todayCost ?? 0)}</span>
-                  {m.meta?.latencyMs ? <span>{m.meta.latencyMs}ms</span> : null}
-                </div>
-                <div className="mt-tags">
-                  {tags.slice(0, 4).map((t) => <span key={t} className="mt-tag">{TAG_LABEL[t] ?? t}</span>)}
-                  {m.tools ? <span className="mt-tag">tools</span> : null}
-                </div>
+                <i className="topo-led" />
+                <div className="topo-glyph"><Glyph icon={n.icon} /></div>
+                <b>{n.name}</b>
+                <small>{n.sub}</small>
               </div>
             );
           })}
-        </div>
-      </div>
 
-      <div className="mt-agents">
-        <h3>智能体路由</h3>
-        <div className="mt-agent-grid">
-          {agents.filter((a) => a.modelId || a.routeMode === 'auto').map((a) => {
-            const m = a.modelId ? models.find((x) => x.id === a.modelId) : null;
-            return (
-              <div key={a.id} className="mt-agent">
-                <span className="nm" style={{ color: a.color }}>{a.name}</span>
-                {m ? <span className="as">强绑定 · {m.name}</span> : <span className="as auto">自动路由</span>}
-              </div>
-            );
-          })}
-          {agents.every((a) => !a.modelId && a.routeMode !== 'auto') && (
-            <div className="mt-empty">所有智能体都跟随默认模型。可以在智能体编辑里绑定模型或勾选「自动路由」。</div>
+          {tip && (
+            <div className="topo-tip" style={{ left: Math.min(tip.x + 16, window.innerWidth - 280), top: Math.min(tip.y + 12, window.innerHeight - 170) }}>
+              <strong>{tip.node.name}</strong>
+              <p>{tip.node.detail}</p>
+              <span className={`topo-status ${tip.node.status}`}>● {STATUS_TEXT[tip.node.status]}</span>
+              {tip.node.address && <em>{tip.node.address}</em>}
+            </div>
           )}
         </div>
-      </div>
 
-      {hovered && hover && (
-        <div
-          className="mt-pop"
-          style={{
-            left: Math.min(hover.x + 16, window.innerWidth - 320),
-            top: Math.min(hover.y + 12, window.innerHeight - 260),
-          }}
-        >
-          <div className="mt-pop-head">
-            <b>{hovered.name}</b>
-            {hovered.isDefault && <span className="mt-badge">默认</span>}
+        <aside className="topo-side">
+          {!selected ? (
+            <div className="mt-empty">选择一个节点查看详情</div>
+          ) : (
+            <>
+              <div className="topo-side-head">
+                <div className={`topo-side-icon ${selected.status}`}><Glyph icon={selected.icon} /></div>
+                <div>
+                  <h3>{selected.name}</h3>
+                  <p>{selected.sub} · {KIND_TEXT[selected.kind]}</p>
+                </div>
+              </div>
+              <div className="topo-kv"><span>状态</span><b className={`topo-status ${selected.status}`}>● {STATUS_TEXT[selected.status]}</b></div>
+              {selected.address && <div className="topo-kv"><span>地址</span><b title={selected.address}>{selected.address}</b></div>}
+              <div className="topo-desc">{selected.detail}</div>
+              {selected.kind === 'model' && (
+                <>
+                  <div className="topo-kv"><span>模型</span><b>{String(selected.meta.model ?? '')}</b></div>
+                  <div className="topo-kv"><span>今日用量</span><b>{Number(selected.meta.todayTokens ?? 0).toLocaleString()} tok</b></div>
+                  <div className="topo-kv"><span>今日成本</span><b>${Number(selected.meta.todayCost ?? 0).toFixed(4)}</b></div>
+                  <div className="topo-kv"><span>延迟</span><b>{selected.meta.latencyMs ? `${selected.meta.latencyMs}ms` : '未测评'}</b></div>
+                  <div className="topo-kv"><span>工具调用</span><b>{selected.meta.toolsOk === null || selected.meta.toolsOk === undefined ? '未测评' : selected.meta.toolsOk ? '支持' : '不支持'}</b></div>
+                  <div className="topo-actions">
+                    <button className="btn" disabled={busy === selected.id} onClick={() => void probeModelNode(selected)}>
+                      {busy === selected.id ? '测评中…' : '测评'}
+                    </button>
+                    {selected.meta.isDefault !== true && <button className="btn" onClick={() => void makeDefault(selected)}>设为默认</button>}
+                  </div>
+                </>
+              )}
+              {selected.kind !== 'model' && onOpenSettings && (
+                <div className="topo-actions">
+                  <button className="btn" onClick={onOpenSettings}>去设置</button>
+                </div>
+              )}
+            </>
+          )}
+          <div className="topo-legend">
+            <span><i className="online" />在线</span>
+            <span><i className="warn" />待配置 / 异常</span>
+            <span><i className="offline" />未连接</span>
           </div>
-          <div className="mt-pop-row"><span>模型</span><code>{hovered.model}</code></div>
-          <div className="mt-pop-row"><span>地址</span><code>{hovered.baseUrl}</code></div>
-          <div className="mt-pop-row"><span>上下文</span><span>{hovered.meta?.contextWindow ? fmtNum(hovered.meta.contextWindow) : '未知'}</span></div>
-          <div className="mt-pop-row"><span>工具调用</span><span>{hovered.meta?.toolsOk === undefined ? '未测评' : hovered.meta.toolsOk ? '支持' : '不支持'}</span></div>
-          <div className="mt-pop-row"><span>延迟</span><span>{hovered.meta?.latencyMs ? `${hovered.meta.latencyMs}ms` : '未测评'}</span></div>
-          <div className="mt-pop-row"><span>今日</span><span>{fmtNum(usageById.get(hovered.id)?.todayTokensIn ?? 0)} 输入 / {fmtNum(usageById.get(hovered.id)?.todayTokensOut ?? 0)} 输出</span></div>
-          <div className="mt-pop-row"><span>30 天</span><span>{fmtNum(usageById.get(hovered.id)?.tokensIn ?? 0)} 输入 / {fmtNum(usageById.get(hovered.id)?.tokensOut ?? 0)} 输出</span></div>
-          <div className="mt-pop-row"><span>成本</span><span>{fmtCost(usageById.get(hovered.id)?.cost ?? 0)}</span></div>
-          <div className="mt-pop-row"><span>绑定智能体</span><span>{(boundAgents.get(hovered.id) ?? []).map((a) => a.name).join('、') || '—'}</span></div>
-          <div className="mt-pop-actions">
-            <button className="btn" disabled={busy === hovered.id} onClick={() => void probe(hovered.id)}>
-              {busy === hovered.id ? '测评中…' : '测评'}
-            </button>
-            {!hovered.isDefault && <button className="btn" onClick={() => void makeDefault(hovered.id)}>设为默认</button>}
-          </div>
-        </div>
-      )}
+        </aside>
+      </div>
     </div>
   );
 }
