@@ -1877,3 +1877,16 @@ html { transition: background-color 0.16s ease, color 0.16s ease; }
 /* 顶栏的在线状态（放在帮助按钮后面） */
 .titlebar .presence-pill { margin-left: 8px; height: 20px; padding: 0 8px; font-size: 10.5px; gap: 5px; }
 .titlebar .presence-pill i { width: 6px; height: 6px; }
+
+
+/* 顶栏里的按钮必须可点（否则会被窗口拖动区吃掉点击） */
+.titlebar .presence-pill,
+.titlebar .help-btn,
+.titlebar .brand .mode { -webkit-app-region: no-drag; }
+.titlebar .presence-pill { cursor: pointer; }
+
+/* 侧栏未读红点 */
+.rail-btn { position: relative; }
+.rail-badge { position: absolute; top: 1px; right: 1px; min-width: 14px; height: 14px; padding: 0 3px; border-radius: 999px; background: #f26d6d; color: #fff; font-size: 9px; line-height: 14px; text-align: center; font-weight: 600; }
+
+.gl-detail-actions { display: flex; gap: 8px; align-items: center; flex: none; }

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Task } from '@sbot/shared';
 import {
   bindGitlabRepo, fetchGitlabBranches, fetchGitlabCommits, fetchGitlabLink, fetchGitlabMessages,
@@ -14,9 +14,13 @@ const timeText = (ts: number) => new Date(ts).toLocaleString('zh-CN', { hour12: 
 export function GitLabPage({
   onToast,
   conversation,
+  tick = 0,
+  onUnread,
 }: {
   onToast: (msg: string) => void;
   conversation: { id: string; title: string } | null;
+  tick?: number;
+  onUnread?: (n: number) => void;
 }) {
   const [tab, setTab] = useState<Tab>('notify');
   const [status, setStatus] = useState<{ configured: boolean; baseUrl: string; unread: number } | null>(null);
@@ -37,6 +41,8 @@ export function GitLabPage({
   const [reportMeta, setReportMeta] = useState('');
   const [tasks, setTasks] = useState<Task[]>([]);
   const [busy, setBusy] = useState<string | null>(null);
+  const unreadRef = useRef(onUnread);
+  useEffect(() => { unreadRef.current = onUnread; }, [onUnread]);
 
   const load = useCallback(async () => {
     try {
@@ -45,6 +51,7 @@ export function GitLabPage({
       if (!st.configured) return;
       const [msgs] = await Promise.all([fetchGitlabMessages().catch(() => [] as GlMessage[])]);
       setMessages(msgs);
+      unreadRef.current?.(msgs.filter((m) => m.unread).length);
       if (conversation) setLink(await fetchGitlabLink(conversation.id).catch(() => null));
       setTasks(await fetchTasks().catch(() => [] as Task[]));
     } catch (e) {
@@ -53,6 +60,18 @@ export function GitLabPage({
   }, [onToast, conversation]);
 
   useEffect(() => { void load(); }, [load]);
+
+  // 其他端/后台操作产生的通知：SSE 事件让 tick 变化，这里重新拉取
+  useEffect(() => {
+    if (!tick) return;
+    void fetchGitlabMessages()
+      .then((msgs) => {
+        setMessages(msgs);
+        unreadRef.current?.(msgs.filter((m) => m.unread).length);
+      })
+      .catch(() => { /* ignore */ });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tick]);
 
   useEffect(() => {
     if (!link) {
@@ -95,8 +114,9 @@ export function GitLabPage({
   async function openMsg(m: GlMessage) {
     setActiveMsg(m.id);
     if (m.unread) {
-      await readGitlabMessages({ id: m.id }).catch(() => null);
+      const r = await readGitlabMessages({ id: m.id }).catch(() => null);
       setMessages((prev) => prev.map((x) => (x.id === m.id ? { ...x, unread: false } : x)));
+      if (r) unreadRef.current?.(r.unread);
     }
   }
 
@@ -129,7 +149,10 @@ export function GitLabPage({
   }
 
   async function openMr(item: GlMr) {
-    if (!link) return;
+    if (!link) {
+      onToast('先在「仓库绑定」里把仓库绑定到当前会话');
+      return;
+    }
     setBusy(`mr:${item.iid}`);
     setReport('');
     try {
@@ -212,7 +235,7 @@ export function GitLabPage({
         </div>
         <div className="gl-actions">
           <button className="btn" disabled={busy === 'sync'} onClick={() => void doSync()}>{busy === 'sync' ? '同步中…' : '同步 MR'}</button>
-          <button className="btn" onClick={() => { void readGitlabMessages({ all: true }).then(() => setMessages((p) => p.map((m) => ({ ...m, unread: false })))); }}>全部已读</button>
+          <button className="btn" onClick={() => { void readGitlabMessages({ all: true }).then(() => { setMessages((p) => p.map((m) => ({ ...m, unread: false }))); unreadRef.current?.(0); }); }}>全部已读</button>
         </div>
       </div>
 
@@ -245,7 +268,21 @@ export function GitLabPage({
               <>
                 <div className="gl-detail-head">
                   <h3>{active.title}</h3>
-                  <a className="btn" href={active.url} target="_blank" rel="noreferrer">打开 GitLab</a>
+                  <div className="gl-detail-actions">
+                    {active.mrIid && link && active.projectId === link.projectId && (
+                      <button
+                        className="btn"
+                        onClick={() => {
+                          setTab('mr');
+                          const found = mrs.find((m) => m.iid === active.mrIid);
+                          if (found) void openMr(found);
+                        }}
+                      >
+                        查看 MR 变更
+                      </button>
+                    )}
+                    <a className="btn" href={active.url} target="_blank" rel="noreferrer">打开 GitLab</a>
+                  </div>
                 </div>
                 <pre className="gl-body">{active.body || '（没有正文）'}</pre>
               </>

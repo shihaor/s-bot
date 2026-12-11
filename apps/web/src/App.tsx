@@ -23,6 +23,7 @@ import {
   fetchAgents,
   fetchConversations,
   fetchHumans,
+  fetchGitlabStatus,
   fetchLanPeers,
   fetchMessages,
   fetchLiveRun,
@@ -882,6 +883,9 @@ export default function App() {
   const [atBottom, setAtBottom] = useState(true);
   /** 手动离线：不发心跳、别人看不到我在线 */
   const [presenceOffline, setPresenceOffline] = useState(false);
+  /** GitLab 通知：tick 变化时页面重新拉取；unread 用于侧栏红点 */
+  const [gitlabTick, setGitlabTick] = useState(0);
+  const [gitlabUnread, setGitlabUnread] = useState(0);
   /** 已经定位过底部的会话（消息加载完成后再定位，避免 activeId 早就设置好但消息晚到） */
   const positionedConv = useRef<string | null>(null);
   /** 屏幕够宽时，在左侧空白处显示对话目录 */
@@ -1062,6 +1066,9 @@ export default function App() {
           void fetchHumans().then(setHumans).catch(() => {});
         } else if (e.type === 'agents') {
           void fetchAgents().then(setAgents).catch(() => {});
+        } else if (e.type === 'gitlab') {
+          setGitlabTick((t) => t + 1);
+          void fetchGitlabStatus().then((s) => setGitlabUnread(s.unread)).catch(() => {});
         } else if (e.type === 'human.wait') {
           const p = e.data as { runId: string; conversationId: string; humanId: string; name: string; role: string; color: string; seconds: number };
           setHumanWait({
@@ -1130,6 +1137,7 @@ export default function App() {
     es.addEventListener('task', onEvent);
     es.addEventListener('presence', onEvent);
     es.addEventListener('agents', onEvent);
+    es.addEventListener('gitlab', onEvent);
     es.addEventListener('human.wait', onEvent);
     es.addEventListener('human.resume', onEvent);
     es.addEventListener('form.ask', onEvent);
@@ -1254,6 +1262,14 @@ export default function App() {
     void fetchSettings()
       .then((s) => setPresenceOffline(s.presenceOffline === true))
       .catch(() => { /* ignore */ });
+  }, []);
+
+  // GitLab 未读数：进页面/定时刷新（SSE 事件也会推）
+  useEffect(() => {
+    const tick = () => void fetchGitlabStatus().then((s) => setGitlabUnread(s.unread)).catch(() => {});
+    tick();
+    const timer = window.setInterval(tick, 30000);
+    return () => window.clearInterval(timer);
   }, []);
 
   async function togglePresence() {
@@ -3138,6 +3154,7 @@ export default function App() {
           </button>
           <button className={`rail-btn ${view === 'gitlab' ? 'active' : ''}`} title="GitLab 消息" onClick={() => setView('gitlab')}>
             <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><path d="M18 8a6 6 0 1 0-12 0c0 6-2 7-2 7h16s-2-1-2-7" /><path d="M10.3 20a2 2 0 0 0 3.4 0" /></svg>
+            {gitlabUnread > 0 && <span className="rail-badge">{gitlabUnread > 9 ? '9+' : gitlabUnread}</span>}
           </button>
           <div className="spacer" />
           <button
@@ -3539,7 +3556,12 @@ export default function App() {
             </Suspense>
           ) : view === 'gitlab' ? (
             <Suspense fallback={<div className="page gl-page"><div className="mt-empty">正在加载 GitLab…</div></div>}>
-              <GitLabPage onToast={showToast} conversation={active ? { id: active.id, title: active.title } : null} />
+              <GitLabPage
+                onToast={showToast}
+                conversation={active ? { id: active.id, title: active.title } : null}
+                tick={gitlabTick}
+                onUnread={(n) => setGitlabUnread(n)}
+              />
             </Suspense>
           ) : view === 'cloud' ? (
             <CloudPage onToast={showToast} onSynced={() => { void fetchAgents().then(setAgents).catch(() => { /* ignore */ }); }} />
