@@ -2321,12 +2321,17 @@ function manifestAgentPatch(m: AgentManifest): Record<string, unknown> {
   };
 }
 
+const withVersionYaml = <T extends { manifest: Record<string, unknown> }>(v: T) => ({
+  ...v,
+  yaml: manifestToYaml(v.manifest as unknown as AgentManifest),
+});
+
 app.get('/api/agents/:id/manifest', (c) => {
   const id = c.req.param('id');
   const agent = getAgent(id);
   if (!agent) return c.json({ error: 'agent not found' }, 404);
   const manifest = manifestFromAgent(agent as unknown as Parameters<typeof manifestFromAgent>[0]);
-  return c.json({ data: { manifest, yaml: manifestToYaml(manifest), versions: listAgentVersions(id) } });
+  return c.json({ data: { manifest, yaml: manifestToYaml(manifest), versions: listAgentVersions(id).map(withVersionYaml) } });
 });
 
 app.put('/api/agents/:id/manifest', async (c) => {
@@ -2352,7 +2357,7 @@ app.put('/api/agents/:id/manifest', async (c) => {
 app.get('/api/agents/:id/versions', (c) => {
   const id = c.req.param('id');
   if (!getAgent(id)) return c.json({ error: 'agent not found' }, 404);
-  return c.json({ data: listAgentVersions(id) });
+  return c.json({ data: listAgentVersions(id).map(withVersionYaml) });
 });
 
 app.post('/api/agents/:id/versions/:versionId/rollback', (c) => {

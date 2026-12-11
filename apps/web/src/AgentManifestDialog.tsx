@@ -21,6 +21,7 @@ export function AgentManifestDialog({
   const [lastYaml, setLastYaml] = useState('');
   const [versions, setVersions] = useState<AgentVersionInfo[]>([]);
   const [note, setNote] = useState('');
+  const [preview, setPreview] = useState<AgentVersionInfo | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const fileRef = useRef<HTMLInputElement | null>(null);
@@ -100,6 +101,7 @@ export function AgentManifestDialog({
     try {
       await rollbackAgentVersion(agent.id, v.id);
       await load();
+      setPreview(null);
       onToast(`已回滚到 ${v.version}`);
       onSaved();
     } catch (e) {
@@ -157,17 +159,56 @@ export function AgentManifestDialog({
           />
 
           <div className="manifest-versions">
-            <div className="manifest-versions-head">版本历史（本地）</div>
+            <div className="manifest-versions-head">版本历史（本地，点一条看详情）</div>
             {versions.length === 0 && <div className="sub">还没有版本记录，保存一次就会生成。</div>}
             {versions.map((v) => (
-              <div key={v.id} className="manifest-version">
+              <div
+                key={v.id}
+                className={`manifest-version clickable ${preview?.id === v.id ? 'on' : ''}`}
+                onClick={() => setPreview(preview?.id === v.id ? null : v)}
+                title="点击查看该版本的完整定义"
+              >
                 <b>v{v.version}</b>
                 <span className="note">{v.note || '（无备注）'}</span>
                 <span className="time">{new Date(v.createdAt).toLocaleString('zh-CN', { hour12: false })}</span>
-                <button className="btn" disabled={busy} onClick={() => void rollback(v)}>回滚</button>
+                <button
+                  className="btn"
+                  disabled={busy}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    void rollback(v);
+                  }}
+                >
+                  回滚
+                </button>
               </div>
             ))}
           </div>
+
+          {preview && (
+            <div className="manifest-preview">
+              <div className="manifest-preview-head">
+                <b>v{preview.version}</b>
+                <span className="meta">
+                  {preview.note || '（无备注）'} · {new Date(preview.createdAt).toLocaleString('zh-CN', { hour12: false })}
+                  {preview.author ? ` · ${preview.author}` : ''}
+                </span>
+                <span className="spacer" />
+                <button
+                  className="btn"
+                  onClick={() => {
+                    setYaml(preview.yaml ?? '');
+                    onToast('已载入编辑器，检查后点「保存并生成版本」');
+                  }}
+                >
+                  载入编辑器
+                </button>
+                <button className="btn" disabled={busy} onClick={() => void rollback(preview)}>回滚到此版本</button>
+                <button className="btn" onClick={() => setPreview(null)}>收起</button>
+              </div>
+              <pre className="manifest-preview-body">{preview.yaml ?? JSON.stringify(preview.manifest, null, 2)}</pre>
+            </div>
+          )}
         </div>
 
         <div className="sheet-foot manifest-foot">

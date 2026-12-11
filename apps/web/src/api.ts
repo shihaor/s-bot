@@ -624,6 +624,8 @@ export interface AgentVersionInfo {
   note: string;
   author: string;
   createdAt: number;
+  /** 该版本的 YAML 原文（用于查看/对比） */
+  yaml?: string;
 }
 
 export async function fetchAgentManifest(id: string): Promise<{ manifest: Record<string, unknown>; yaml: string; versions: AgentVersionInfo[] }> {
