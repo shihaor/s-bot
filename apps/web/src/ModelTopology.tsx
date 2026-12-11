@@ -23,6 +23,16 @@ const ICONS: Record<string, string> = {
 const STATUS_TEXT: Record<TopologyNode['status'], string> = { online: '在线', warn: '待配置 / 异常', offline: '未连接' };
 const KIND_TEXT: Record<TopologyNode['kind'], string> = { infra: '基础设施', model: '模型服务', service: '外部服务', data: '数据 / 知识库' };
 
+interface LanPeer {
+  id: string;
+  name: string;
+  role?: string;
+  host: string;
+  port: number;
+  color?: string;
+  initial?: string;
+}
+
 function Glyph({ icon }: { icon: string }) {
   if (ICONS[icon]) return <img className="topo-img" src={ICONS[icon]} alt="" />;
   const common = { fill: 'none', stroke: 'currentColor', strokeWidth: 1.6, strokeLinecap: 'round' as const, strokeLinejoin: 'round' as const };
@@ -60,6 +70,7 @@ export function ModelTopology({
   const [loading, setLoading] = useState(true);
   const [filter, setFilter] = useState<'all' | TopologyNode['kind']>('all');
   const [query, setQuery] = useState('');
+  const [peerQuery, setPeerQuery] = useState('');
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [pos, setPos] = useState<Record<string, { x: number; y: number }>>({});
   const [size, setSize] = useState({ w: 900, h: 560 });
@@ -170,6 +181,14 @@ export function ModelTopology({
   }, [data, filter, query]);
   const selected = data?.nodes.find((n) => n.id === selectedId) ?? null;
   const client = data?.nodes.find((n) => n.id === 'client');
+
+  const lanPeers: LanPeer[] = selected?.id === 'lan'
+    ? ((selected.meta.peerList as LanPeer[] | undefined) ?? [])
+    : [];
+  const peerQ = peerQuery.trim().toLowerCase();
+  const shownPeers = peerQ
+    ? lanPeers.filter((p) => `${p.name} ${p.host} ${p.role ?? ''}`.toLowerCase().includes(peerQ))
+    : lanPeers;
 
   // 数据流向：模型/数据类服务是「把数据送回客户端」，工具类基础设施是「客户端发起调用」；
   // 局域网同事是双向的。
@@ -316,20 +335,35 @@ export function ModelTopology({
               {selected.address && <div className="topo-kv"><span>地址</span><b title={selected.address}>{selected.address}</b></div>}
               <div className="topo-desc">{selected.detail}</div>
               {selected.id === 'lan' && (
-                <div className="topo-peers">
-                  {((selected.meta.peerList as Array<{ id: string; name: string; role?: string; host: string; port: number; color?: string; initial?: string }>) ?? []).length === 0 ? (
-                    <div className="sub">暂时没有发现同事，可以在左侧「找同事」里手动添加 IP。</div>
-                  ) : (
-                    (selected.meta.peerList as Array<{ id: string; name: string; role?: string; host: string; port: number; color?: string; initial?: string }>).map((p) => (
-                      <div key={p.id} className="topo-peer">
-                        <div className="topo-peer-main">
-                          <div className="nm">{p.name}</div>
-                          <div className="ip">{p.host}:{p.port}{p.role ? ` · ${p.role}` : ''}</div>
+                <div className="topo-peer-wrap">
+                  <div className="topo-peer-head">
+                    <span>在线同事 {lanPeers.length} 人</span>
+                    {lanPeers.length > 6 && (
+                      <input
+                        className="topo-peer-search"
+                        value={peerQuery}
+                        onChange={(e) => setPeerQuery(e.target.value)}
+                        placeholder="搜索同事 / IP"
+                      />
+                    )}
+                  </div>
+                  <div className="topo-peers">
+                    {lanPeers.length === 0 ? (
+                      <div className="sub">暂时没有发现同事，可以在左侧「找同事」里手动添加 IP。</div>
+                    ) : shownPeers.length === 0 ? (
+                      <div className="sub">没有匹配的同事。</div>
+                    ) : (
+                      shownPeers.map((p) => (
+                        <div key={p.id} className="topo-peer">
+                          <div className="topo-peer-main">
+                            <div className="nm">{p.name}</div>
+                            <div className="ip">{p.host}:{p.port}{p.role ? ` · ${p.role}` : ''}</div>
+                          </div>
+                          <button className="btn" onClick={() => onOpenPeer?.(p)}>去聊天</button>
                         </div>
-                        <button className="btn" onClick={() => onOpenPeer?.(p)}>去聊天</button>
-                      </div>
-                    ))
-                  )}
+                      ))
+                    )}
+                  </div>
                 </div>
               )}
               {selected.kind === 'model' && (
