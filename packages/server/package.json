@@ -15,7 +15,8 @@
     "@sbot/shared": "*",
     "adm-zip": "^0.6.1",
     "hono": "^4.0.0",
-    "ssh2": "^1.17.0"
+    "ssh2": "^1.17.0",
+    "yaml": "^2.9.1"
   },
   "devDependencies": {
     "@opencode/cli": "^2.1.4",

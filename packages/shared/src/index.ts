@@ -24,6 +24,11 @@ export interface Agent {
   tags?: string[];
   /** 是否共享到技术组件中心（服务端只展示共享的） */
   shared?: boolean;
+  /** 结构化定义版本（如 1.2.0）与负责人 */
+  version?: string;
+  owner?: string;
+  /** 结构化定义原文（解析后的对象） */
+  manifest?: Record<string, unknown> | null;
   createdAt: number;
 }
 

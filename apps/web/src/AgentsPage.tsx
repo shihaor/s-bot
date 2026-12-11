@@ -2,6 +2,7 @@ import { useRef, useState } from 'react';
 import type { Agent, ModelInfo } from '@sbot/shared';
 import type { AgentCoachDraft, KbDataset } from './api';
 import AgentCoach from './AgentCoach';
+import { AgentManifestDialog } from './AgentManifestDialog';
 
 const COLORS = ['#5B8CFF', '#3DDC97', '#F5A524', '#C77DFF', '#FF7A9C', '#37C3D6', '#A0E85C', '#FF9F5A'];
 
@@ -62,10 +63,12 @@ interface Props {
   onDelete: (id: string) => Promise<void>;
   onDuplicate: (agent: Agent) => Promise<void>;
   onConfirm: (opts: { title: string; message: string; danger?: boolean; onConfirm: () => void }) => void;
+  onToast?: (msg: string) => void;
 }
 
-export default function AgentsPage({ agents, models, kbs, userId, onOpen, onCreate, onImportPack, onCreateBatch, onUpdate, onDelete, onDuplicate, onConfirm }: Props) {
+export default function AgentsPage({ agents, models, kbs, userId, onOpen, onCreate, onImportPack, onCreateBatch, onUpdate, onDelete, onDuplicate, onConfirm, onToast }: Props) {
   const [form, setForm] = useState<FormState | null>(null);
+  const [manifestFor, setManifestFor] = useState<Agent | null>(null);
   const [busy, setBusy] = useState(false);
   const [coachOpen, setCoachOpen] = useState(false);
   const [importing, setImporting] = useState(false);
@@ -303,6 +306,9 @@ export default function AgentsPage({ agents, models, kbs, userId, onOpen, onCrea
               <button className="mini" title="发起会话" onClick={() => onOpen(a.id)}>
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M21 11.5a8.38 8.38 0 0 1-8.5 8.5 8.5 8.5 0 0 1-3.8-.9L3 21l1.9-5.7a8.5 8.5 0 1 1 16.1-3.8z" /></svg>
               </button>
+              <button className="mini" title="结构化定义 / 版本" onClick={() => setManifestFor(a)}>
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M14 3v5h5" /><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z" /><path d="M9 13h6M9 17h4" /></svg>
+              </button>
               <button className="mini" title="编辑" onClick={() => edit(a)}>
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M12 20h9" /><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z" /></svg>
               </button>
@@ -328,6 +334,7 @@ export default function AgentsPage({ agents, models, kbs, userId, onOpen, onCrea
             </div>
             <div className="card-foot">
               <span className="tag">{modelName(a.modelId)}</span>
+              <span className="tag">v{a.version ?? '1.0.0'}</span>
               {a.group && <span className="group-tag">{a.group}</span>}
               <span className="visibility">{a.ownerId && a.ownerId === userId ? '我创建的' : a.visibility === 'private' ? '仅自己' : '团队可见'}</span>
             </div>
@@ -432,11 +439,31 @@ export default function AgentsPage({ agents, models, kbs, userId, onOpen, onCrea
               </div>
             </div>
             <div className="sheet-foot">
+              {form.id && (
+                <button
+                  className="btn"
+                  onClick={() => {
+                    const target = agents.find((x) => x.id === form.id);
+                    if (target) setManifestFor(target);
+                  }}
+                >
+                  结构化定义 / 版本
+                </button>
+              )}
               <button className="btn" onClick={() => setForm(null)}>取消</button>
               <button className="btn primary" disabled={busy || !form.name.trim() || !form.role.trim()} onClick={() => void submit()}>{form.id ? '保存' : '创建'}</button>
             </div>
           </div>
         </div>
+      )}
+
+      {manifestFor && (
+        <AgentManifestDialog
+          agent={manifestFor}
+          onClose={() => setManifestFor(null)}
+          onSaved={() => { /* 服务端广播 agents 更新，列表会自动刷新 */ }}
+          onToast={onToast ?? (() => { /* ignore */ })}
+        />
       )}
     </div>
   );

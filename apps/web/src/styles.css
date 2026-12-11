@@ -1816,3 +1816,19 @@ html { transition: background-color 0.16s ease, color 0.16s ease; }
 .gl-empty { margin: auto; text-align: center; display: flex; flex-direction: column; gap: 8px; color: var(--text-dim); }
 .gl-empty h2 { font-size: 18px; }
 .gl-empty p { font-size: 12.5px; color: var(--text-faint); }
+
+
+/* 智能体结构化定义 */
+.manifest-sheet { width: min(860px, 92vw); max-height: 88vh; display: flex; flex-direction: column; }
+.manifest-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
+.manifest-actions .spacer { flex: 1; }
+.manifest-note { max-width: 280px; height: 32px; font-size: 12px; }
+.manifest-editor { flex: 1; min-height: 260px; resize: vertical; border: 1px solid var(--border-soft); border-radius: 8px; background: var(--bg-soft); color: var(--text); font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; line-height: 1.55; padding: 10px 12px; outline: none; }
+.manifest-editor:focus { border-color: rgba(77,155,255,0.5); }
+.manifest-versions { margin-top: 12px; border-top: 1px solid var(--border-soft); padding-top: 10px; max-height: 200px; overflow: auto; }
+.manifest-versions-head { font-size: 12px; color: var(--text-dim); margin-bottom: 8px; }
+.manifest-version { display: flex; align-items: center; gap: 10px; padding: 6px 8px; border-radius: 8px; font-size: 11.5px; }
+.manifest-version:nth-child(even) { background: var(--bg-soft); }
+.manifest-version b { flex: none; color: #8fc2ff; }
+.manifest-version .note { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-dim); }
+.manifest-version .time { flex: none; color: var(--text-faint); font-size: 10.5px; }

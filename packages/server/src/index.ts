@@ -86,6 +86,9 @@ import {
   markAllGitlabMessagesRead,
   hasGitlabMessage,
   setTaskMr,
+  addAgentVersion,
+  getAgentVersion,
+  listAgentVersions,
   conversationWorkspaceDir,
   setConversationWorkspaceDir,
   resetAgentSessions,
@@ -131,6 +134,7 @@ import {
   diffToPrompt, getMr, getMrDiff, getProject, gitlabConfigured, listBranches, listCommits, listMrs,
   postMrNote, searchProjects, setCommitStatus,
 } from './gitlab.js';
+import { manifestFromAgent, manifestToPrompt, manifestToYaml, parseManifest, type AgentManifest } from './agentSchema.js';
 import { generateAgentKeyPair, runSshCommand, testSshConnection } from './sshTest.js';
 import { installOffice, officeInstallState, officeStatus } from './office.js';
 import { downloadCloudAgent, listCloudTerminals, viewCloudTerminal } from './cloud.js';
@@ -2259,6 +2263,15 @@ app.post('/api/agents', async (c) => {
     tags: Array.isArray(b?.tags) ? b.tags.map((s: unknown) => String(s).trim()).filter(Boolean) : [],
     shared: b?.shared === true,
   });
+  // 初始版本：结构化定义从 1.0.0 开始就有记录，方便以后回滚
+  const initialManifest = manifestFromAgent(agent as unknown as Parameters<typeof manifestFromAgent>[0]);
+  addAgentVersion({
+    agentId: agent.id,
+    version: initialManifest.basic.version,
+    manifest: initialManifest as unknown as Record<string, unknown>,
+    note: '创建',
+    author: c.req.header('x-sbot-user') || '',
+  });
   broadcast('agents', { action: 'create', agentId: agent.id });
   return c.json({ data: agent }, 201);
 });
@@ -2286,6 +2299,125 @@ app.patch('/api/agents/:id', async (c) => {
   });
   broadcast('agents', { action: 'update', agentId: id });
   return c.json({ data: getAgent(id) });
+});
+
+/* ---------- 智能体结构化定义（版本管理） ---------- */
+
+function manifestAgentPatch(m: AgentManifest): Record<string, unknown> {
+  return {
+    name: m.basic.name,
+    role: m.basic.role,
+    description: m.basic.description ?? '',
+    color: m.basic.color,
+    initial: m.basic.initial ?? m.basic.name.slice(0, 1),
+    skills: m.capabilities.skills ?? [],
+    tools: m.capabilities.tools ?? { read: true, web: false, shell: false },
+    kbIds: m.capabilities.kbIds ?? [],
+    modelId: m.capabilities.model?.modelId ?? null,
+    routeMode: m.capabilities.model?.mode === 'auto' ? 'auto' : 'bound',
+    version: m.basic.version,
+    owner: m.basic.owner ?? '',
+    manifest: m as unknown as Record<string, unknown>,
+  };
+}
+
+app.get('/api/agents/:id/manifest', (c) => {
+  const id = c.req.param('id');
+  const agent = getAgent(id);
+  if (!agent) return c.json({ error: 'agent not found' }, 404);
+  const manifest = manifestFromAgent(agent as unknown as Parameters<typeof manifestFromAgent>[0]);
+  return c.json({ data: { manifest, yaml: manifestToYaml(manifest), versions: listAgentVersions(id) } });
+});
+
+app.put('/api/agents/:id/manifest', async (c) => {
+  const id = c.req.param('id');
+  const agent = getAgent(id);
+  if (!agent) return c.json({ error: 'agent not found' }, 404);
+  const b = await c.req.json().catch(() => ({} as any));
+  const parsed = parseManifest(String(b?.yaml ?? ''));
+  if (!parsed.manifest) return c.json({ error: parsed.errors.join('；') || '定义不合法' }, 400);
+  const m = parsed.manifest;
+  updateAgent(id, manifestAgentPatch(m) as any);
+  const v = addAgentVersion({
+    agentId: id,
+    version: m.basic.version,
+    manifest: m as unknown as Record<string, unknown>,
+    note: String(b?.note ?? ''),
+    author: String(b?.author ?? ''),
+  });
+  broadcast('agents', { action: 'update', agentId: id });
+  return c.json({ data: { agent: getAgent(id), version: v, yaml: manifestToYaml(m) } });
+});
+
+app.get('/api/agents/:id/versions', (c) => {
+  const id = c.req.param('id');
+  if (!getAgent(id)) return c.json({ error: 'agent not found' }, 404);
+  return c.json({ data: listAgentVersions(id) });
+});
+
+app.post('/api/agents/:id/versions/:versionId/rollback', (c) => {
+  const id = c.req.param('id');
+  const agent = getAgent(id);
+  if (!agent) return c.json({ error: 'agent not found' }, 404);
+  const v = getAgentVersion(c.req.param('versionId'));
+  if (!v || v.agentId !== id) return c.json({ error: 'version not found' }, 404);
+  const m = v.manifest as unknown as AgentManifest;
+  updateAgent(id, manifestAgentPatch(m) as any);
+  const saved = addAgentVersion({
+    agentId: id,
+    version: m.basic.version,
+    manifest: v.manifest,
+    note: `回滚到 ${v.version}`,
+    author: 'rollback',
+  });
+  broadcast('agents', { action: 'update', agentId: id });
+  return c.json({ data: { agent: getAgent(id), version: saved } });
+});
+
+app.post('/api/agents/import', async (c) => {
+  const b = await c.req.json().catch(() => ({} as any));
+  const parsed = parseManifest(String(b?.yaml ?? ''));
+  if (!parsed.manifest) return c.json({ error: parsed.errors.join('；') || '定义不合法' }, 400);
+  const m = parsed.manifest;
+  const existing = listAgents().find((a) => a.name === m.basic.name);
+  if (existing && b?.overwrite !== true) {
+    return c.json({ error: `已存在同名智能体「${m.basic.name}」，传 overwrite: true 覆盖` }, 409);
+  }
+  let agentId: string;
+  if (existing) {
+    updateAgent(existing.id, manifestAgentPatch(m) as any);
+    agentId = existing.id;
+  } else {
+    const created = createAgent({
+      name: m.basic.name,
+      role: m.basic.role,
+      color: m.basic.color ?? '#5B8CFF',
+      initial: m.basic.initial ?? m.basic.name.slice(0, 1),
+      systemPrompt: String(b?.systemPrompt ?? ''),
+      description: m.basic.description ?? '',
+      visibility: 'team',
+      tools: m.capabilities.tools ?? { read: true, web: false, shell: false },
+      modelId: m.capabilities.model?.modelId ?? null,
+      skills: m.capabilities.skills ?? [],
+      kbIds: m.capabilities.kbIds ?? [],
+      group: '',
+      tags: [],
+      shared: false,
+      version: m.basic.version,
+      owner: m.basic.owner ?? '',
+      manifest: m as unknown as Record<string, unknown>,
+    });
+    agentId = created.id;
+  }
+  addAgentVersion({
+    agentId,
+    version: m.basic.version,
+    manifest: m as unknown as Record<string, unknown>,
+    note: String(b?.note ?? '导入'),
+    author: String(b?.author ?? ''),
+  });
+  broadcast('agents', { action: existing ? 'update' : 'create', agentId });
+  return c.json({ data: getAgent(agentId) }, existing ? 200 : 201);
 });
 
 app.delete('/api/agents/:id', (c) => {
@@ -4168,7 +4300,7 @@ const CONTINUE_NUDGE = [
 /** 把「人设 + 群聊最近发言 + 这次要回的话」拼成给 opencode 的 prompt */
 function buildOpencodePrompt(
   conv: Conversation,
-  agent: { id: string; name: string; role: string; systemPrompt: string; kbIds?: string[] },
+  agent: { id: string; name: string; role: string; systemPrompt: string; kbIds?: string[]; manifest?: Record<string, unknown> | null },
   text: string,
   beforeAt: number,
   citations: Array<{ n: number; doc: string; text: string }> = [],
@@ -4219,6 +4351,7 @@ function buildOpencodePrompt(
   const persona = [
     `你是${agent.name}，${agent.role}。`,
     agent.systemPrompt,
+    ...(agent.manifest ? [manifestToPrompt(agent.manifest as unknown as AgentManifest)] : []),
     isGroup
       ? '你在一个多人会话里，成员包括用户和其他智能体。只代表你自己发言，不要替别人说话，不要在开头加自己的名字。'
       : '你在和用户一对一私聊，只回答用户本人的问题。不要主动提及其他智能体；只有超出职责需要转交时，才按下面的规则推荐。',

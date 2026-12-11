@@ -609,6 +609,57 @@ export async function linkTaskMr(taskId: string, url: string, title: string): Pr
   });
 }
 
+/* ---------- 智能体结构化定义 ---------- */
+
+export interface AgentManifestData {
+  manifest: Record<string, unknown>;
+  yaml: string;
+}
+
+export interface AgentVersionInfo {
+  id: string;
+  agentId: string;
+  version: string;
+  manifest: Record<string, unknown>;
+  note: string;
+  author: string;
+  createdAt: number;
+}
+
+export async function fetchAgentManifest(id: string): Promise<{ manifest: Record<string, unknown>; yaml: string; versions: AgentVersionInfo[] }> {
+  const r = await getJson<{ data: { manifest: Record<string, unknown>; yaml: string; versions: AgentVersionInfo[] } }>(`/api/agents/${id}/manifest`);
+  return r.data;
+}
+
+export async function saveAgentManifest(id: string, yaml: string, note = ''): Promise<{ agent: Agent; yaml: string; version: AgentVersionInfo }> {
+  const res = await apiFetch(`/api/agents/${id}/manifest`, {
+    method: 'PUT',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ yaml, note }),
+  });
+  const body = (await res.json().catch(() => ({}))) as { data?: any; error?: string };
+  if (!res.ok || !body.data) throw new Error(body.error || '保存失败');
+  return body.data;
+}
+
+export async function rollbackAgentVersion(id: string, versionId: string): Promise<Agent> {
+  const res = await apiFetch(`/api/agents/${id}/versions/${versionId}/rollback`, { method: 'POST' });
+  const body = (await res.json().catch(() => ({}))) as { data?: { agent: Agent }; error?: string };
+  if (!res.ok || !body.data) throw new Error(body.error || '回滚失败');
+  return body.data.agent;
+}
+
+export async function importAgentManifest(yaml: string, overwrite = false): Promise<Agent> {
+  const res = await apiFetch('/api/agents/import', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ yaml, overwrite }),
+  });
+  const body = (await res.json().catch(() => ({}))) as { data?: Agent; error?: string };
+  if (!res.ok || !body.data) throw new Error(body.error || '导入失败');
+  return body.data;
+}
+
 export async function fetchModelIds(baseUrl: string, apiKey: string): Promise<string[]> {
   const res = await apiFetch('/api/models/fetch-list', {
     method: 'POST',

@@ -3470,6 +3470,7 @@ export default function App() {
               onDelete={handleDeleteAgent}
               onDuplicate={handleDuplicateAgent}
               onConfirm={(opts) => setConfirmState(opts)}
+              onToast={showToast}
             />
           ) : view === 'skills' ? (
             <SkillsPage />

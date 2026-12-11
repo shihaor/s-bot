@@ -183,6 +183,10 @@ ensureColumn('models', 'input_price', 'input_price REAL NOT NULL DEFAULT 0');
 ensureColumn('models', 'output_price', 'output_price REAL NOT NULL DEFAULT 0');
 /** 智能体的模型策略：bound=强绑定 model_id；auto=参与智能路由 */
 ensureColumn('agents', 'route_mode', "route_mode TEXT NOT NULL DEFAULT 'bound'");
+/** 结构化定义（YAML/JSON 的 JSON 形式）与版本 */
+ensureColumn('agents', 'manifest', "manifest TEXT NOT NULL DEFAULT ''");
+ensureColumn('agents', 'agent_version', "agent_version TEXT NOT NULL DEFAULT '1.0.0'");
+ensureColumn('agents', 'owner', "owner TEXT NOT NULL DEFAULT ''");
 
 db.exec(`
 CREATE TABLE IF NOT EXISTS gitlab_links (
@@ -209,6 +213,18 @@ CREATE TABLE IF NOT EXISTS gitlab_messages (
 
 ensureColumn('tasks', 'mr_url', "mr_url TEXT NOT NULL DEFAULT ''");
 ensureColumn('tasks', 'mr_title', "mr_title TEXT NOT NULL DEFAULT ''");
+
+db.exec(`
+CREATE TABLE IF NOT EXISTS agent_versions (
+  id TEXT PRIMARY KEY,
+  agent_id TEXT NOT NULL,
+  version TEXT NOT NULL,
+  manifest TEXT NOT NULL,
+  note TEXT NOT NULL DEFAULT '',
+  author TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL
+);
+`);
 
 db.exec(`
 CREATE TABLE IF NOT EXISTS usage_events (

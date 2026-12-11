@@ -21,6 +21,11 @@ const mapAgent = (r: any): Agent => ({
   group: r.agent_group ?? '',
   tags: JSON.parse(r.tags || '[]'),
   shared: !!r.shared,
+  version: r.agent_version ?? '1.0.0',
+  owner: r.owner ?? '',
+  manifest: (() => {
+    try { return r.manifest ? JSON.parse(r.manifest) : null; } catch { return null; }
+  })(),
   createdAt: r.created_at,
 });
 
@@ -266,11 +271,14 @@ export function createAgent(input: {
   group?: string;
   tags?: string[];
   shared?: boolean;
+  version?: string;
+  owner?: string;
+  manifest?: Record<string, unknown> | null;
 }): Agent {
   const id = `ag_${Date.now().toString(36)}`;
   const createdAt = Date.now();
   db.prepare(
-    'INSERT INTO agents (id, name, role, color, initial, model_id, system_prompt, description, visibility, tools, skills, kb_ids, owner_id, agent_group, tags, shared, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+    'INSERT INTO agents (id, name, role, color, initial, model_id, system_prompt, description, visibility, tools, skills, kb_ids, owner_id, agent_group, tags, shared, created_at, route_mode, agent_version, owner, manifest) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
   ).run(
     id,
     input.name,
@@ -289,6 +297,10 @@ export function createAgent(input: {
     JSON.stringify(input.tags ?? []),
     input.shared ? 1 : 0,
     createdAt,
+    input.manifest ? ((input.manifest as any).capabilities?.model?.mode === 'auto' ? 'auto' : 'bound') : 'bound',
+    input.version ?? '1.0.0',
+    input.owner ?? '',
+    input.manifest ? JSON.stringify(input.manifest) : '',
   );
   return getAgent(id)!;
 }
@@ -311,6 +323,9 @@ export function updateAgent(
     group?: string;
     tags?: string[];
     shared?: boolean;
+    version?: string;
+    owner?: string;
+    manifest?: Record<string, unknown> | null;
   },
 ): void {
   const map: Record<string, unknown> = {
@@ -324,6 +339,9 @@ export function updateAgent(
     tools: patch.tools === undefined ? undefined : JSON.stringify(patch.tools),
     model_id: patch.modelId,
     route_mode: patch.routeMode,
+    agent_version: patch.version,
+    owner: patch.owner,
+    manifest: patch.manifest === undefined ? undefined : (patch.manifest ? JSON.stringify(patch.manifest) : ''),
     skills: patch.skills === undefined ? undefined : JSON.stringify(patch.skills),
     kb_ids: patch.kbIds === undefined ? undefined : JSON.stringify(patch.kbIds),
     agent_group: patch.group,
@@ -346,6 +364,52 @@ export function updateAgent(
 export function deleteAgent(id: string): void {
   db.prepare('DELETE FROM agents WHERE id = ?').run(id);
   db.prepare('DELETE FROM conversation_members WHERE member_id = ?').run(id);
+}
+
+/* ---------- 智能体结构化定义版本 ---------- */
+
+export interface AgentVersion {
+  id: string;
+  agentId: string;
+  version: string;
+  manifest: Record<string, unknown>;
+  note: string;
+  author: string;
+  createdAt: number;
+}
+
+export function addAgentVersion(input: {
+  agentId: string;
+  version: string;
+  manifest: Record<string, unknown>;
+  note?: string;
+  author?: string;
+}): AgentVersion {
+  const id = `agv_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+  db.prepare(
+    'INSERT INTO agent_versions (id, agent_id, version, manifest, note, author, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+  ).run(id, input.agentId, input.version, JSON.stringify(input.manifest), input.note ?? '', input.author ?? '', Date.now());
+  return getAgentVersion(id)!;
+}
+
+export function getAgentVersion(id: string): AgentVersion | null {
+  const r = db.prepare('SELECT * FROM agent_versions WHERE id = ?').get(id) as any;
+  if (!r) return null;
+  return {
+    id: r.id,
+    agentId: r.agent_id,
+    version: r.version,
+    manifest: (() => { try { return JSON.parse(r.manifest || '{}'); } catch { return {}; } })(),
+    note: r.note ?? '',
+    author: r.author ?? '',
+    createdAt: r.created_at,
+  };
+}
+
+export function listAgentVersions(agentId: string): AgentVersion[] {
+  return (db.prepare('SELECT id FROM agent_versions WHERE agent_id = ? ORDER BY created_at DESC').all(agentId) as Array<{ id: string }>)
+    .map((r) => getAgentVersion(r.id)!)
+    .filter(Boolean);
 }
 
 /* ---------- 模型 ---------- */
