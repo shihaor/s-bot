@@ -654,6 +654,9 @@ export interface GitlabMessage {
   mrIid: number | null;
   unread: boolean;
   createdAt: number;
+  externalId?: string;
+  result?: string;
+  meta?: Record<string, unknown>;
 }
 
 function mapGitlabMessage(r: any): GitlabMessage {
@@ -668,6 +671,9 @@ function mapGitlabMessage(r: any): GitlabMessage {
     mrIid: r.mr_iid ?? null,
     unread: !!r.unread,
     createdAt: r.created_at,
+    externalId: r.external_id ?? '',
+    result: r.result ?? '',
+    meta: (() => { try { return JSON.parse(r.meta || '{}'); } catch { return {}; } })(),
   };
 }
 
@@ -680,12 +686,94 @@ export function addGitlabMessage(input: {
   projectId?: string;
   projectName?: string;
   mrIid?: number | null;
+  externalId?: string;
+  result?: string;
+  meta?: Record<string, unknown>;
 }): GitlabMessage {
   const id = input.id ?? `glm_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
   db.prepare(
-    'INSERT OR REPLACE INTO gitlab_messages (id, kind, title, body, url, project_id, project_name, mr_iid, unread, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?)',
-  ).run(id, input.kind, input.title, input.body ?? '', input.url ?? '', input.projectId ?? '', input.projectName ?? '', input.mrIid ?? null, Date.now());
+    'INSERT OR REPLACE INTO gitlab_messages (id, kind, title, body, url, project_id, project_name, mr_iid, unread, created_at, external_id, result, meta) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)',
+  ).run(
+    id,
+    input.kind,
+    input.title,
+    input.body ?? '',
+    input.url ?? '',
+    input.projectId ?? '',
+    input.projectName ?? '',
+    input.mrIid ?? null,
+    Date.now(),
+    input.externalId ?? '',
+    input.result ?? '',
+    JSON.stringify(input.meta ?? {}),
+  );
   return mapGitlabMessage(db.prepare('SELECT * FROM gitlab_messages WHERE id = ?').get(id));
+}
+
+export function getGitlabMessage(id: string): GitlabMessage | null {
+  const r = db.prepare('SELECT * FROM gitlab_messages WHERE id = ?').get(id) as any;
+  return r ? mapGitlabMessage(r) : null;
+}
+
+/** 更新一条通知的元信息（比如记录已生成的任务 ID），不重置未读 */
+export function patchGitlabMessageMeta(id: string, meta: Record<string, unknown>): void {
+  const row = db.prepare('SELECT meta, external_id, result FROM gitlab_messages WHERE id = ?').get(id) as any;
+  if (!row) return;
+  let prev: Record<string, unknown> = {};
+  try { prev = JSON.parse(row.meta || '{}'); } catch { prev = {}; }
+  db.prepare('UPDATE gitlab_messages SET meta = ? WHERE id = ?').run(JSON.stringify({ ...prev, ...meta }), id);
+}
+
+/**
+ * AI 审查报告：每个 MR 只保留一条（id 固定），内容变了才更新并重新标未读。
+ * 返回 'created' | 'updated' | null（没变化）。
+ */
+export function upsertGitlabReview(input: {
+  id: string;
+  title: string;
+  body: string;
+  url: string;
+  projectId: string;
+  projectName?: string;
+  mrIid: number;
+  externalId: string;
+  result: string;
+  meta: Record<string, unknown>;
+}): 'created' | 'updated' | null {
+  const existing = getGitlabMessage(input.id);
+  if (!existing) {
+    addGitlabMessage({
+      id: input.id,
+      kind: 'ai-review',
+      title: input.title,
+      body: input.body,
+      url: input.url,
+      projectId: input.projectId,
+      projectName: input.projectName ?? '',
+      mrIid: input.mrIid,
+      externalId: input.externalId,
+      result: input.result,
+      meta: input.meta,
+    });
+    return 'created';
+  }
+  const unchanged = existing.body === input.body
+    && (existing.meta?.noteUpdatedAt ?? '') === (input.meta.noteUpdatedAt ?? '')
+    && existing.result === input.result;
+  if (unchanged) return null;
+  db.prepare(
+    'UPDATE gitlab_messages SET title = ?, body = ?, url = ?, result = ?, external_id = ?, meta = ?, unread = 1, created_at = ? WHERE id = ?',
+  ).run(
+    input.title,
+    input.body,
+    input.url,
+    input.result,
+    input.externalId,
+    JSON.stringify(input.meta),
+    Date.now(),
+    input.id,
+  );
+  return 'updated';
 }
 
 export function listGitlabMessages(limit = 100): GitlabMessage[] {
@@ -788,6 +876,8 @@ const mapTask = (r: any): Task => ({
   status: r.status,
   priority: r.priority,
   assigneeId: r.assignee_id ?? null,
+  mrUrl: r.mr_url ?? '',
+  mrTitle: r.mr_title ?? '',
   createdAt: r.created_at,
   completedAt: r.completed_at ?? null,
 });

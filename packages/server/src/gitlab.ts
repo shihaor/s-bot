@@ -158,8 +158,41 @@ export async function getMrDiff(projectId: string, iid: number): Promise<MrDiffF
   }));
 }
 
-export async function postMrNote(projectId: string, iid: number, body: string): Promise<{ id: number; url: string }> {
-  const r = await gl(`/projects/${encodeURIComponent(projectId)}/merge_requests/${iid}/notes`, {
+export interface MrNote {
+  id: number;
+  body: string;
+  updatedAt: string;
+  author: string;
+}
+
+/** MR 的评论（最近 100 条） */
+export async function listMrNotes(projectId: string, iid: number): Promise<MrNote[]> {
+  const list = await gl(`/projects/${encodeURIComponent(projectId)}/merge_requests/${iid}/notes?per_page=100&sort=desc&order_by=updated_at`);
+  return (Array.isArray(list) ? list : []).map((n: any) => ({
+    id: Number(n.id ?? 0),
+    body: String(n.body ?? ''),
+    updatedAt: String(n.updated_at ?? ''),
+    author: String(n.author?.name ?? n.author?.username ?? ''),
+  }));
+}
+
+/** 从评论正文识别 AI 审查报告（兼容 GitLab CI 的标记和 S-BOT 自己的评论） */
+export function extractReviewNote(body: string): { result: 'PASS' | 'BLOCK' | 'INFO'; clean: string } | null {
+  const text = String(body ?? '');
+  const isCi = text.includes('<!-- ai-code-review -->');
+  const isSbot = text.includes('S-BOT 自动评审');
+  if (!isCi && !isSbot) return null;
+  const m = text.match(/REVIEW_RESULT:\s*(PASS|BLOCK)/);
+  const result = m ? (m[1] as 'PASS' | 'BLOCK') : 'INFO';
+  const clean = text
+    .replace(/<!--\s*ai-code-review\s*-->/g, '')
+    .replace(/^REVIEW_RESULT:\s*(PASS|BLOCK)\s*$/gm, '')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+  return { result, clean };
+}
+
+export async function postMrNote(projectId: string, iid: number, body: string): Promise<{ id: number; url: string }> {  const r = await gl(`/projects/${encodeURIComponent(projectId)}/merge_requests/${iid}/notes`, {
     method: 'POST',
     body: JSON.stringify({ body }),
   });

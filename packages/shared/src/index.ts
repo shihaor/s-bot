@@ -218,6 +218,9 @@ export interface Task {
   priority: 'high' | 'mid' | 'low';
   /** 指派给哪个智能体（可选） */
   assigneeId?: string | null;
+  /** 关联的 GitLab MR 链接与标题 */
+  mrUrl?: string;
+  mrTitle?: string;
   createdAt: number;
   completedAt: number | null;
 }

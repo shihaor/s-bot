@@ -1963,3 +1963,22 @@ html { transition: background-color 0.16s ease, color 0.16s ease; }
 .topo-peer-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .topo-peer-main .nm { font-size: 12px; color: var(--text); }
 .topo-peer-main .ip { font-size: 10.5px; color: var(--text-faint); font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+
+/* GitLab AI 审查报告 */
+.gl-result { display: inline-block; font-size: 9.5px; padding: 1px 6px; border-radius: 5px; margin-right: 6px; background: var(--bg-soft); color: var(--text-faint); vertical-align: 1px; }
+.gl-result.block { background: rgba(242,109,109,0.16); color: #f26d6d; }
+.gl-result.pass { background: rgba(61,220,151,0.14); color: #3ddc97; }
+.gl-review-meta { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; font-size: 11px; color: var(--text-faint); margin-bottom: 10px; }
+.gl-review-meta .ok { color: #3ddc97; }
+.gl-markdown { font-size: 12.5px; line-height: 1.65; color: var(--text-dim); max-height: 52vh; overflow: auto; border-top: 1px solid var(--border-soft); padding-top: 10px; }
+.gl-markdown h1, .gl-markdown h2, .gl-markdown h3 { font-size: 14px; margin: 12px 0 6px; color: var(--text); }
+.gl-markdown p { margin: 6px 0; }
+.gl-markdown ul, .gl-markdown ol { margin: 6px 0 6px 18px; }
+.gl-markdown li { margin: 2px 0; }
+.gl-markdown code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11.5px; background: var(--bg-soft); padding: 1px 4px; border-radius: 4px; }
+.gl-markdown pre { background: var(--bg-soft); padding: 8px 10px; border-radius: 8px; overflow: auto; }
+.gl-markdown table { border-collapse: collapse; margin: 8px 0; font-size: 11.5px; }
+.gl-markdown th, .gl-markdown td { border: 1px solid var(--border-soft); padding: 4px 8px; text-align: left; }
+.gl-markdown blockquote { margin: 6px 0; padding-left: 10px; border-left: 2px solid var(--border); color: var(--text-faint); }
+.gl-task-sheet { width: min(680px, 94vw); }

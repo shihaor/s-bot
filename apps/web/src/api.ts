@@ -513,6 +513,7 @@ export interface GlDiffFile {
 export interface GlMessage {
   id: string; kind: string; title: string; body: string; url: string;
   projectId: string; projectName: string; mrIid: number | null; unread: boolean; createdAt: number;
+  externalId?: string; result?: string; meta?: Record<string, unknown>;
 }
 export interface GlLink {
   conversationId: string; projectId: string; projectPath: string; projectName: string; branch: string; createdAt: number;
@@ -630,6 +631,32 @@ export async function linkTaskMr(taskId: string, url: string, title: string): Pr
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ url, title }),
   });
+}
+
+/** 同步 MR 上的 AI 审查报告（force 跳过 60 秒节流） */
+export async function syncGitlabReviews(force = false): Promise<{ skipped: boolean; created: number; updated: number; scanned: number; errors: string[] }> {
+  const res = await apiFetch(`/api/gitlab/reviews/sync${force ? '?force=1' : ''}`, { method: 'POST' });
+  const body = (await res.json().catch(() => ({}))) as { data?: any; error?: string };
+  if (!res.ok || !body.data) throw new Error(body.error || '同步审查报告失败');
+  return body.data;
+}
+
+/** 把一条审查通知生成任务并挂到绑定会话 */
+export async function createGitlabMessageTask(id: string, input: {
+  title?: string;
+  description?: string;
+  priority?: 'high' | 'mid' | 'low';
+  assigneeId?: string | null;
+  conversationId?: string | null;
+}): Promise<{ task: Task; conversationId: string | null; assigneeId: string | null }> {
+  const res = await apiFetch(`/api/gitlab/messages/${encodeURIComponent(id)}/task`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(input),
+  });
+  const body = (await res.json().catch(() => ({}))) as { data?: any; error?: string };
+  if (!res.ok || !body.data) throw new Error(body.error || '生成任务失败');
+  return body.data;
 }
 
 /* ---------- 智能体结构化定义 ---------- */

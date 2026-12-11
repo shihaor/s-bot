@@ -3574,6 +3574,11 @@ export default function App() {
                 conversation={active ? { id: active.id, title: active.title } : null}
                 tick={gitlabTick}
                 onUnread={(n) => setGitlabUnread(n)}
+                onOpenConversation={(cid) => {
+                  setActiveId(cid);
+                  setView('chat');
+                  setDrawerOpen(false);
+                }}
               />
             </Suspense>
           ) : view === 'cloud' ? (

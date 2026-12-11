@@ -86,6 +86,9 @@ import {
   markAllGitlabMessagesRead,
   hasGitlabMessage,
   setTaskMr,
+  getGitlabMessage,
+  patchGitlabMessageMeta,
+  upsertGitlabReview,
   addAgentVersion,
   getAgentVersion,
   listAgentVersions,
@@ -135,8 +138,8 @@ import { browserToolkitInfo, ensureBrowserMcpStarted, openBrowserDir } from './b
 import { browserKitInstallState, browserKitStatus, installBrowserKit } from './browserKit.js';
 import { ensureGitBaseline, listTree, originalFile, readWorkspaceFile, safeRel, workspaceChanges } from './workspace.js';
 import {
-  diffToPrompt, getMr, getMrDiff, getProject, gitlabConfigured, listBranches, listCommits, listMrs,
-  postMrNote, searchProjects, setCommitStatus,
+  diffToPrompt, extractReviewNote, getMr, getMrDiff, getProject, gitlabConfigured, listBranches, listCommits,
+  listMrNotes, listMrs, postMrNote, searchProjects, setCommitStatus,
 } from './gitlab.js';
 import { manifestFromAgent, manifestToPrompt, manifestToYaml, parseManifest, type AgentManifest } from './agentSchema.js';
 import {
@@ -5451,6 +5454,107 @@ app.post('/api/gitlab/mr/status', async (c) => {
 });
 
 app.get('/api/gitlab/messages', (c) => c.json({ data: listGitlabMessages() }));
+
+/** 同步 MR 上的 AI 审查报告（GitLab CI 的评论标记 / S-BOT 自己发的评论） */
+let lastReviewSyncAt = 0;
+app.post('/api/gitlab/reviews/sync', async (c) => {
+  const force = c.req.query('force') === '1';
+  if (!force && Date.now() - lastReviewSyncAt < 60_000) {
+    return c.json({ data: { skipped: true, created: 0, updated: 0, scanned: 0, errors: [] as string[] } });
+  }
+  lastReviewSyncAt = Date.now();
+  const links = listGitlabLinks();
+  let created = 0;
+  let updated = 0;
+  let scanned = 0;
+  const errors: string[] = [];
+  for (const link of links) {
+    try {
+      const mrs = await listMrs(link.projectId, 'opened');
+      for (const mr of mrs) {
+        scanned += 1;
+        const notes = await listMrNotes(link.projectId, mr.iid);
+        let hit: { note: typeof notes[number]; parsed: ReturnType<typeof extractReviewNote> } | null = null;
+        for (const note of notes) {
+          const parsed = extractReviewNote(note.body);
+          if (parsed) { hit = { note, parsed }; break; }
+        }
+        if (!hit || !hit.parsed) continue;
+        const id = `glr_${link.projectId}_${mr.iid}`;
+        const before = getGitlabMessage(id);
+        const source = hit.note.body.includes('<!-- ai-code-review -->') ? 'gitlab-ci' : 'sbot';
+        const outcome = upsertGitlabReview({
+          id,
+          title: `AI 审查 · MR !${mr.iid} ${mr.title}`,
+          body: hit.parsed.clean || '（报告正文为空）',
+          url: mr.webUrl,
+          projectId: link.projectId,
+          projectName: link.projectName,
+          mrIid: mr.iid,
+          externalId: `note:${hit.note.id}`,
+          result: hit.parsed.result,
+          meta: {
+            projectPath: link.projectPath,
+            projectName: link.projectName,
+            mrTitle: mr.title,
+            sourceBranch: mr.sourceBranch,
+            targetBranch: mr.targetBranch,
+            sha: mr.sha,
+            noteId: hit.note.id,
+            noteUpdatedAt: hit.note.updatedAt,
+            noteAuthor: hit.note.author,
+            source,
+            taskId: (before?.meta as Record<string, unknown> | undefined)?.taskId ?? null,
+          },
+        });
+        if (outcome === 'created') created += 1;
+        if (outcome === 'updated') updated += 1;
+        if (outcome) broadcast('gitlab', { action: 'review', id });
+      }
+    } catch (e) {
+      errors.push(`${link.projectName || link.projectPath}: ${String((e as Error).message ?? e)}`);
+    }
+  }
+  return c.json({ data: { skipped: false, created, updated, scanned, errors } });
+});
+
+/** 把审查通知生成任务：默认绑定会话 + 默认指派该会话的智能体 */
+app.post('/api/gitlab/messages/:id/task', async (c) => {
+  const id = c.req.param('id');
+  const msg = getGitlabMessage(id);
+  if (!msg) return c.json({ error: 'message not found' }, 404);
+  const b = await c.req.json().catch(() => ({} as any));
+  const links = listGitlabLinks().filter((l) => l.projectId === msg.projectId);
+  const conversationId = b?.conversationId ? String(b.conversationId) : (links[0]?.conversationId ?? null);
+  let assigneeId = b?.assigneeId ? String(b.assigneeId) : null;
+  if (!assigneeId && conversationId) {
+    const conv = getConversation(conversationId);
+    assigneeId = conv?.members.find((m) => m.memberType === 'agent')?.memberId ?? null;
+  }
+  const isBlock = String(msg.result ?? '').toUpperCase() === 'BLOCK';
+  const mrLabel = (msg.title || '').replace(/^AI 审查\s*·\s*/, '');
+  const title = String(b?.title ?? '').trim() || `${isBlock ? '修复' : '跟进'} ${mrLabel} 的审查问题`;
+  const description = String(b?.description ?? '').trim() || [
+    msg.body,
+    '',
+    '---',
+    `MR：${msg.url}`,
+    msg.meta?.projectPath ? `项目：${String(msg.meta.projectPath)}` : '',
+    msg.meta?.sourceBranch ? `分支：${String(msg.meta.sourceBranch)} → ${String(msg.meta.targetBranch ?? '')}` : '',
+  ].filter(Boolean).join('\n');
+  const task = createTask({
+    title,
+    description,
+    conversationId,
+    creatorName: 'GitLab 审查',
+    priority: isBlock ? 'high' : 'mid',
+    assigneeId,
+  });
+  setTaskMr(task.id, msg.url, msg.title);
+  patchGitlabMessageMeta(id, { taskId: task.id, taskTitle: task.title, taskConversationId: conversationId });
+  broadcast('task', task, conversationId ?? undefined);
+  return c.json({ data: { task: getTask(task.id) ?? task, conversationId, assigneeId } }, 201);
+});
 
 app.post('/api/gitlab/messages/read', async (c) => {
   const b = await c.req.json().catch(() => ({} as any));

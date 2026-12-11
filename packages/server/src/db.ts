@@ -211,6 +211,10 @@ CREATE TABLE IF NOT EXISTS gitlab_messages (
 );
 `);
 
+ensureColumn('gitlab_messages', 'external_id', "external_id TEXT NOT NULL DEFAULT ''");
+ensureColumn('gitlab_messages', 'result', "result TEXT NOT NULL DEFAULT ''");
+ensureColumn('gitlab_messages', 'meta', "meta TEXT NOT NULL DEFAULT '{}'");
+
 ensureColumn('tasks', 'mr_url', "mr_url TEXT NOT NULL DEFAULT ''");
 ensureColumn('tasks', 'mr_title', "mr_title TEXT NOT NULL DEFAULT ''");
 
