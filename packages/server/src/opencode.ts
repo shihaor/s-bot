@@ -682,6 +682,34 @@ export function syncModelConfig(): { count: number; path: string } {
   return { count, path: configFilePath() };
 }
 
+/** 读引擎的用量统计（token/成本），失败返回 null */
+export async function engineStats(from: number, to = Date.now()): Promise<{
+  models: Array<{ id: string; providerID: string; tokensIn: number; tokensOut: number; cost: number; steps: number }>;
+  tokensIn: number;
+  tokensOut: number;
+  cost: number;
+} | null> {
+  if (!client) return null;
+  try {
+    const s = await client.session.stats({ from, to });
+    return {
+      models: (s.models ?? []).map((m) => ({
+        id: String(m.model?.id ?? ''),
+        providerID: String(m.model?.providerID ?? ''),
+        tokensIn: Number(m.tokens?.input ?? 0),
+        tokensOut: Number(m.tokens?.output ?? 0),
+        cost: Number(m.cost ?? 0),
+        steps: Number(m.steps ?? 0),
+      })),
+      tokensIn: Number(s.tokens?.input ?? 0),
+      tokensOut: Number(s.tokens?.output ?? 0),
+      cost: Number(s.cost ?? 0),
+    };
+  } catch {
+    return null;
+  }
+}
+
 export function resetBinaryCache(): void {
   binCache = undefined;
 }
@@ -1057,7 +1085,7 @@ export interface EnsureSessionResult {
   created?: boolean;
 }
 
-export async function ensureSession(conversationId: string, agent: Agent): Promise<EnsureSessionResult> {
+export async function ensureSession(conversationId: string, agent: Agent, preferred?: ModelInfo | null): Promise<EnsureSessionResult> {
   if (!client) throw new Error('执行引擎还没启动');
   const existing = getAgentSession(conversationId, agent.id);
   const bound = conversationWorkspaceDir(conversationId);
@@ -1085,6 +1113,12 @@ export async function ensureSession(conversationId: string, agent: Agent): Promi
     && (!bound || resolve(existing.workspace).toLowerCase() === resolve(bound).toLowerCase());
   if (existing && sameDir) {
     return { sessionId: existing.sessionId, workspace: existing.workspace };
+  }
+
+  // 新会话按路由结果选模型：引擎的模型是配置级的，只在开会话前写一次，
+  // 已有会话保持原来的模型，避免中途换模型把上下文搞乱。
+  if (preferred) {
+    try { writeConfig(preferred); } catch { /* ignore */ }
   }
 
   const session = await client.session.create({

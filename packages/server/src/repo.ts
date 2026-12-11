@@ -10,6 +10,7 @@ const mapAgent = (r: any): Agent => ({
   color: r.color,
   initial: r.initial,
   modelId: r.model_id ?? null,
+  routeMode: r.route_mode === 'auto' ? 'auto' : 'bound',
   systemPrompt: r.system_prompt ?? '',
   description: r.description ?? '',
   visibility: r.visibility ?? 'team',
@@ -304,6 +305,7 @@ export function updateAgent(
     visibility?: 'team' | 'private';
     tools?: { read?: boolean; web?: boolean; shell?: boolean };
     modelId?: string | null;
+    routeMode?: 'bound' | 'auto';
     skills?: string[];
     kbIds?: string[];
     group?: string;
@@ -321,6 +323,7 @@ export function updateAgent(
     visibility: patch.visibility,
     tools: patch.tools === undefined ? undefined : JSON.stringify(patch.tools),
     model_id: patch.modelId,
+    route_mode: patch.routeMode,
     skills: patch.skills === undefined ? undefined : JSON.stringify(patch.skills),
     kb_ids: patch.kbIds === undefined ? undefined : JSON.stringify(patch.kbIds),
     agent_group: patch.group,
@@ -357,6 +360,11 @@ const mapModel = (r: any): ModelInfo => ({
   stream: !!r.stream,
   isDefault: !!r.is_default,
   createdAt: r.created_at,
+  meta: (() => {
+    try { return JSON.parse(r.meta || '{}'); } catch { return {}; }
+  })(),
+  inputPrice: Number(r.input_price ?? 0),
+  outputPrice: Number(r.output_price ?? 0),
 });
 
 export function listModels(): ModelInfo[] {
@@ -380,18 +388,37 @@ export function createModel(input: {
   apiKey?: string;
   tools?: boolean;
   stream?: boolean;
+  meta?: Record<string, unknown>;
+  inputPrice?: number;
+  outputPrice?: number;
 }): ModelInfo {
   const id = `m_${Date.now().toString(36)}`;
   const isFirst = (db.prepare('SELECT count(*) AS c FROM models').get() as { c: number }).c === 0;
   db.prepare(
-    'INSERT INTO models (id, name, model, base_url, api_key, tools, stream, is_default, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
-  ).run(id, input.name, input.model, input.baseUrl, input.apiKey ?? '', input.tools === false ? 0 : 1, input.stream === false ? 0 : 1, isFirst ? 1 : 0, Date.now());
+    'INSERT INTO models (id, name, model, base_url, api_key, tools, stream, is_default, created_at, meta, input_price, output_price) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+  ).run(
+    id,
+    input.name,
+    input.model,
+    input.baseUrl,
+    input.apiKey ?? '',
+    input.tools === false ? 0 : 1,
+    input.stream === false ? 0 : 1,
+    isFirst ? 1 : 0,
+    Date.now(),
+    JSON.stringify(input.meta ?? {}),
+    input.inputPrice ?? 0,
+    input.outputPrice ?? 0,
+  );
   return getModel(id)!;
 }
 
 export function updateModel(
   id: string,
-  patch: { name?: string; model?: string; baseUrl?: string; apiKey?: string; tools?: boolean; stream?: boolean },
+  patch: {
+    name?: string; model?: string; baseUrl?: string; apiKey?: string; tools?: boolean; stream?: boolean;
+    meta?: Record<string, unknown>; inputPrice?: number; outputPrice?: number;
+  },
 ): void {
   const map: Record<string, unknown> = {
     name: patch.name,
@@ -400,6 +427,9 @@ export function updateModel(
     api_key: patch.apiKey,
     tools: patch.tools === undefined ? undefined : patch.tools ? 1 : 0,
     stream: patch.stream === undefined ? undefined : patch.stream ? 1 : 0,
+    meta: patch.meta === undefined ? undefined : JSON.stringify(patch.meta),
+    input_price: patch.inputPrice,
+    output_price: patch.outputPrice,
   };
   const fields: string[] = [];
   const values: Array<string | number | null> = [];
@@ -412,6 +442,47 @@ export function updateModel(
   if (!fields.length) return;
   values.push(id);
   db.prepare(`UPDATE models SET ${fields.join(', ')} WHERE id = ?`).run(...values);
+}
+
+/* ---------- 用量统计（直连路径；引擎用量从 session.stats 读） ---------- */
+
+export function addUsageEvent(input: {
+  modelId?: string;
+  model?: string;
+  conversationId?: string;
+  agentId?: string;
+  tokensIn?: number;
+  tokensOut?: number;
+  cost?: number;
+  source?: string;
+}): void {
+  try {
+    db.prepare(
+      'INSERT INTO usage_events (model_id, model, conversation_id, agent_id, tokens_in, tokens_out, cost, source, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+    ).run(
+      input.modelId ?? '',
+      input.model ?? '',
+      input.conversationId ?? '',
+      input.agentId ?? '',
+      Math.max(0, Math.round(input.tokensIn ?? 0)),
+      Math.max(0, Math.round(input.tokensOut ?? 0)),
+      Number(input.cost ?? 0),
+      input.source ?? 'plain',
+      Date.now(),
+    );
+  } catch { /* 统计失败不影响对话 */ }
+}
+
+export function usageTotals(since: number): Array<{ modelId: string; model: string; tokensIn: number; tokensOut: number; cost: number }> {
+  try {
+    const rows = db.prepare(
+      `SELECT model_id AS modelId, model, SUM(tokens_in) AS tokensIn, SUM(tokens_out) AS tokensOut, SUM(cost) AS cost
+       FROM usage_events WHERE created_at >= ? GROUP BY model_id, model`,
+    ).all(since) as Array<{ modelId: string; model: string; tokensIn: number; tokensOut: number; cost: number }>;
+    return rows;
+  } catch {
+    return [];
+  }
 }
 
 export function deleteModel(id: string): void {

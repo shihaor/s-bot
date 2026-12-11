@@ -9,6 +9,8 @@ export interface Agent {
   color: string;
   initial: string;
   modelId: string | null;
+  /** bound=强绑定上面的模型；auto=没有强绑定时参与智能路由 */
+  routeMode?: 'bound' | 'auto';
   systemPrompt: string;
   description: string;
   visibility: 'team' | 'private';
@@ -118,6 +120,16 @@ export interface HandoffPackage {
   }>;
 }
 
+export interface ModelMeta {
+  /** 测评/推断出的标签，如「代码」「工具调用」「长上下文」「快」 */
+  tags?: string[];
+  contextWindow?: number;
+  latencyMs?: number;
+  toolsOk?: boolean;
+  probedAt?: number;
+  note?: string;
+}
+
 export interface ModelInfo {
   id: string;
   name: string;
@@ -128,6 +140,11 @@ export interface ModelInfo {
   stream: boolean;
   isDefault: boolean;
   createdAt: number;
+  /** 能力画像（测评结果、上下文长度、标签） */
+  meta?: ModelMeta;
+  /** 每百万 token 的美元价格（用于估算成本） */
+  inputPrice?: number;
+  outputPrice?: number;
 }
 
 export type TaskStatus = 'todo' | 'awaiting' | 'done';

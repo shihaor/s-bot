@@ -177,6 +177,28 @@ ensureColumn('conversations', 'p2p_token', 'p2p_token TEXT');
 ensureColumn('conversations', 'p2p_peers', "p2p_peers TEXT NOT NULL DEFAULT '[]'");
 /** 会话绑定的外部代码目录（拖入仓库目录时设置）；空表示用默认工作区 */
 ensureColumn('conversations', 'workspace_dir', "workspace_dir TEXT NOT NULL DEFAULT ''");
+/** 模型的能力画像（JSON：标签、上下文长度、测评结果）和价格（每百万 token 美元） */
+ensureColumn('models', 'meta', "meta TEXT NOT NULL DEFAULT '{}'");
+ensureColumn('models', 'input_price', 'input_price REAL NOT NULL DEFAULT 0');
+ensureColumn('models', 'output_price', 'output_price REAL NOT NULL DEFAULT 0');
+/** 智能体的模型策略：bound=强绑定 model_id；auto=参与智能路由 */
+ensureColumn('agents', 'route_mode', "route_mode TEXT NOT NULL DEFAULT 'bound'");
+
+db.exec(`
+CREATE TABLE IF NOT EXISTS usage_events (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  model_id TEXT NOT NULL DEFAULT '',
+  model TEXT NOT NULL DEFAULT '',
+  conversation_id TEXT NOT NULL DEFAULT '',
+  agent_id TEXT NOT NULL DEFAULT '',
+  tokens_in INTEGER NOT NULL DEFAULT 0,
+  tokens_out INTEGER NOT NULL DEFAULT 0,
+  cost REAL NOT NULL DEFAULT 0,
+  source TEXT NOT NULL DEFAULT 'plain',
+  created_at INTEGER NOT NULL
+);
+`);
+
 ensureColumn('messages', 'author_name', 'author_name TEXT');
 ensureColumn('messages', 'author_color', 'author_color TEXT');
 ensureColumn('messages', 'author_initial', 'author_initial TEXT');

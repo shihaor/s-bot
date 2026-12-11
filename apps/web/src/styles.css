@@ -1714,3 +1714,46 @@ html { transition: background-color 0.16s ease, color 0.16s ease; }
 .main.outline-open .scroll-bottom { right: calc(clamp(220px, 22vw, 320px) + 42px); }
 .main.outline-open.dock-code .scroll-bottom { right: calc(clamp(360px, 34vw, 620px) + 42px); }
 [data-theme="light"] .scroll-bottom { box-shadow: 0 6px 16px rgba(24, 38, 65, 0.16); }
+
+
+/* ---------- 模型拓扑 ---------- */
+.model-page { display: flex; flex-direction: column; gap: 14px; padding: 20px 24px; overflow: auto; }
+.mt-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.mt-head h2 { font-size: 18px; font-weight: 600; }
+.mt-head p { font-size: 12px; color: var(--text-faint); margin-top: 6px; }
+.mt-actions { display: flex; gap: 8px; }
+.mt-canvas { display: flex; align-items: stretch; gap: 0; }
+.mt-client { width: 190px; flex: none; align-self: center; display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 18px 12px; border: 1px solid var(--border); border-radius: 14px; background: color-mix(in srgb, var(--bg-elev) 92%, transparent); box-shadow: 0 10px 26px rgba(0,0,0,0.18); }
+.mt-client-dot { width: 12px; height: 12px; border-radius: 50%; background: #4d9bff; box-shadow: 0 0 0 4px rgba(77,155,255,0.18); margin-bottom: 6px; }
+.mt-client-name { font-size: 13px; color: var(--text); }
+.mt-client-sub { font-size: 11px; color: var(--text-faint); }
+.mt-bus { width: 46px; flex: none; position: relative; }
+.mt-bus::before { content: ""; position: absolute; left: 0; right: 0; top: 50%; height: 1px; background: var(--border); }
+.mt-bus::after { content: ""; position: absolute; left: 22px; top: 12%; bottom: 12%; width: 1px; background: var(--border); }
+.mt-models { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 14px; }
+.mt-card { position: relative; border: 1px solid var(--border-soft); border-radius: 12px; background: var(--bg-elev); padding: 12px 14px; transition: border-color 0.15s ease, transform 0.15s ease; }
+.mt-card::before { content: ""; position: absolute; left: -24px; top: 50%; width: 24px; height: 1px; background: var(--border); }
+.mt-card:hover { border-color: rgba(77,155,255,0.45); transform: translateX(2px); }
+.mt-card.default { border-color: rgba(77,155,255,0.4); }
+.mt-card-head { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+.mt-dot { width: 8px; height: 8px; border-radius: 50%; background: #6b7280; flex: none; }
+.mt-dot.ok { background: #3ddc97; box-shadow: 0 0 0 3px rgba(61,220,151,0.15); }
+.mt-badge { font-size: 10px; padding: 1px 7px; border-radius: 999px; background: rgba(77,155,255,0.14); color: #8fc2ff; }
+.mt-badge.bound { background: rgba(61,220,151,0.12); color: #7fe3b8; }
+.mt-model-id { font-size: 11px; color: var(--text-faint); margin-top: 4px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mt-card-foot { display: flex; gap: 14px; font-size: 11px; color: var(--text-dim); margin-top: 8px; }
+.mt-tags { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
+.mt-tag { font-size: 10px; padding: 1px 6px; border-radius: 6px; background: var(--bg-soft); color: var(--text-faint); }
+.mt-empty { font-size: 12px; color: var(--text-faint); padding: 16px; border: 1px dashed var(--border-soft); border-radius: 10px; }
+.mt-pop { position: fixed; z-index: 60; width: 300px; padding: 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--bg-elev); box-shadow: 0 16px 40px rgba(0,0,0,0.34); pointer-events: none; }
+.mt-pop-head { display: flex; align-items: center; gap: 8px; font-size: 13px; margin-bottom: 8px; }
+.mt-pop-row { display: flex; justify-content: space-between; gap: 12px; font-size: 11.5px; color: var(--text-dim); padding: 2px 0; }
+.mt-pop-row span:first-child { color: var(--text-faint); flex: none; }
+.mt-pop-row code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 10.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mt-pop-actions { display: flex; gap: 8px; margin-top: 10px; pointer-events: auto; }
+.mt-agents { border-top: 1px solid var(--border-soft); padding-top: 14px; }
+.mt-agents h3 { font-size: 14px; margin-bottom: 10px; }
+.mt-agent-grid { display: flex; flex-wrap: wrap; gap: 10px; }
+.mt-agent { display: flex; align-items: center; gap: 8px; padding: 6px 10px; border: 1px solid var(--border-soft); border-radius: 8px; background: var(--bg-elev); font-size: 12px; }
+.mt-agent .as { font-size: 11px; color: var(--text-faint); }
+.mt-agent .as.auto { color: #8fc2ff; }

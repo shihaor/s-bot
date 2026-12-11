@@ -437,6 +437,46 @@ export async function testModel(id: string): Promise<{ ok: boolean; error?: stri
   return (await res.json()) as { ok: boolean; error?: string; ms?: number; status?: number };
 }
 
+/* ---------- 模型拓扑：用量 + 测评 ---------- */
+
+export interface UsageModelRow {
+  id: string;
+  name: string;
+  model: string;
+  tokensIn: number;
+  tokensOut: number;
+  cost: number;
+  todayTokensIn: number;
+  todayTokensOut: number;
+  todayCost: number;
+  steps: number;
+}
+
+export interface UsageSummary {
+  days: number;
+  models: UsageModelRow[];
+  totals: { tokensIn: number; tokensOut: number; cost: number };
+  engine: boolean;
+}
+
+export async function fetchUsageSummary(days = 30): Promise<UsageSummary> {
+  const r = await getJson<{ data: UsageSummary }>(`/api/usage/summary?days=${days}`);
+  return r.data;
+}
+
+export async function probeModel(id: string): Promise<{
+  latencyMs: number;
+  toolsOk: boolean;
+  tokensIn: number;
+  tokensOut: number;
+  meta: Record<string, unknown>;
+}> {
+  const res = await apiFetch(`/api/models/${id}/probe`, { method: 'POST' });
+  const body = (await res.json().catch(() => ({}))) as { data?: any; error?: string };
+  if (!res.ok || !body.data) throw new Error(body.error || '测评失败');
+  return body.data;
+}
+
 export async function fetchModelIds(baseUrl: string, apiKey: string): Promise<string[]> {
   const res = await apiFetch('/api/models/fetch-list', {
     method: 'POST',

@@ -73,17 +73,21 @@ import {
   updateMember,
   updateModel,
   updateTask,
+  addUsageEvent,
+  usageTotals,
   conversationWorkspaceDir,
   setConversationWorkspaceDir,
   resetAgentSessions,
 } from './repo.js';
-import { generateReply, completeChat, type ChatTurn, type ModelConfig } from './runtime.js';
+import { generateReply, completeChat, probeModel, type ChatTurn, type ModelConfig } from './runtime.js';
+import { pickModelFor, markModelFailure } from './router.js';
 import {
   applyBinaryPath,
   createSkill,
   ensureSession,
   ensureStarted as ensureOpencode,
   generateText,
+  engineStats,
   getStatus as getOpencodeStatus,
   importableModels,
   importSkill,
@@ -1901,6 +1905,94 @@ app.get('/api/events', (c) => {
 
 app.get('/api/models', (c) => c.json({ data: listModels() }));
 
+/** 用量汇总：引擎统计（token/成本）+ 直连路径落库的用量，按模型聚合 */
+app.get('/api/usage/summary', async (c) => {
+  const days = Math.min(365, Math.max(1, Number(c.req.query('days') ?? 30) || 30));
+  const now = Date.now();
+  const from = now - days * 24 * 3600 * 1000;
+  const todayFrom = new Date();
+  todayFrom.setHours(0, 0, 0, 0);
+
+  const [engineAll, engineToday] = await Promise.all([engineStats(from, now), engineStats(todayFrom.getTime(), now)]);
+  const localAll = usageTotals(from);
+  const localToday = usageTotals(todayFrom.getTime());
+
+  const models = listModels();
+  const findEngine = (list: typeof engineAll, m: typeof models[number]) => {
+    if (!list) return null;
+    return list.models.find((x) => x.id === m.model || x.id.endsWith('/' + m.model) || x.id.endsWith(m.model)) ?? null;
+  };
+
+  const rows = models.map((m) => {
+    const eAll = findEngine(engineAll, m);
+    const eToday = findEngine(engineToday, m);
+    const lAll = localAll.find((x) => x.modelId === m.id);
+    const lToday = localToday.find((x) => x.modelId === m.id);
+    const tokensIn = (eAll?.tokensIn ?? 0) + (lAll?.tokensIn ?? 0);
+    const tokensOut = (eAll?.tokensOut ?? 0) + (lAll?.tokensOut ?? 0);
+    const cost = (eAll?.cost ?? 0) + (lAll?.cost ?? 0) + ((tokensIn / 1e6) * (m.inputPrice ?? 0) + (tokensOut / 1e6) * (m.outputPrice ?? 0));
+    return {
+      id: m.id,
+      name: m.name,
+      model: m.model,
+      tokensIn,
+      tokensOut,
+      cost,
+      todayTokensIn: (eToday?.tokensIn ?? 0) + (lToday?.tokensIn ?? 0),
+      todayTokensOut: (eToday?.tokensOut ?? 0) + (lToday?.tokensOut ?? 0),
+      todayCost: (eToday?.cost ?? 0) + (lToday?.cost ?? 0),
+      steps: eAll?.steps ?? 0,
+    };
+  });
+
+  return c.json({
+    data: {
+      days,
+      models: rows,
+      totals: {
+        tokensIn: rows.reduce((n, r) => n + r.tokensIn, 0),
+        tokensOut: rows.reduce((n, r) => n + r.tokensOut, 0),
+        cost: rows.reduce((n, r) => n + r.cost, 0),
+      },
+      engine: !!engineAll,
+    },
+  });
+});
+
+/** 轻量测评模型：延迟 + 工具调用格式，顺便把上下文长度/价格标签写进 meta */
+app.post('/api/models/:id/probe', async (c) => {
+  const id = c.req.param('id');
+  const model = getModel(id);
+  if (!model) return c.json({ error: 'model not found' }, 404);
+  try {
+    const r = await probeModel({ baseUrl: model.baseUrl, apiKey: model.apiKey, model: model.model });
+    const tags = new Set<string>(model.meta?.tags ?? []);
+    if (r.toolsOk) tags.add('tools');
+    if (r.latencyMs <= 1500) tags.add('fast');
+    if (/qwen|deepseek|glm|kimi|ernie|hunyuan|doubao|yi/i.test(model.model)) tags.add('zh');
+    if (/(code|coder|deepseek|gpt-4|claude|qwen-max)/i.test(model.model)) tags.add('code');
+    const meta = {
+      ...(model.meta ?? {}),
+      tags: [...tags],
+      latencyMs: r.latencyMs,
+      toolsOk: r.toolsOk,
+      probedAt: Date.now(),
+    };
+    updateModel(id, { meta });
+    addUsageEvent({
+      modelId: id,
+      model: model.model,
+      tokensIn: r.tokensIn,
+      tokensOut: r.tokensOut,
+      cost: (r.tokensIn / 1e6) * (model.inputPrice ?? 0) + (r.tokensOut / 1e6) * (model.outputPrice ?? 0),
+      source: 'probe',
+    });
+    return c.json({ data: { latencyMs: r.latencyMs, toolsOk: r.toolsOk, tokensIn: r.tokensIn, tokensOut: r.tokensOut, meta } });
+  } catch (e) {
+    return c.json({ error: String((e as Error).message ?? e) }, 502);
+  }
+});
+
 /** 拉取厂商模型列表：用 baseUrl + apiKey 调 OpenAI 兼容的 GET /models，返回模型 ID 列表 */
 app.post('/api/models/fetch-list', async (c) => {
   const b = await c.req.json().catch(() => ({} as any));
@@ -1937,6 +2029,9 @@ app.post('/api/models', async (c) => {
     apiKey: String(b?.apiKey ?? ''),
     tools: b?.tools !== false,
     stream: b?.stream !== false,
+    meta: b?.meta && typeof b.meta === 'object' ? b.meta : undefined,
+    inputPrice: Number(b?.inputPrice ?? 0) || 0,
+    outputPrice: Number(b?.outputPrice ?? 0) || 0,
   });
   try { syncModelConfig(); } catch { /* 配置同步失败不影响模型本身 */ }
   return c.json({ data: created }, 201);
@@ -1953,6 +2048,9 @@ app.patch('/api/models/:id', async (c) => {
     apiKey: typeof b?.apiKey === 'string' && b.apiKey.trim() ? b.apiKey.trim() : undefined,
     tools: typeof b?.tools === 'boolean' ? b.tools : undefined,
     stream: typeof b?.stream === 'boolean' ? b.stream : undefined,
+    meta: b?.meta && typeof b.meta === 'object' ? b.meta : undefined,
+    inputPrice: b?.inputPrice === undefined ? undefined : Number(b.inputPrice) || 0,
+    outputPrice: b?.outputPrice === undefined ? undefined : Number(b.outputPrice) || 0,
   });
   try { syncModelConfig(); } catch { /* ignore */ }
   return c.json({ data: getModel(id) });
@@ -2162,6 +2260,7 @@ app.patch('/api/agents/:id', async (c) => {
     visibility: b?.visibility === 'private' ? 'private' : b?.visibility === 'team' ? 'team' : undefined,
     tools: typeof b?.tools === 'object' && b.tools ? b.tools : undefined,
     modelId: b?.modelId === null ? null : typeof b?.modelId === 'string' ? b.modelId : undefined,
+    routeMode: b?.routeMode === 'auto' ? 'auto' : b?.routeMode === 'bound' ? 'bound' : undefined,
     skills: Array.isArray(b?.skills) ? b.skills.map((s: unknown) => String(s)) : undefined,
     kbIds: Array.isArray(b?.kbIds) ? b.kbIds.map((s: unknown) => String(s)) : undefined,
     group: typeof b?.group === 'string' ? b.group.trim() : undefined,
@@ -5172,10 +5271,8 @@ app.post('/api/conversations/:id/messages', async (c) => {
         await stream.writeSSE({ event: 'retrieval.done', data: JSON.stringify({ agentId, count: citations.length }) });
       }
 
-      const picked =
-        (conv.modelId ? getModel(conv.modelId) : null) ||
-        (agent.modelId ? getModel(agent.modelId) : null) ||
-        defaultModel;
+      const route = pickModelFor(agent, conv, text);
+      const picked = route.model;
 
       const messageId = `tmp_${agentId}_${Date.now().toString(36)}`;
       await stream.writeSSE({
@@ -5200,7 +5297,7 @@ app.post('/api/conversations/:id/messages', async (c) => {
 
       if (opencodeOn) {
         try {
-          const sess = await ensureSession(id, agent);
+          const sess = await ensureSession(id, agent, picked);
           usedOpencode = true;
           // 记下这一轮正在用哪个会话：新消息可以中途插话（steer）进来
           activeAgentSessions.set(id, sess.sessionId);
@@ -5333,38 +5430,63 @@ app.post('/api/conversations/:id/messages', async (c) => {
       }
 
       if (!usedOpencode) {
-        try {
-          for await (const delta of generateReply(
-            {
-              agentName: agent.name,
-              agentRole: agent.role,
-              systemPrompt: agent.systemPrompt,
-              skills: agent.skills,
-              history,
-              userText: roundText,
-              modelConfig: picked && picked.id !== defaultModel?.id ? toConfig(picked) : fallback,
-              references: citations.length
-                ? citations.map((c) => `[${c.n}] ${c.doc}：${c.text}`).join('\n')
-                : undefined,
-              group: conv.type === 'group',
-              humanNames: conv.type === 'group' && roundTargets.indexOf(agentId) === 0
-                ? conv.members
-                    .filter((m) => m.memberType === 'human')
-                    .map((m) => ({ name: m.name, simulated: !!getHuman(m.memberId)?.simulated }))
-                    .sort((a, b) => Number(b.simulated) - Number(a.simulated))
-                    .map((m) => m.name)
-                : undefined,
-            },
-            fallback,
-          )) {
-            if (aborted) break;
-            full += delta;
-            await stream.writeSSE({ event: 'message.delta', data: JSON.stringify({ id: messageId, delta }) });
+        const tried = new Set<string>();
+        const candidates = [...route.candidates, ...(picked ? [picked] : [])]
+          .filter((m) => m && !tried.has(m.id) && (tried.add(m.id), true));
+        let lastErr: unknown = null;
+        for (const cand of candidates) {
+          if (aborted) break;
+          try {
+            for await (const delta of generateReply(
+              {
+                agentName: agent.name,
+                agentRole: agent.role,
+                systemPrompt: agent.systemPrompt,
+                skills: agent.skills,
+                history,
+                userText: roundText,
+                modelConfig: cand.id === defaultModel?.id ? fallback : toConfig(cand),
+                onUsage: (u) => addUsageEvent({
+                  modelId: cand.id,
+                  model: cand.model,
+                  conversationId: id,
+                  agentId,
+                  tokensIn: u.tokensIn,
+                  tokensOut: u.tokensOut,
+                  cost: (u.tokensIn / 1e6) * (cand.inputPrice ?? 0) + (u.tokensOut / 1e6) * (cand.outputPrice ?? 0),
+                  source: 'plain',
+                }),
+                references: citations.length
+                  ? citations.map((c) => `[${c.n}] ${c.doc}：${c.text}`).join('\n')
+                  : undefined,
+                group: conv.type === 'group',
+                humanNames: conv.type === 'group' && roundTargets.indexOf(agentId) === 0
+                  ? conv.members
+                      .filter((m) => m.memberType === 'human')
+                      .map((m) => ({ name: m.name, simulated: !!getHuman(m.memberId)?.simulated }))
+                      .sort((a, b) => Number(b.simulated) - Number(a.simulated))
+                      .map((m) => m.name)
+                  : undefined,
+              },
+              fallback,
+            )) {
+              if (aborted) break;
+              full += delta;
+              await stream.writeSSE({ event: 'message.delta', data: JSON.stringify({ id: messageId, delta }) });
+            }
+            lastErr = null;
+            break;
+          } catch (err) {
+            lastErr = err;
+            markModelFailure(cand.id);
+            // 已经吐过字就不再换模型重来，避免前后不一致
+            if (full) break;
           }
-        } catch (err) {
+        }
+        if (lastErr) {
           failed = true;
           if (!full) full = '这次没生成成功，稍后再试。';
-          await stream.writeSSE({ event: 'message.error', data: JSON.stringify({ id: messageId, error: String(err) }) });
+          await stream.writeSSE({ event: 'message.error', data: JSON.stringify({ id: messageId, error: String(lastErr) }) });
         }
       }
 

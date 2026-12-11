@@ -13,6 +13,8 @@ export interface StreamContext {
   userText: string;
   modelConfig?: ModelConfig | null;
   references?: string;
+  /** 本轮 token 用量（流结束后回调一次） */
+  onUsage?: (u: { tokensIn: number; tokensOut: number }) => void;
   /** 群里除自己外的真人同事，用来演示 @ 拍板 */
   humanNames?: string[];
   /** 是否群聊：私聊时不提及其他智能体，也不让智能体互相 @ 交接 */
@@ -93,7 +95,7 @@ async function* llmStream(ctx: StreamContext, cfg: ModelConfig): AsyncGenerator<
   const res = await fetch(`${cfg.baseUrl.replace(/\/$/, '')}/chat/completions`, {
     method: 'POST',
     headers: { 'content-type': 'application/json', authorization: `Bearer ${cfg.apiKey}` },
-    body: JSON.stringify({ model: cfg.model, messages, stream: true, temperature: 0.7 }),
+    body: JSON.stringify({ model: cfg.model, messages, stream: true, temperature: 0.7, stream_options: { include_usage: true } }),
   });
 
   if (!res.ok || !res.body) {
@@ -119,6 +121,13 @@ async function* llmStream(ctx: StreamContext, cfg: ModelConfig): AsyncGenerator<
       if (!data || data === '[DONE]') continue;
       try {
         const json = JSON.parse(data);
+        const usage = json?.usage;
+        if (usage && ctx.onUsage) {
+          ctx.onUsage({
+            tokensIn: Number(usage.prompt_tokens ?? 0),
+            tokensOut: Number(usage.completion_tokens ?? 0),
+          });
+        }
         const delta = json?.choices?.[0]?.delta?.content;
         if (typeof delta === 'string' && delta) yield delta;
       } catch {
@@ -140,6 +149,56 @@ export async function* generateReply(ctx: StreamContext, fallback: ModelConfig |
 export interface ChatTurn {
   role: 'system' | 'user' | 'assistant';
   content: string;
+}
+
+/** 轻量测评：一条连通性/延迟探测 + 一条工具调用格式探测，token 消耗很小 */
+export async function probeModel(cfg: ModelConfig): Promise<{
+  latencyMs: number;
+  toolsOk: boolean;
+  tokensIn: number;
+  tokensOut: number;
+  reply: string;
+}> {
+  const base = cfg.baseUrl.replace(/\/$/, '');
+  let tokensIn = 0;
+  let tokensOut = 0;
+  const at = Date.now();
+  const call = async (messages: ChatTurn[], maxTokens: number) => {
+    const res = await fetch(`${base}/chat/completions`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${cfg.apiKey}` },
+      body: JSON.stringify({ model: cfg.model, messages, stream: false, temperature: 0, max_tokens: maxTokens }),
+      signal: AbortSignal.timeout(30000),
+    });
+    if (!res.ok) {
+      const body = await res.text().catch(() => '');
+      throw new Error(`模型请求失败 ${res.status} ${body.slice(0, 160)}`);
+    }
+    const json = (await res.json()) as any;
+    tokensIn += Number(json?.usage?.prompt_tokens ?? 0);
+    tokensOut += Number(json?.usage?.completion_tokens ?? 0);
+    return String(json?.choices?.[0]?.message?.content ?? '');
+  };
+
+  const reply = (await call([{ role: 'user', content: '只回复两个字母：OK' }], 8)).trim();
+  const latencyMs = Date.now() - at;
+
+  let toolsOk = false;
+  try {
+    const out = await call([
+      { role: 'system', content: '你是工具调用助手，只输出 JSON，不要解释。' },
+      { role: 'user', content: '把「读取 a.txt」转成 JSON：{"name":"read","arguments":{"path":"a.txt"}}' },
+    ], 64);
+    const m = out.match(/\{[\s\S]*\}/);
+    if (m) {
+      const obj = JSON.parse(m[0]);
+      toolsOk = typeof obj?.name === 'string' && typeof obj?.arguments === 'object' && obj.arguments !== null;
+    }
+  } catch {
+    toolsOk = false;
+  }
+
+  return { latencyMs, toolsOk, tokensIn, tokensOut, reply: reply.slice(0, 20) };
 }
 
 /** 非流式对话，用于技能教练这类需要拿到完整结构化输出的场景 */

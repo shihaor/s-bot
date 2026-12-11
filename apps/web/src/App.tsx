@@ -83,6 +83,7 @@ import AgentCoach from './AgentCoach';
 const LabPage = lazy(() => import('./LabPage'));
 /** 代码面板带着 Monaco，按需加载，别拖慢首屏 */
 const CodePanel = lazy(() => import('./CodePanel').then((m) => ({ default: m.CodePanel })));
+const ModelTopology = lazy(() => import('./ModelTopology').then((m) => ({ default: m.ModelTopology })));
 import SettingsPage from './SettingsPage';
 import WorkflowEditor from './WorkflowEditor';
 import WorkflowCoach from './WorkflowCoach';
@@ -746,7 +747,7 @@ export default function App() {
   const [runtime, setRuntime] = useState('');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
-  const [view, setView] = useState<'chat' | 'home' | 'agents' | 'skills' | 'lab' | 'servers' | 'network' | 'cloud' | 'settings'>('chat');
+  const [view, setView] = useState<'chat' | 'home' | 'agents' | 'skills' | 'models' | 'lab' | 'servers' | 'network' | 'cloud' | 'settings'>('chat');
   const [toast, setToast] = useState('');
   const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; conv: Conversation } | null>(null);
   /** 有新版本时右上角出现的更新入口 */
@@ -3086,6 +3087,12 @@ export default function App() {
           <button className={`rail-btn ${view === 'skills' ? 'active' : ''}`} title="技能" onClick={() => setView('skills')}>
             <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><path d="M13 2 4.5 13.5H11l-1 8.5 8.5-11.5H12z" /></svg>
           </button>
+          <button className={`rail-btn ${view === 'models' ? 'active' : ''}`} title="模型拓扑" onClick={() => setView('models')}>
+            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
+              <circle cx="5" cy="6" r="2.2" /><circle cx="5" cy="18" r="2.2" /><circle cx="19" cy="12" r="2.4" />
+              <path d="M7.2 6h5.2a2 2 0 0 1 2 2v1.6M7.2 18h5.2a2 2 0 0 0 2-2v-1.6" />
+            </svg>
+          </button>
           <button className={`rail-btn ${view === 'lab' ? 'active' : ''}`} title="实验室" onClick={() => setView('lab')}>
             <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><path d="M9.5 2.8h5" /><path d="M10.6 2.8v6.4L5.2 18.4A2 2 0 0 0 6.9 21.4h10.2a2 2 0 0 0 1.7-3L13.4 9.2V2.8" /><path d="M7.6 15.4h8.8" /></svg>
           </button>
@@ -3116,7 +3123,7 @@ export default function App() {
 
         <aside
           className="sidebar"
-          style={{ display: view === 'agents' || view === 'skills' || view === 'lab' || view === 'servers' || view === 'network' || view === 'cloud' || view === 'settings' ? 'none' : 'flex' }}
+          style={{ display: view === 'agents' || view === 'skills' || view === 'models' || view === 'lab' || view === 'servers' || view === 'network' || view === 'cloud' || view === 'settings' ? 'none' : 'flex' }}
         >
           <div className="side-head">
             <h1>消息</h1>
@@ -3491,6 +3498,10 @@ export default function App() {
             <ServersPage onToast={showToast} />
           ) : view === 'network' ? (
             <NetworkPage onToast={showToast} />
+          ) : view === 'models' ? (
+            <Suspense fallback={<div className="page model-page"><div className="mt-empty">正在加载模型拓扑…</div></div>}>
+              <ModelTopology onToast={showToast} />
+            </Suspense>
           ) : view === 'cloud' ? (
             <CloudPage onToast={showToast} onSynced={() => { void fetchAgents().then(setAgents).catch(() => { /* ignore */ }); }} />
           ) : view === 'settings' ? (

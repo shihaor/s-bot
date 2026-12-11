@@ -13,6 +13,8 @@ export interface AgentInput {
   skills: string[];
   systemPrompt: string;
   modelId: string | null;
+  /** bound=强绑定上面的模型；auto=没有绑定时参与智能路由 */
+  routeMode?: 'bound' | 'auto';
   visibility: 'team' | 'private';
   tools: { read?: boolean; web?: boolean; shell?: boolean };
   kbIds: string[];
@@ -39,6 +41,7 @@ const EMPTY: FormState = {
   tagsText: '',
   systemPrompt: '',
   modelId: null,
+  routeMode: 'bound',
   visibility: 'team',
   tools: { read: true, web: false, shell: false },
   kbIds: [],
@@ -112,6 +115,7 @@ export default function AgentsPage({ agents, models, kbs, userId, onOpen, onCrea
       skills: d.skills,
       systemPrompt: d.systemPrompt,
       modelId: null,
+      routeMode: 'bound',
       visibility: 'team' as const,
       tools: { read: true, web: false, shell: false },
       kbIds: [],
@@ -131,6 +135,7 @@ export default function AgentsPage({ agents, models, kbs, userId, onOpen, onCrea
       skillsText: a.skills.join('，'),
       systemPrompt: a.systemPrompt,
       modelId: a.modelId,
+      routeMode: a.routeMode ?? 'bound',
       visibility: a.visibility,
       tools: a.tools ?? {},
       kbIds: a.kbIds ?? [],
@@ -153,6 +158,7 @@ export default function AgentsPage({ agents, models, kbs, userId, onOpen, onCrea
       skills: form.skillsText.split(/[,，]/).map((s) => s.trim()).filter(Boolean),
       systemPrompt: form.systemPrompt.trim(),
       modelId: form.modelId,
+      routeMode: form.routeMode ?? 'bound',
       visibility: form.visibility,
       tools: form.tools,
       kbIds: form.kbIds,
@@ -365,6 +371,15 @@ export default function AgentsPage({ agents, models, kbs, userId, onOpen, onCrea
                     <option value="">跟随默认</option>
                     {models.map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}
                   </select>
+                  <span className="sub" style={{ marginTop: 6, display: 'flex', alignItems: 'center', gap: 8 }}>
+                    <input
+                      type="checkbox"
+                      checked={(form.routeMode ?? 'bound') === 'auto'}
+                      disabled={!!form.modelId}
+                      onChange={(e) => setForm({ ...form, routeMode: e.target.checked ? 'auto' : 'bound' })}
+                    />
+                    自动路由（没绑定模型时按任务挑）
+                  </span>
                 </label>
                 <label className="field"><span>可见性</span>
                   <select className="input" value={form.visibility} onChange={(e) => setForm({ ...form, visibility: e.target.value as 'team' | 'private' })}>
