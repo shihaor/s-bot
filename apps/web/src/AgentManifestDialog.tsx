@@ -18,6 +18,7 @@ export function AgentManifestDialog({
   onToast: (msg: string) => void;
 }) {
   const [yaml, setYaml] = useState('');
+  const [lastYaml, setLastYaml] = useState('');
   const [versions, setVersions] = useState<AgentVersionInfo[]>([]);
   const [note, setNote] = useState('');
   const [busy, setBusy] = useState(false);
@@ -28,6 +29,7 @@ export function AgentManifestDialog({
     try {
       const r = await fetchAgentManifest(agent.id);
       setYaml(r.yaml);
+      setLastYaml(r.yaml);
       setVersions(r.versions);
       setError('');
     } catch (e) {
@@ -43,6 +45,7 @@ export function AgentManifestDialog({
     try {
       const r = await saveAgentManifest(agent.id, yaml, note);
       setYaml(r.yaml);
+      setLastYaml(r.yaml);
       setNote('');
       setVersions(await fetchAgentManifest(agent.id).then((x) => x.versions));
       onToast(`已保存并生成版本 ${r.version.version}`);
@@ -52,6 +55,43 @@ export function AgentManifestDialog({
     } finally {
       setBusy(false);
     }
+  }
+
+  /** 根据和上一版的差异，自动生成一句变更备注 */
+  function autoNote() {
+    if (yaml.trim() === lastYaml.trim()) {
+      setNote('内容未变化');
+      return;
+    }
+    const parseSections = (text: string) => {
+      const map = new Map<string, string[]>();
+      let current = '(头部)';
+      for (const line of text.split('\n')) {
+        const m = line.match(/^([a-zA-Z][\w]*):/);
+        if (m) current = m[1]!;
+        const list = map.get(current) ?? [];
+        list.push(line.trim());
+        map.set(current, list);
+      }
+      return map;
+    };
+    const a = parseSections(lastYaml);
+    const b = parseSections(yaml);
+    const changed: string[] = [];
+    for (const key of new Set([...a.keys(), ...b.keys()])) {
+      if ((a.get(key) ?? []).join('\n') !== (b.get(key) ?? []).join('\n')) changed.push(key);
+    }
+    const oldLines = lastYaml.split('\n');
+    const newLines = yaml.split('\n');
+    const added = newLines.filter((l) => !oldLines.includes(l)).length;
+    const removed = oldLines.filter((l) => !newLines.includes(l)).length;
+    const ver = (yaml.match(/^\s*version:\s*(\S+)/m) ?? [])[1] ?? '';
+    const prevVer = (lastYaml.match(/^\s*version:\s*(\S+)/m) ?? [])[1] ?? '';
+    const parts: string[] = [];
+    if (ver && prevVer && ver !== prevVer) parts.push(`版本 ${prevVer} → ${ver}`);
+    if (changed.length) parts.push(`修改 ${changed.slice(0, 4).join('、')}${changed.length > 4 ? ' 等' : ''}`);
+    parts.push(`+${added}/-${removed} 行`);
+    setNote(parts.join('，'));
   }
 
   async function rollback(v: AgentVersionInfo) {
@@ -89,45 +129,49 @@ export function AgentManifestDialog({
   }
 
   return (
-    <div className="sheet-mask" onClick={onClose}>
-      <div className="sheet manifest-sheet" onClick={(e) => e.stopPropagation()}>
+    <div className="overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
+      <div className="sheet manifest-sheet">
         <div className="sheet-head">
           <h3>结构化定义 · {agent.name}</h3>
           <p>基础信息 / 能力 / 执行约束 / 输入输出规范 / 评价标准。保存后生成一个本地版本，可随时回滚。</p>
         </div>
 
-        <div className="manifest-actions">
-          <button className="btn" onClick={() => fileRef.current?.click()}>导入 YAML</button>
-          <button className="btn" onClick={exportYaml}>导出 YAML</button>
-          <input ref={fileRef} type="file" accept=".yaml,.yml,.json" hidden onChange={(e) => { void importYaml(e.target.files?.[0] ?? null); e.target.value = ''; }} />
-          <span className="spacer" />
-          <input className="input manifest-note" value={note} onChange={(e) => setNote(e.target.value)} placeholder="这次改了什么（版本备注）" />
-          <button className="btn primary" disabled={busy} onClick={() => void save()}>{busy ? '保存中…' : '保存并生成版本'}</button>
+        <div className="sheet-body manifest-body">
+          <div className="manifest-toolbar">
+            <button className="btn" onClick={() => fileRef.current?.click()}>导入 YAML</button>
+            <button className="btn" onClick={exportYaml}>导出 YAML</button>
+            <input ref={fileRef} type="file" accept=".yaml,.yml,.json" hidden onChange={(e) => { void importYaml(e.target.files?.[0] ?? null); e.target.value = ''; }} />
+            <span className="spacer" />
+            <button className="btn" onClick={autoNote} title="根据和上一版的差异生成备注">自动生成备注</button>
+            <input className="input manifest-note" value={note} onChange={(e) => setNote(e.target.value)} placeholder="这次改了什么（版本备注）" />
+            <button className="btn primary manifest-save" disabled={busy} onClick={() => void save()}>{busy ? '保存中…' : '保存并生成版本'}</button>
+          </div>
+
+          {error && <div className="office-error">{error}</div>}
+
+          <textarea
+            className="manifest-editor"
+            value={yaml}
+            onChange={(e) => setYaml(e.target.value)}
+            spellCheck={false}
+          />
+
+          <div className="manifest-versions">
+            <div className="manifest-versions-head">版本历史（本地）</div>
+            {versions.length === 0 && <div className="sub">还没有版本记录，保存一次就会生成。</div>}
+            {versions.map((v) => (
+              <div key={v.id} className="manifest-version">
+                <b>v{v.version}</b>
+                <span className="note">{v.note || '（无备注）'}</span>
+                <span className="time">{new Date(v.createdAt).toLocaleString('zh-CN', { hour12: false })}</span>
+                <button className="btn" disabled={busy} onClick={() => void rollback(v)}>回滚</button>
+              </div>
+            ))}
+          </div>
         </div>
 
-        {error && <div className="office-error">{error}</div>}
-
-        <textarea
-          className="manifest-editor"
-          value={yaml}
-          onChange={(e) => setYaml(e.target.value)}
-          spellCheck={false}
-        />
-
-        <div className="manifest-versions">
-          <div className="manifest-versions-head">版本历史（本地）</div>
-          {versions.length === 0 && <div className="sub">还没有版本记录，保存一次就会生成。</div>}
-          {versions.map((v) => (
-            <div key={v.id} className="manifest-version">
-              <b>v{v.version}</b>
-              <span className="note">{v.note || '（无备注）'}</span>
-              <span className="time">{new Date(v.createdAt).toLocaleString('zh-CN', { hour12: false })}</span>
-              <button className="btn" disabled={busy} onClick={() => void rollback(v)}>回滚</button>
-            </div>
-          ))}
-        </div>
-
-        <div className="sheet-foot">
+        <div className="sheet-foot manifest-foot">
+          <span className="manifest-foot-hint">每次保存都会生成一个本地版本，改动可随时回滚。</span>
           <button className="btn" onClick={onClose}>关闭</button>
         </div>
       </div>

@@ -1832,3 +1832,15 @@ html { transition: background-color 0.16s ease, color 0.16s ease; }
 .manifest-version b { flex: none; color: #8fc2ff; }
 .manifest-version .note { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-dim); }
 .manifest-version .time { flex: none; color: var(--text-faint); font-size: 10.5px; }
+
+
+/* 结构化定义弹窗：居中 + 间距调整 */
+.manifest-sheet { width: min(880px, 94vw); max-height: 88vh; }
+.manifest-body { display: flex; flex-direction: column; gap: 10px; padding: 14px 22px 16px; }
+.manifest-toolbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding-right: 6px; }
+.manifest-toolbar .spacer { flex: 1; min-width: 12px; }
+.manifest-toolbar .manifest-note { max-width: 250px; height: 32px; font-size: 12px; }
+.manifest-toolbar .manifest-save { margin-right: 2px; }
+.manifest-foot { justify-content: space-between; padding-left: 24px; padding-right: 24px; }
+.manifest-foot-hint { font-size: 11.5px; color: var(--text-faint); }
+.manifest-editor { min-height: 300px; max-height: 46vh; }
