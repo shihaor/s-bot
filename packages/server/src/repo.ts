@@ -113,6 +113,14 @@ const mapConversation = (r: any, withMembers = true): Conversation => ({
   workflowDone: !!r.workflow_done,
   p2pGroupId: r.p2p_group_id ?? null,
   p2pHostId: r.p2p_host_id ?? null,
+  p2pPeerCount: (() => {
+    try {
+      const peers = JSON.parse(r.p2p_peers ?? '[]');
+      return Array.isArray(peers) ? peers.length : 0;
+    } catch {
+      return 0;
+    }
+  })(),
   workspaceDir: r.workspace_dir ?? '',
   createdAt: r.created_at,
   updatedAt: r.updated_at,
@@ -253,6 +261,11 @@ export function addMessage(input: {
     status: input.status ?? 'done',
     createdAt,
   };
+}
+
+/** P2P 消息可能重复到达，落库前先查一下 */
+export function messageExists(id: string): boolean {
+  return !!db.prepare('SELECT 1 FROM messages WHERE id = ?').get(id);
 }
 
 export function createAgent(input: {

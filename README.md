@@ -57,7 +57,7 @@ S-BOT 采用 **Open Core** 模式，边界很清楚：
 - opencode 执行引擎：读写文件、跑命令、工具审批（允许一次 / 总是允许 / 拒绝）
 - 知识库（RAGFlow）检索 + 引用角标
 - 对话式创建智能体 / 技能 / 群聊工作流
-- 真人成员、内网发现（飞秋式）、P2P 邀请、Mattermost 邀请
+- 真人成员、内网发现（飞秋式）、P2P 邀请、群消息 fan-out、智能体在创建者机器执行、Mattermost 邀请
 - 模型服务：主流厂商预设（DeepSeek / 千问 / OpenAI / Claude / Gemini / Kimi / 智谱 / 硅基流动 / Ollama），内置 URL 只填 Key，模型 ID 一键拉取
 - 主题（亮/暗/跟随系统）、桌面通知、单实例、启动动画
 - Windows 安装包（NSIS，含版本检测：降级红字警告 / 覆盖确认 / 升级提示）

@@ -3725,6 +3725,12 @@ export default function App() {
                 </div>
                 <div className="spacer" />
                 <div className="chip">{runtime || '本地'}</div>
+                {active.type === 'group' && active.p2pGroupId && (
+                  <div className="chip p2p-chip" title="联邦群聊：消息同步到其他客户端，智能体在各自创建者机器执行">
+                    <i className="p2p-dot" />
+                    联机 {active.p2pPeerCount ?? 0}
+                  </div>
+                )}
                 {(() => {
                   const list = headerTasks;
                   const doing = list.filter((t) => t.status !== 'done').length;

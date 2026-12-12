@@ -20,6 +20,7 @@ import {
   findConversationByP2PGroup,
   getP2PState,
   setP2PState,
+  messageExists,
   upsertP2PAgent,
   upsertP2PHuman,
   createGroup,
@@ -1523,7 +1524,7 @@ app.post('/api/p2p/receive-message', async (c) => {
   const token = String(b?.token ?? '');
   const from = b?.from as { id?: string; name?: string } | undefined;
   const msg = b?.message as {
-    authorType?: string; authorId?: string | null; authorName?: string | null; authorColor?: string | null; authorInitial?: string | null;
+    id?: string; authorType?: string; authorId?: string | null; authorName?: string | null; authorColor?: string | null; authorInitial?: string | null;
     role?: string; text?: string; parts?: unknown[]; createdAt?: number;
   } | undefined;
   if (!groupId || !from?.id || (!msg?.text && !(Array.isArray(msg?.parts) && msg.parts.length))) {
@@ -1534,17 +1535,48 @@ app.post('/api/p2p/receive-message', async (c) => {
   if (!conv) return c.json({ ok: false, error: '群不存在' }, 404);
   const state = getP2PState(conv.id);
   if (!state || state.token !== token) return c.json({ ok: false, error: '群 token 不匹配' }, 403);
+  // 同一条消息可能从多个路径到达；带 id 时去重，避免重复落库
+  if (msg.id && messageExists(msg.id)) return c.json({ ok: true, duplicate: true });
 
   // 对方在 P2P 里登记的 host/port（文件回源要用）
   const peerIdForFile = String(from.id);
   const peerLink = state.peers.find((p) => p.id === peerIdForFile);
   const fileOrigin = { host: peerLink?.host || p2pRemoteAddress(c), port: Number(peerLink?.port ?? 0), token: state.token };
 
-  // 把发送方的本地成员 id 映射到本地的影子成员（p_<peerId>_<memberId>）
+  // 把发送方的成员 id 映射到本地成员：
+  // - 普通本地 id → p_<peerId>_<memberId> 影子
+  // - 已经是 p_ 开头的全局 id → 原样保留
+  // - 如果是本机自己的前缀 → 还原成本地成员 id，显示成本机智能体
   const peerId = String(from.id);
+  const ownId = p2pOwnId();
   const authorLocalId = String(msg.authorId ?? '');
-  let shadowId: string | null = authorLocalId ? `p_${peerId}_${authorLocalId}` : null;
+  let shadowId: string | null = authorLocalId
+    ? authorLocalId.startsWith('p_')
+      ? (authorLocalId.startsWith(`p_${ownId}_`) ? authorLocalId.slice(`p_${ownId}_`.length) : authorLocalId)
+      : `p_${peerId}_${authorLocalId}`
+    : null;
   let shadow: ReturnType<typeof getAgent> | ReturnType<typeof getHuman> = shadowId ? (getAgent(shadowId) ?? getHuman(shadowId)) : null;
+  // 远端智能体第一次发言时，本地可能还没有它的影子成员
+  if (!shadow && shadowId && shadowId.startsWith('p_') && msg.authorName) {
+    if (msg.authorType === 'agent') {
+      upsertP2PAgent({
+        id: shadowId,
+        name: String(msg.authorName),
+        color: msg.authorColor ?? undefined,
+        initial: msg.authorInitial ?? undefined,
+      });
+      shadow = getAgent(shadowId);
+    } else {
+      upsertP2PHuman({
+        id: shadowId,
+        name: String(msg.authorName),
+        color: msg.authorColor ?? undefined,
+        initial: msg.authorInitial ?? undefined,
+      });
+      shadow = getHuman(shadowId);
+    }
+    if (shadow) addMember(conv.id, shadowId, msg.authorType === 'agent' ? 'agent' : 'human');
+  }
   // 对方没登录、没有本地成员 id 时：按名字匹配同名的影子真人，保证这边能认出发送者
   if (!shadow) {
     const name = String(msg.authorName ?? from.name ?? '').trim();
@@ -1558,6 +1590,7 @@ app.post('/api/p2p/receive-message', async (c) => {
   }
 
   const saved = addMessage({
+    id: msg.id,
     conversationId: conv.id,
     // 远端来的一律按「真人」处理：对方没登录时 authorType 可能是 user，但在这边不能当成「我本人」
     authorType: msg.authorType === 'agent' ? 'agent' : 'human',
@@ -1660,7 +1693,7 @@ async function p2pPost(host: string, port: number, path: string, body: unknown, 
 /** 把群里的一条消息转发给所有远端真人（失败忽略，不阻塞主流程） */
 async function forwardGroupMessage(
   conv: Conversation,
-  msg: { authorType: string; authorId: string | null; authorName?: string | null; authorColor?: string | null; authorInitial?: string | null; role: string; text: string; parts?: unknown[]; createdAt: number },
+  msg: { id: string; authorType: string; authorId: string | null; authorName?: string | null; authorColor?: string | null; authorInitial?: string | null; role: string; text: string; parts?: unknown[]; createdAt: number },
 ): Promise<void> {
   const state = getP2PState(conv.id);
   if (!state || !state.peers.length) return;
@@ -1670,6 +1703,7 @@ async function forwardGroupMessage(
     token: state.token,
     from: { id: own.id, name: own.name },
     message: {
+      id: msg.id,
       authorType: msg.authorType,
       authorId: msg.authorId,
       authorName: msg.authorName ?? null,
@@ -1730,7 +1764,8 @@ async function p2pSummary(conv: Conversation): Promise<string> {
 function p2pMemberCards(conv: Conversation): P2PMemberCard[] {
   const own = p2pOwnId();
   return conv.members.map((m) => ({
-    p2pId: `p_${own}_${m.memberId}`,
+    // 影子成员本身已经是全局 ID，不要再套一层前缀
+    p2pId: m.memberId.startsWith('p_') ? m.memberId : `p_${own}_${m.memberId}`,
     kind: m.memberType,
     memberId: m.memberId,
     name: m.name,
@@ -1739,6 +1774,136 @@ function p2pMemberCards(conv: Conversation): P2PMemberCard[] {
     initial: m.initial,
     skills: m.memberType === 'agent' ? getAgent(m.memberId)?.skills ?? [] : undefined,
   }));
+}
+
+/* ---------- P2P 成员同步 / 远程智能体执行 ---------- */
+
+const p2pPendingTurns = new Map<
+  string,
+  { resolve: (msg: P2PReplyMessage | null) => void; timer: NodeJS.Timeout }
+>();
+
+interface P2PReplyMessage {
+  id?: string;
+  authorType?: string;
+  authorId?: string | null;
+  authorName?: string | null;
+  authorColor?: string | null;
+  authorInitial?: string | null;
+  role?: string;
+  text?: string;
+  parts?: unknown[];
+  modelId?: string | null;
+  status?: string;
+  createdAt?: number;
+}
+
+/** 找到某个影子成员属于哪台远端机器（p_<peerId>_<memberId>） */
+function p2pRemotePeerOf(conv: Conversation, memberId: string): { id: string; name: string; host: string; port: number } | null {
+  const state = getP2PState(conv.id);
+  if (!state || !memberId.startsWith('p_')) return null;
+  for (const peer of state.peers) {
+    if (peer.id && memberId.startsWith(`p_${peer.id}_`)) return peer;
+  }
+  return null;
+}
+
+/** 把最新成员列表同步给所有 peer（群主调用） */
+async function p2pSyncMembers(conv: Conversation): Promise<void> {
+  const state = getP2PState(conv.id);
+  if (!state || !state.peers.length) return;
+  const payload = {
+    kind: 'members',
+    groupId: state.groupId,
+    token: state.token,
+    members: p2pMemberCards(conv),
+  };
+  await Promise.allSettled(
+    state.peers.map((p) => p2pPost(p.host, p.port, '/api/p2p/members', payload, state.token)),
+  );
+}
+
+/** 收到的成员卡片落成本地影子成员 */
+function p2pApplyMemberCards(conv: Conversation, cards: P2PMemberCard[], announce = false): void {
+  for (const card of cards) {
+    if (!card?.p2pId || !card?.name) continue;
+    if (card.kind === 'agent') {
+      upsertP2PAgent({
+        id: card.p2pId,
+        name: card.name,
+        role: card.role,
+        color: card.color,
+        initial: card.initial,
+        skills: card.skills,
+      });
+    } else {
+      upsertP2PHuman({
+        id: card.p2pId,
+        name: card.name,
+        role: card.role,
+        color: card.color,
+        initial: card.initial,
+      });
+    }
+    addMember(conv.id, card.p2pId, card.kind);
+    if (announce) {
+      addMessage({
+        conversationId: conv.id,
+        authorType: 'system',
+        authorId: null,
+        role: 'system',
+        text: card.kind === 'agent' ? `${card.name}（智能体）加入了群聊` : `${card.name} 加入了群聊`,
+      });
+    }
+  }
+}
+
+/** 群主请求智能体所在的创建者机器执行一次发言 */
+async function p2pRequestAgentTurn(
+  conv: Conversation,
+  memberId: string,
+  localAgentId: string,
+  prompt: string,
+  history: Array<{ role: 'user' | 'assistant'; content: string }>,
+): Promise<P2PReplyMessage | null> {
+  const state = getP2PState(conv.id);
+  const peer = p2pRemotePeerOf(conv, memberId);
+  if (!state || !peer) return null;
+
+  const turnId = `turn_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+  const result = new Promise<P2PReplyMessage | null>((resolve) => {
+    const timer = setTimeout(() => {
+      p2pPendingTurns.delete(turnId);
+      resolve(null);
+    }, 90_000);
+    p2pPendingTurns.set(turnId, { resolve, timer });
+  });
+
+  try {
+    await p2pPost(
+      peer.host,
+      peer.port,
+      '/api/p2p/agent-turn',
+      {
+        kind: 'agent-turn',
+        groupId: state.groupId,
+        token: state.token,
+        turnId,
+        agentId: localAgentId,
+        prompt,
+        history: history.slice(-12),
+      },
+      state.token,
+    );
+  } catch {
+    const pending = p2pPendingTurns.get(turnId);
+    if (pending) {
+      clearTimeout(pending.timer);
+      p2pPendingTurns.delete(turnId);
+      pending.resolve(null);
+    }
+  }
+  return result;
 }
 
 /** 群主邀请一个内网同事：生成群 ID/token、摘要，发到对方 P2P 端口 */
@@ -1824,8 +1989,26 @@ app.post('/api/p2p/invites/:inviteId/accept', async (c) => {
   const localColor = String(b?.color ?? '#5B8CFF');
   const localInitial = String(b?.initial ?? localName.slice(0, 1));
   const self = upsertHuman({ name: localName, role: localRole });
+  const own = getLanIdentity();
+
+  // 把自己团队的智能体一起带进群：只同步元数据卡片，模型 / Key / systemPrompt 留在本机
+  const ownAgents: P2PMemberCard[] = listAgents()
+    // 影子成员（p_ 开头）属于别的机器，不能再被当成自家智能体二次分享
+    .filter((a) => a.visibility !== 'private' && !a.id.startsWith('p_'))
+    .slice(0, 4)
+    .map((a) => ({
+      p2pId: `p_${own.id}_${a.id}`,
+      kind: 'agent' as const,
+      memberId: a.id,
+      name: a.name,
+      role: a.role,
+      color: a.color,
+      initial: a.initial,
+      skills: a.skills,
+    }));
 
   const memberIds: string[] = [self.id];
+  for (const card of ownAgents) memberIds.push(card.memberId);
   for (const card of invite.members.slice(0, 6)) {
     if (!card?.p2pId || !card?.name) continue;
     if (card.kind === 'agent') {
@@ -1850,8 +2033,7 @@ app.post('/api/p2p/invites/:inviteId/accept', async (c) => {
   }
 
   if (memberIds.length < 2) return c.json({ ok: false, error: '邀请里没有可加入的成员' }, 400);
-  const conv = createGroup(invite.title, memberIds.slice(0, 7));
-  const own = getLanIdentity();
+  const conv = createGroup(invite.title, memberIds.slice(0, 10));
   setP2PState(conv.id, {
     groupId: invite.groupId,
     hostId: invite.host.id,
@@ -1894,6 +2076,7 @@ app.post('/api/p2p/invites/:inviteId/accept', async (c) => {
           color: localColor,
           initial: localInitial,
         },
+        agents: ownAgents,
       },
       invite.token,
     );
@@ -1937,6 +2120,10 @@ app.post('/api/p2p/accept', async (c) => {
     });
   }
 
+  // 对方接受邀请时一起带来的智能体卡片
+  const agents = Array.isArray(b?.agents) ? (b.agents as P2PMemberCard[]) : [];
+  if (agents.length) p2pApplyMemberCards(conv, agents.slice(0, 6), true);
+
   const peer = b?.peer as { id?: string; name?: string; port?: number } | undefined;
   if (peer?.id) {
     const host = p2pRemoteAddress(c);
@@ -1950,6 +2137,117 @@ app.post('/api/p2p/accept', async (c) => {
     });
     setP2PState(conv.id, { peers });
   }
+
+  // 新成员 / 新智能体加入后，把最新成员列表同步给所有客户端
+  const fresh = getConversation(conv.id);
+  if (fresh) void p2pSyncMembers(fresh);
+  return c.json({ ok: true });
+});
+
+/* ---------- P2P 成员同步 / 远程智能体执行端点 ---------- */
+
+/** 群主同步成员列表（新成员加入后调用） */
+app.post('/api/p2p/members', async (c) => {
+  const b = await c.req.json().catch(() => ({} as any));
+  const conv = findConversationByP2PGroup(String(b?.groupId ?? ''));
+  if (!conv) return c.json({ ok: false, error: '群不存在' }, 404);
+  const state = getP2PState(conv.id);
+  if (!state || state.token !== String(b?.token ?? '')) return c.json({ ok: false, error: '群 token 不匹配' }, 403);
+  const cards = Array.isArray(b?.members) ? (b.members as P2PMemberCard[]) : [];
+  p2pApplyMemberCards(conv, cards);
+  return c.json({ ok: true });
+});
+
+/** 群主请求某台机器执行它自己的智能体 */
+app.post('/api/p2p/agent-turn', async (c) => {
+  const b = await c.req.json().catch(() => ({} as any));
+  const conv = findConversationByP2PGroup(String(b?.groupId ?? ''));
+  if (!conv) return c.json({ ok: false, error: '群不存在' }, 404);
+  const state = getP2PState(conv.id);
+  if (!state || state.token !== String(b?.token ?? '')) return c.json({ ok: false, error: '群 token 不匹配' }, 403);
+
+  const agent = getAgent(String(b?.agentId ?? ''));
+  if (!agent) return c.json({ ok: false, error: '本机没有这个智能体' }, 404);
+  const turnId = String(b?.turnId ?? '');
+  if (!turnId) return c.json({ ok: false, error: 'turnId required' }, 400);
+  const prompt = String(b?.prompt ?? '');
+  const history = Array.isArray(b?.history)
+    ? (b.history as Array<{ role?: string; content?: string }>)
+        .filter((m) => (m.role === 'user' || m.role === 'assistant') && typeof m.content === 'string')
+        .map((m) => ({ role: m.role as 'user' | 'assistant', content: String(m.content).slice(0, 12_000) }))
+    : [];
+
+  const hostPeer = state.peers.find((p) => p.id === state.hostId) ?? state.peers[0];
+  if (!hostPeer) return c.json({ ok: false, error: '群主地址未知' }, 400);
+
+  const model = (agent.modelId ? getModel(agent.modelId) : null) || getDefaultModel();
+  const cfg = toConfig(model);
+  let full = '';
+  try {
+    for await (const delta of generateReply(
+      {
+        agentName: agent.name,
+        agentRole: agent.role,
+        systemPrompt: agent.systemPrompt,
+        skills: agent.skills,
+        history,
+        userText: prompt,
+        modelConfig: cfg,
+      },
+      cfg,
+    )) {
+      full += delta;
+    }
+  } catch {
+    full = '';
+  }
+  if (!full.trim()) full = '我这边暂时没能生成回复，稍后再试。';
+
+  const own = p2pOwnId();
+  const message: P2PReplyMessage = {
+    id: `msg_${turnId}`,
+    authorType: 'agent',
+    authorId: `p_${own}_${agent.id}`,
+    authorName: agent.name,
+    authorColor: agent.color,
+    authorInitial: agent.initial,
+    role: 'assistant',
+    text: full,
+    parts: [],
+    modelId: model?.id ?? null,
+    status: 'done',
+    createdAt: Date.now(),
+  };
+
+  try {
+    await p2pPost(
+      hostPeer.host,
+      hostPeer.port,
+      '/api/p2p/agent-reply',
+      { kind: 'agent-reply', groupId: state.groupId, token: state.token, turnId, message },
+      state.token,
+    );
+    return c.json({ ok: true });
+  } catch (e) {
+    return c.json({ ok: false, error: String((e as Error).message ?? e) }, 502);
+  }
+});
+
+/** 创建者机器把智能体回复送回群主 */
+app.post('/api/p2p/agent-reply', async (c) => {
+  const b = await c.req.json().catch(() => ({} as any));
+  const conv = findConversationByP2PGroup(String(b?.groupId ?? ''));
+  if (!conv) return c.json({ ok: false, error: '群不存在' }, 404);
+  const state = getP2PState(conv.id);
+  if (!state || state.token !== String(b?.token ?? '')) return c.json({ ok: false, error: '群 token 不匹配' }, 403);
+
+  const turnId = String(b?.turnId ?? '');
+  const pending = p2pPendingTurns.get(turnId);
+  if (!pending) return c.json({ ok: false, error: '这次发言已超时' }, 404);
+  clearTimeout(pending.timer);
+  p2pPendingTurns.delete(turnId);
+  const msg = b?.message as P2PReplyMessage | undefined;
+  pending.resolve(msg?.id && typeof msg.text === 'string' ? msg : null);
   return c.json({ ok: true });
 });
 
@@ -4045,7 +4343,10 @@ async function postDiscussionConclusion(
 ): Promise<void> {
   if (conv.type !== 'group' || messages.length < 2) return;
   const agents = conv.members.filter((m) => m.memberType === 'agent' && !m.muted);
-  const leadMember = agents.find((a) => /产品|评审|主持|架构/.test(`${a.name} ${a.role}`)) ?? agents[0];
+  // 主持人优先选本机智能体：远端影子成员没有 systemPrompt / 模型配置
+  const localAgents = agents.filter((a) => !a.memberId.startsWith('p_'));
+  const leadPool = localAgents.length ? localAgents : agents;
+  const leadMember = leadPool.find((a) => /产品|评审|主持|架构/.test(`${a.name} ${a.role}`)) ?? leadPool[0];
   const lead = leadMember ? getAgent(leadMember.memberId) : null;
   if (!lead) return;
 
@@ -4097,7 +4398,7 @@ async function postDiscussionConclusion(
     text += `\n\n${mentions} 目前还有分歧，请你们拍板。`;
   }
 
-  addMessage({
+  const conclusion = addMessage({
     conversationId: conv.id,
     authorType: 'agent',
     authorId: lead.id,
@@ -4105,6 +4406,8 @@ async function postDiscussionConclusion(
     text,
     parts: [{ type: 'discussion-conclusion' }],
   });
+  // P2P 群：结论也同步给远端客户端
+  void forwardGroupMessage(conv, conclusion);
 
   if (hasConflict) {
     for (const h of humans) {
@@ -6099,7 +6402,22 @@ app.post('/api/conversations/:id/messages', async (c) => {
       let sawEvent = false;
       const tools: Array<{ type: 'tool'; toolId: string; name: string; detail: string; file?: string | null; status: string }> = [];
 
-      if (opencodeOn) {
+      // 这个智能体属于别的客户端：让创建者机器执行，本机只协调
+      const remotePeer = p2pRemotePeerOf(conv, agentId);
+      let remoteUsed = false;
+      if (remotePeer) {
+        const localAgentId = agentId.slice(`p_${remotePeer.id}_`.length);
+        const reply = await p2pRequestAgentTurn(conv, agentId, localAgentId, roundText, history);
+        if (reply?.text) {
+          full = reply.text;
+        } else {
+          full = '（对方机器暂时没有响应，稍后再试一次）';
+          failed = true;
+        }
+        remoteUsed = true;
+      }
+
+      if (!remoteUsed && opencodeOn) {
         try {
           const sess = await ensureSession(id, agent, picked);
           usedOpencode = true;
@@ -6233,7 +6551,7 @@ app.post('/api/conversations/:id/messages', async (c) => {
         }
       }
 
-      if (!usedOpencode) {
+      if (!remoteUsed && !usedOpencode) {
         const tried = new Set<string>();
         const candidates = [...route.candidates, ...(picked ? [picked] : [])]
           .filter((m) => m && !tried.has(m.id) && (tried.add(m.id), true));
@@ -6360,8 +6678,10 @@ app.post('/api/conversations/:id/messages', async (c) => {
     }
 
     // 无限制/自由讨论模式：多轮讨论后由主持人智能体给出结论（有冲突时 @ 所有真人）
-    if (!aborted && (freeMode || conv.maxTurns === 0) && produced.length >= 2) {
-      await postDiscussionConclusion(conv, produced, defaultModel);
+    // 只统计真正发出的发言，失败的占位消息不进入结论
+    const spokenMessages = produced.filter((m) => m.status === 'done' && m.text.trim());
+    if (!aborted && (freeMode || conv.maxTurns === 0) && spokenMessages.length >= 2) {
+      await postDiscussionConclusion(conv, spokenMessages, defaultModel);
     }
 
     // 技术评审结束后：如果用户上传了 HTML 并要“实现”，给一张执行卡片
