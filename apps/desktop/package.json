@@ -1,6 +1,6 @@
 {
   "name": "@sbot/desktop",
-  "version": "0.2.44",
+  "version": "0.2.45",
   "private": true,
   "type": "module",
   "main": "dist/main.js",
@@ -17,59 +17,5 @@
     "electron-builder": "^26.0.0",
     "esbuild": "^0.25.0",
     "typescript": "^5.0.0"
-  },
-  "build": {
-    "appId": "com.sbot.desktop",
-    "productName": "S-BOT",
-    "directories": {
-      "output": "release"
-    },
-    "files": [
-      "dist/**/*",
-      "server/**/*",
-      "web/**/*",
-      "assets/**/*",
-      "package.json"
-    ],
-    "extraResources": [
-      {
-        "from": "resources/manual",
-        "to": "manual"
-      },
-      {
-        "from": "resources/office.zip",
-        "to": "office.zip"
-      },
-      {
-        "from": "resources/offline-kit.zip",
-        "to": "offline-kit.zip"
-      },
-      {
-        "from": "resources/sidecar",
-        "to": "sidecar"
-      },
-      {
-        "from": "../../CHANGELOG.md",
-        "to": "CHANGELOG.md"
-      }
-    ],
-    "asar": true,
-    "win": {
-      "target": [
-        "nsis"
-      ],
-      "icon": "assets/icon.png"
-    },
-    "linux": {
-      "target": [
-        "AppImage"
-      ],
-      "icon": "assets/icon.png"
-    },
-    "nsis": {
-      "oneClick": false,
-      "allowToChangeInstallationDirectory": true,
-      "include": "build/installer.nsh"
-    }
   }
 }

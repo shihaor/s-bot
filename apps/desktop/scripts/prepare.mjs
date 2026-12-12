@@ -1,5 +1,5 @@
 import { execFileSync, execSync } from 'node:child_process';
-import { copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as esbuild from 'esbuild';
@@ -157,7 +157,9 @@ await esbuild.build({
   format: 'cjs',
   target: 'node22',
   outfile: path.join(desktop, 'server/index.cjs'),
-  external: ['node:*'],
+  // ssh2 / cpu-features 的原生 .node 是可选加速，缺失时 ssh2 会回退到纯 JS；
+  // 打包时不要尝试把这些 .node 打进单文件 bundle
+  external: ['node:*', 'cpu-features', '*.node'],
   logLevel: 'info',
 });
 
@@ -169,12 +171,25 @@ await esbuild.build({
   format: 'cjs',
   target: 'node22',
   outfile: path.join(desktop, 'server/ssh-term.cjs'),
-  external: ['node:*'],
+  // ssh2 / cpu-features 的原生 .node 是可选加速，缺失时 ssh2 会回退到纯 JS；
+  // 打包时不要尝试把这些 .node 打进单文件 bundle
+  external: ['node:*', 'cpu-features', '*.node'],
   logLevel: 'info',
 });
 
+/** 递归复制目录：Node 的 cpSync 在 Windows 上拷大量前端产物时会静默崩溃，这里手动拷 */
+function copyDir(src, dst) {
+  mkdirSync(dst, { recursive: true });
+  for (const entry of readdirSync(src, { withFileTypes: true })) {
+    const from = path.join(src, entry.name);
+    const to = path.join(dst, entry.name);
+    if (entry.isDirectory()) copyDir(from, to);
+    else copyFileSync(from, to);
+  }
+}
+
 console.log('[prepare] copy web dist');
 rmSync(path.join(desktop, 'web'), { recursive: true, force: true });
-cpSync(path.join(repo, 'apps/web/dist'), path.join(desktop, 'web'), { recursive: true });
+copyDir(path.join(repo, 'apps/web/dist'), path.join(desktop, 'web'));
 
 console.log('[prepare] done');
