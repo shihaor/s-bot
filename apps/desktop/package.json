@@ -1,6 +1,8 @@
 {
   "name": "@sbot/desktop",
   "version": "0.2.45",
+  "description": "S-BOT 本地 AI 团队工作台",
+  "author": "S-BOT",
   "private": true,
   "type": "module",
   "main": "dist/main.js",
