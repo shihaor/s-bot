@@ -97,6 +97,7 @@ import CloudPage from './CloudPage';
 import ChatTasksDialog from './ChatTasksDialog';
 import { Markdown } from './markdown';
 import { ColleagueSearchDialog, MattermostInviteDialog } from './Colleagues';
+import { MattermostForwardDialog } from './MattermostForward';
 import { animateDrawer, animateIntro, animateOverlay, animatePanel, animateToast } from './anim';
 import {
   ConfirmDialog,
@@ -799,6 +800,7 @@ export default function App() {
   const [findColleaguesOpen, setFindColleaguesOpen] = useState(false);
   const [inviteExternalOpen, setInviteExternalOpen] = useState(false);
   const [inviteExternalUser, setInviteExternalUser] = useState('');
+  const [mmForward, setMmForward] = useState<{ text: string; source: string } | null>(null);
   const [lanPeers, setLanPeers] = useState<LanPeer[]>([]);
   const [manualOpen, setManualOpen] = useState(false);
   const [intro, setIntro] = useState<ChatIntro | null>(null);
@@ -1345,7 +1347,7 @@ export default function App() {
   }, []);
 
   // GSAP：弹窗渐显、抽屉滑入、开场白、toast
-  const dialogKey = `${loginOpen}|${newGroupOpen}|${findColleaguesOpen}|${inviteExternalOpen}|${!!taskDialog}|${chatTasksOpen}|${!!permissionReq}|${!!formReq}|${!!renameTarget}|${!!selectedCitation}|${!!ocSetup}|${manualOpen}`;
+  const dialogKey = `${loginOpen}|${newGroupOpen}|${findColleaguesOpen}|${inviteExternalOpen}|${!!mmForward}|${!!taskDialog}|${chatTasksOpen}|${!!permissionReq}|${!!formReq}|${!!renameTarget}|${!!selectedCitation}|${!!ocSetup}|${manualOpen}`;
   useEffect(() => {
     const overlays = document.querySelectorAll('.overlay');
     animateOverlay((overlays[overlays.length - 1] as HTMLElement) ?? null);
@@ -3891,6 +3893,13 @@ export default function App() {
                           <div className="bubble-wrap">
                             <div className={`bubble ${isSummary ? 'summary' : ''} ${isConclusion ? 'conclusion' : ''}`}><RichText text={m.text} /></div>
                             <button className="copy-btn" title="复制 Markdown 源码" onClick={() => void copyMessage(m.text)}>复制</button>
+                            <button
+                              className="copy-btn mm-fwd-btn"
+                              title="转发到 Mattermost 频道"
+                              onClick={() => setMmForward({ text: m.text, source: `会话「${active.title}」` })}
+                            >
+                              转发
+                            </button>
                           </div>
                           {renderParts(m, (id, status) => void handleTaskStatus(id, status), decidedTasks, (c) => setSelectedCitation(c), (p) => void saveMessageFile(p), handoffCtl)}
                           {active.type === 'dm' && m.id === lastAgentMsgId && !isRunning && dismissedQuick !== m.id && (
@@ -4301,6 +4310,14 @@ export default function App() {
           }}
           inviteConversationId={active?.type === 'group' ? active.id : undefined}
           onInviteLan={(peer) => void handleInviteLan(peer)}
+          onToast={showToast}
+        />
+      )}
+      {mmForward && (
+        <MattermostForwardDialog
+          text={mmForward.text}
+          source={mmForward.source}
+          onClose={() => setMmForward(null)}
           onToast={showToast}
         />
       )}

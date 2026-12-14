@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { TopologyData, TopologyNode } from './api';
-import { fetchTopology, probeModel, setDefaultModel } from './api';
+import {
+  fetchModelCapabilities, fetchTopology, probeModel, setDefaultModel,
+  type ModelCapabilityReport,
+} from './api';
 import gitlabIcon from './icons/gitlab.svg';
 import mattermostIcon from './icons/mattermost.svg';
 import ragflowIcon from './icons/ragflow.svg';
@@ -75,7 +78,9 @@ export function ModelTopology({
   const [pos, setPos] = useState<Record<string, { x: number; y: number }>>({});
   const [size, setSize] = useState({ w: 900, h: 560 });
   const [tip, setTip] = useState<{ x: number; y: number; node: TopologyNode } | null>(null);
-  const [busy, setBusy] = useState<string | null>(null);
+  const [probing, setProbing] = useState<{ id: string; full: boolean } | null>(null);
+  const [caps, setCaps] = useState<Record<string, ModelCapabilityReport | null>>({});
+  const [capsLoading, setCapsLoading] = useState<string | null>(null);
 
   const canvasRef = useRef<HTMLDivElement | null>(null);
   const dragRef = useRef<{ id: string; dx: number; dy: number; moved: boolean } | null>(null);
@@ -117,7 +122,7 @@ export function ModelTopology({
   useEffect(() => {
     if (!data) return;
     let saved: Record<string, { x: number; y: number }> = {};
-    try { saved = JSON.parse(localStorage.getItem('sbot.topo.pos.v2') ?? '{}'); } catch { saved = {}; }
+    try { saved = JSON.parse(localStorage.getItem('sbot.topo.pos.v3') ?? '{}'); } catch { saved = {}; }
     const next: Record<string, { x: number; y: number }> = {};
     const others = data.nodes.filter((n) => n.id !== 'client');
     const models = others.filter((n) => n.kind === 'model');
@@ -126,15 +131,18 @@ export function ModelTopology({
     const place = (n: TopologyNode, x: number, y: number) => {
       const s = saved[n.id];
       if (s && Number.isFinite(s.x) && Number.isFinite(s.y)) {
-        next[n.id] = { x: Math.min(size.w - 60, Math.max(60, s.x)), y: Math.min(size.h - 50, Math.max(50, s.y)) };
+        next[n.id] = {
+          x: Math.min(size.w - 100, Math.max(100, s.x)),
+          y: Math.min(size.h - 40, Math.max(40, s.y)),
+        };
       } else {
         next[n.id] = { x, y };
       }
     };
     const client = data.nodes.find((n) => n.id === 'client');
     if (client) place(client, size.w * 0.5, size.h * 0.44);
-    models.forEach((n, i) => place(n, size.w * 0.84, size.h * ((i + 1) / (models.length + 1))));
-    services.forEach((n, i) => place(n, size.w * 0.16, size.h * ((i + 1) / (services.length + 1))));
+    models.forEach((n, i) => place(n, size.w * 0.83, size.h * ((i + 1) / (models.length + 1))));
+    services.forEach((n, i) => place(n, size.w * 0.17, size.h * ((i + 1) / (services.length + 1))));
     if (lanNode) place(lanNode, size.w * 0.5, size.h * 0.87);
     setPos(next);
   }, [data, size.w, size.h]);
@@ -146,8 +154,8 @@ export function ModelTopology({
       const el = canvasRef.current;
       if (!d || !el) return;
       const r = el.getBoundingClientRect();
-      const x = Math.min(r.width - 40, Math.max(40, e.clientX - r.left - d.dx));
-      const y = Math.min(r.height - 30, Math.max(30, e.clientY - r.top - d.dy));
+      const x = Math.min(r.width - 100, Math.max(100, e.clientX - r.left - d.dx));
+      const y = Math.min(r.height - 40, Math.max(40, e.clientY - r.top - d.dy));
       d.moved = true;
       setPos((prev) => ({ ...prev, [d.id]: { x, y } }));
     };
@@ -157,7 +165,7 @@ export function ModelTopology({
       if (!d) return;
       if (d.moved) {
         setPos((prev) => {
-          try { localStorage.setItem('sbot.topo.pos.v2', JSON.stringify(prev)); } catch { /* ignore */ }
+          try { localStorage.setItem('sbot.topo.pos.v3', JSON.stringify(prev)); } catch { /* ignore */ }
           return prev;
         });
       }
@@ -199,20 +207,37 @@ export function ModelTopology({
     return 'out';
   };
 
-  async function probeModelNode(n: TopologyNode) {
+  async function probeModelNode(n: TopologyNode, full: boolean) {
     const id = String(n.meta.modelId ?? '');
     if (!id) return;
-    setBusy(n.id);
+    setProbing({ id: n.id, full });
     try {
-      const r = await probeModel(id);
-      onToast(`测评完成：${r.latencyMs}ms，工具调用${r.toolsOk ? '正常' : '不支持'}`);
+      const r = await probeModel(id, full);
+      setCaps((prev) => ({ ...prev, [n.id]: r.report }));
+      onToast(full
+        ? `完整测评完成：延迟 ${r.latencyMs}ms，工具${r.toolsOk ? '可用' : '不可用'}，长文本${r.longContext?.ok ? '通过' : '未通过'}`
+        : `快速测评完成：延迟 ${r.latencyMs}ms，工具调用${r.toolsOk ? '正常' : '不支持'}`);
       await load(true);
     } catch (e) {
       onToast(String((e as Error).message ?? e));
     } finally {
-      setBusy(null);
+      setProbing(null);
     }
   }
+
+  // 选中模型节点时加载已保存的能力画像
+  useEffect(() => {
+    if (!selectedId || !selectedId.startsWith('model:')) return;
+    if (caps[selectedId] !== undefined) return;
+    const modelId = selectedId.slice('model:'.length);
+    let cancelled = false;
+    setCapsLoading(selectedId);
+    fetchModelCapabilities(modelId)
+      .then((r) => { if (!cancelled) setCaps((prev) => ({ ...prev, [selectedId]: r })); })
+      .catch(() => { if (!cancelled) setCaps((prev) => ({ ...prev, [selectedId]: null })); })
+      .finally(() => { if (!cancelled) setCapsLoading(null); });
+    return () => { cancelled = true; };
+  }, [selectedId, caps]);
 
   async function makeDefault(n: TopologyNode) {
     const id = String(n.meta.modelId ?? '');
@@ -305,6 +330,25 @@ export function ModelTopology({
                 <div className="topo-glyph"><Glyph icon={n.icon} /></div>
                 <b>{n.name}</b>
                 <small>{n.sub}</small>
+                {typeof n.meta.purpose === 'string' && n.meta.purpose ? (
+                  <p className="topo-node-purpose">{String(n.meta.purpose)}</p>
+                ) : null}
+                {n.kind === 'model' && (() => {
+                  const c = n.meta.caps as { tools?: boolean; long?: boolean | null; format?: boolean | null; fast?: boolean } | null;
+                  if (!c) return null;
+                  const chips: Array<[string, string]> = [];
+                  if (c.tools) chips.push(['工具', 'good']);
+                  if (c.long) chips.push(['长文', 'good']);
+                  if (c.format) chips.push(['格式', 'good']);
+                  if (c.fast) chips.push(['快', 'good']);
+                  if (c.tools === false) chips.push(['无工具', 'bad']);
+                  if (chips.length === 0) return null;
+                  return (
+                    <div className="topo-caps-chips">
+                      {chips.slice(0, 3).map(([t, k]) => <i key={t} className={k}>{t}</i>)}
+                    </div>
+                  );
+                })()}
               </div>
             );
           })}
@@ -334,6 +378,18 @@ export function ModelTopology({
               <div className="topo-kv"><span>状态</span><b className={`topo-status ${selected.status}`}>● {STATUS_TEXT[selected.status]}</b></div>
               {selected.address && <div className="topo-kv"><span>地址</span><b title={selected.address}>{selected.address}</b></div>}
               <div className="topo-desc">{selected.detail}</div>
+              {(() => {
+                const about = selected.meta.about as { role?: string; what?: string; why?: string; form?: string } | undefined;
+                if (!about) return null;
+                return (
+                  <div className="topo-about">
+                    {about.role && <div className="topo-about-role">在 S-BOT 里：{about.role}</div>}
+                    <div><span>是什么</span><p>{about.what}</p></div>
+                    <div><span>为什么需要</span><p>{about.why}</p></div>
+                    <div><span>存在形式</span><p>{about.form}</p></div>
+                  </div>
+                );
+              })()}
               {selected.id === 'lan' && (
                 <div className="topo-peer-wrap">
                   <div className="topo-peer-head">
@@ -366,21 +422,115 @@ export function ModelTopology({
                   </div>
                 </div>
               )}
-              {selected.kind === 'model' && (
-                <>
-                  <div className="topo-kv"><span>模型</span><b>{String(selected.meta.model ?? '')}</b></div>
-                  <div className="topo-kv"><span>今日用量</span><b>{Number(selected.meta.todayTokens ?? 0).toLocaleString()} tok</b></div>
-                  <div className="topo-kv"><span>今日成本</span><b>${Number(selected.meta.todayCost ?? 0).toFixed(4)}</b></div>
-                  <div className="topo-kv"><span>延迟</span><b>{selected.meta.latencyMs ? `${selected.meta.latencyMs}ms` : '未测评'}</b></div>
-                  <div className="topo-kv"><span>工具调用</span><b>{selected.meta.toolsOk === null || selected.meta.toolsOk === undefined ? '未测评' : selected.meta.toolsOk ? '支持' : '不支持'}</b></div>
-                  <div className="topo-actions">
-                    <button className="btn" disabled={busy === selected.id} onClick={() => void probeModelNode(selected)}>
-                      {busy === selected.id ? '测评中…' : '测评'}
-                    </button>
-                    {selected.meta.isDefault !== true && <button className="btn" onClick={() => void makeDefault(selected)}>设为默认</button>}
-                  </div>
-                </>
-              )}
+              {selected.kind === 'model' && (() => {
+                const report = caps[selected.id] ?? null;
+                const loadingCaps = capsLoading === selected.id;
+                const isProbing = probing?.id === selected.id;
+                const intro = report?.caps?.selfIntro;
+                const extraCan = intro?.can ?? [];
+                const extraCannot = intro?.cannot ?? [];
+                const when = report?.probedAt
+                  ? new Date(report.probedAt).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })
+                  : '';
+                const sourceTag = (s: string) => <em className={`cap-src ${s === '实测' ? 'real' : s === '自述' ? 'self' : 'guess'}`}>{s}</em>;
+                return (
+                  <>
+                    <div className="topo-kv"><span>模型</span><b>{String(selected.meta.model ?? '')}</b></div>
+                    <div className="topo-kv"><span>今日用量</span><b>{Number(selected.meta.todayTokens ?? 0).toLocaleString()} tok</b></div>
+                    <div className="topo-kv"><span>今日成本</span><b>${Number(selected.meta.todayCost ?? 0).toFixed(4)}</b></div>
+                    <div className="topo-kv"><span>延迟</span><b>{report?.latencyMs ? `${report.latencyMs}ms` : selected.meta.latencyMs ? `${selected.meta.latencyMs}ms` : '未测评'}</b></div>
+                    <div className="topo-actions">
+                      <button className="btn" disabled={!!isProbing} onClick={() => void probeModelNode(selected, false)}>
+                        {isProbing && !probing?.full ? '测评中…' : '快速测评'}
+                      </button>
+                      <button className="btn primary" disabled={!!isProbing} onClick={() => void probeModelNode(selected, true)}>
+                        {isProbing && probing?.full ? '完整测评中…' : '完整测评'}
+                      </button>
+                      {selected.meta.isDefault !== true && <button className="btn" onClick={() => void makeDefault(selected)}>设为默认</button>}
+                    </div>
+
+                    {loadingCaps && <div className="sub">正在读取能力画像…</div>}
+                    {!loadingCaps && !report?.probedAt && (
+                      <div className="topo-caps-empty">
+                        还没测评过。点「完整测评」会用几轮小对话测出：能不能调工具、能不能读长文本、能不能按格式输出，以及模型自述的强项和短板。
+                      </div>
+                    )}
+
+                    {report?.probedAt && (
+                      <div className="topo-caps">
+                        <div className="topo-caps-block">
+                          <h4>它是什么</h4>
+                          <p className="about">{intro?.about || `${report.model}，接入 ${report.host}`}</p>
+                          <div className="topo-caps-meta">
+                            <span>{report.host}</span>
+                            <span>上下文 {report.contextWindow ? `${report.contextWindow.toLocaleString()} tok` : '未知'}</span>
+                            {report.isDefault && <span className="ok">默认模型</span>}
+                            <span>{report.full ? '完整测评' : '快速测评'} · {when}</span>
+                          </div>
+                        </div>
+
+                        <div className="topo-caps-block">
+                          <h4>能干什么</h4>
+                          {report.strengths.length === 0 && extraCan.length === 0 ? (
+                            <p className="sub">暂未测出明确强项。</p>
+                          ) : (
+                            <ul className="cap-list good">
+                              {report.strengths.map((s) => (
+                                <li key={s.key}><b>{s.label}</b>{sourceTag(s.source)}<span>{s.detail}</span></li>
+                              ))}
+                              {extraCan.length > 0 && (
+                                <li>
+                                  <b>自述能力</b>{sourceTag('自述')}
+                                  <ol className="cap-num">
+                                    {extraCan.map((s, i) => <li key={`self-can-${i}`}>{s}</li>)}
+                                  </ol>
+                                </li>
+                              )}
+                            </ul>
+                          )}
+                        </div>
+
+                        <div className="topo-caps-block">
+                          <h4>不能干什么</h4>
+                          {report.limits.length === 0 && extraCannot.length === 0 ? (
+                            <p className="sub">没发现明确短板（未覆盖的能力仍需自己判断）。</p>
+                          ) : (
+                            <ul className="cap-list bad">
+                              {report.limits.map((s) => (
+                                <li key={s.key}><b>{s.label}</b>{sourceTag(s.source)}<span>{s.detail}</span></li>
+                              ))}
+                              {extraCannot.length > 0 && (
+                                <li>
+                                  <b>自述短板</b>{sourceTag('自述')}
+                                  <ol className="cap-num">
+                                    {extraCannot.map((s, i) => <li key={`self-cannot-${i}`}>{s}</li>)}
+                                  </ol>
+                                </li>
+                              )}
+                            </ul>
+                          )}
+                        </div>
+
+                        <div className="topo-caps-block">
+                          <h4>适合的任务</h4>
+                          <div className="cap-tasks">
+                            {report.tasks.map((t) => (
+                              <div key={t.label} className={`cap-task ${t.fit}`}>
+                                <i>{t.fit === 'good' ? '✓' : t.fit === 'bad' ? '✕' : '?'}</i>
+                                <div><b>{t.label}</b><span>{t.why}</span></div>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+
+                        {!report.full && (
+                          <p className="sub">这是快速测评结果；点「完整测评」可补上长文本、格式遵循和模型自述。</p>
+                        )}
+                      </div>
+                    )}
+                  </>
+                );
+              })()}
               {selected.kind !== 'model' && onOpenSettings && (
                 <div className="topo-actions">
                   <button className="btn" onClick={onOpenSettings}>去设置</button>

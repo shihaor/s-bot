@@ -487,14 +487,68 @@ export async function fetchTopology(refresh = false): Promise<TopologyData> {
   return r.data;
 }
 
-export async function probeModel(id: string): Promise<{
+export interface ModelCapItem {
+  key: string;
+  label: string;
+  detail: string;
+  source: string;
+}
+
+export interface ModelCapTask {
+  label: string;
+  fit: 'good' | 'warn' | 'bad';
+  why: string;
+}
+
+export interface ModelCapabilitiesPayload {
+  updatedAt: number;
+  full: boolean;
+  latencyMs: number;
+  toolsOk: boolean;
+  tokensIn: number;
+  tokensOut: number;
+  reply: string;
+  longContext?: { ok: boolean; latencyMs: number; note: string };
+  instruction?: { ok: boolean; note: string; sample: string };
+  selfIntro?: { about: string; can: string[]; cannot: string[]; bestFor: string[]; raw?: string };
+}
+
+export interface ModelCapabilityReport {
+  modelId: string;
+  name: string;
+  model: string;
+  baseUrl: string;
+  host: string;
+  isDefault: boolean;
+  configured: boolean;
+  probedAt: number | null;
+  full: boolean;
+  latencyMs: number | null;
+  toolsOk: boolean | null;
+  contextWindow: number | null;
+  caps: ModelCapabilitiesPayload | null;
+  strengths: ModelCapItem[];
+  limits: ModelCapItem[];
+  tasks: ModelCapTask[];
+}
+
+export async function fetchModelCapabilities(id: string): Promise<ModelCapabilityReport> {
+  const r = await getJson<{ data: ModelCapabilityReport }>(`/api/models/${encodeURIComponent(id)}/capabilities`);
+  return r.data;
+}
+
+export async function probeModel(id: string, full = false): Promise<{
   latencyMs: number;
   toolsOk: boolean;
   tokensIn: number;
   tokensOut: number;
   meta: Record<string, unknown>;
+  longContext?: { ok: boolean; latencyMs: number; note: string };
+  instruction?: { ok: boolean; note: string; sample: string };
+  selfIntro?: { about: string; can: string[]; cannot: string[]; bestFor: string[]; raw?: string };
+  report: ModelCapabilityReport;
 }> {
-  const res = await apiFetch(`/api/models/${id}/probe`, { method: 'POST' });
+  const res = await apiFetch(`/api/models/${id}/probe${full ? '?full=1' : ''}`, { method: 'POST' });
   const body = (await res.json().catch(() => ({}))) as { data?: any; error?: string };
   if (!res.ok || !body.data) throw new Error(body.error || '测评失败');
   return body.data;
@@ -1253,6 +1307,44 @@ export async function fetchMattermostStatus(): Promise<MattermostMeta> {
   return r.data;
 }
 
+export interface MattermostChannel {
+  id: string;
+  name: string;
+  displayName: string;
+  teamId: string;
+  teamName: string;
+  type: string;
+  url?: string;
+}
+
+/** 机器人可发消息的频道（未配置时是模拟频道） */
+export async function fetchMattermostChannels(): Promise<MattermostChannel[]> {
+  const r = await getJson<{ data: MattermostChannel[] }>('/api/mattermost/channels');
+  return r.data;
+}
+
+/** 把一段 Markdown 转发到指定频道 */
+export async function forwardToMattermost(channelId: string, message: string): Promise<{
+  ok: boolean;
+  mock?: boolean;
+  postId?: string;
+  channel?: MattermostChannel;
+  error?: string;
+}> {
+  const res = await apiFetch('/api/mattermost/forward', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ channelId, message }),
+  });
+  return (await res.json().catch(() => ({ ok: false, error: '返回解析失败' }))) as {
+    ok: boolean;
+    mock?: boolean;
+    postId?: string;
+    channel?: MattermostChannel;
+    error?: string;
+  };
+}
+
 export async function inviteMattermostUser(username: string, message: string): Promise<{
   ok: boolean;
   mock?: boolean;
@@ -1309,6 +1401,8 @@ export interface AppSettingsData {
   ragflowEnabledKbs: string[];
   mattermostUrl: string;
   mattermostToken: string;
+  mattermostChannelId: string;
+  mattermostChannelName: string;
   sbotCenterUrl: string;
   sbotSharedSkills: string[];
   browserEnabled: boolean;

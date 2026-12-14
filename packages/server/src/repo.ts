@@ -1211,6 +1211,9 @@ export interface AppSettings {
   ragflowEnabledKbs: string[];
   mattermostUrl: string;
   mattermostToken: string;
+  /** 默认转发频道（Mattermost channel id / 名称，方便下次直接发送） */
+  mattermostChannelId: string;
+  mattermostChannelName: string;
   /** 技术组件中心地址（S-BOT 终端上报用，形如 http://10.201.2.38:8090/item） */
   sbotCenterUrl: string;
   /** 共享到技术组件中心的技能 id 列表 */
@@ -1294,6 +1297,8 @@ export function getSettings(): AppSettings {
     ragflowEnabledKbs: enabled,
     mattermostUrl: map.mattermost_url ?? process.env.MATTERMOST_URL ?? '',
     mattermostToken: map.mattermost_token ?? process.env.MATTERMOST_TOKEN ?? '',
+    mattermostChannelId: map.mattermost_channel_id ?? '',
+    mattermostChannelName: map.mattermost_channel_name ?? '',
     sbotCenterUrl: map.sbot_center_url ?? '',
     sbotSharedSkills: sharedSkills,
     browserEnabled: map.browser_enabled === undefined
@@ -1323,6 +1328,8 @@ export function saveSettings(next: Partial<AppSettings>): void {
   if (next.ragflowEnabledKbs !== undefined) stmt.run('ragflow_enabled_kbs', JSON.stringify(next.ragflowEnabledKbs));
   if (next.mattermostUrl !== undefined) stmt.run('mattermost_url', next.mattermostUrl);
   if (next.mattermostToken !== undefined) stmt.run('mattermost_token', next.mattermostToken);
+  if (next.mattermostChannelId !== undefined) stmt.run('mattermost_channel_id', next.mattermostChannelId);
+  if (next.mattermostChannelName !== undefined) stmt.run('mattermost_channel_name', next.mattermostChannelName);
   if (next.sbotCenterUrl !== undefined) stmt.run('sbot_center_url', next.sbotCenterUrl);
   if (next.sbotSharedSkills !== undefined) stmt.run('sbot_shared_skills', JSON.stringify(next.sbotSharedSkills));
   if (next.browserEnabled !== undefined) stmt.run('browser_enabled', next.browserEnabled ? '1' : '0');

@@ -2013,3 +2013,75 @@ html { transition: background-color 0.16s ease, color 0.16s ease; }
 .topo-peers .nm { font-size: 11.5px; color: var(--text); }
 .topo-peers .ip { font-size: 10.5px; color: var(--text-faint); }
 .topo-peers .btn { height: 24px; padding: 0 9px; font-size: 11px; flex: none; }
+
+
+/* 拓扑：模型能力画像 */
+.topo-caps-empty { margin-top: 10px; padding: 10px 12px; border-radius: 8px; background: var(--bg-soft); border: 1px dashed var(--border-soft); font-size: 11px; line-height: 1.6; color: var(--text-faint); }
+.topo-caps { flex: 1; min-height: 0; overflow: auto; margin-top: 8px; padding-right: 4px; display: flex; flex-direction: column; gap: 10px; }
+.topo-caps-block { background: var(--bg-soft); border: 1px solid var(--border-soft); border-radius: 10px; padding: 9px 11px; }
+.topo-caps-block h4 { margin: 0 0 6px; font-size: 11.5px; color: var(--text); font-weight: 600; letter-spacing: 0.2px; }
+.topo-caps-block .about { margin: 0 0 6px; font-size: 11.5px; line-height: 1.6; color: var(--text-dim); }
+.topo-caps-meta { display: flex; flex-wrap: wrap; gap: 4px 10px; font-size: 10.5px; color: var(--text-faint); }
+.topo-caps-meta .ok { color: #3ddc97; }
+.cap-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.cap-list li { font-size: 11px; line-height: 1.5; color: var(--text-dim); }
+.cap-list li b { color: var(--text); font-weight: 600; margin-right: 5px; }
+.cap-list li span { display: block; color: var(--text-faint); font-size: 10.5px; margin-top: 1px; }
+.cap-list.good li b::before { content: '✓ '; color: #3ddc97; }
+.cap-list.bad li b::before { content: '✕ '; color: #f26d6d; }
+.cap-src { font-style: normal; font-size: 9.5px; padding: 0 4px; border-radius: 4px; margin-left: 2px; vertical-align: 1px; }
+.cap-src.real { background: rgba(61,220,151,0.14); color: #3ddc97; }
+.cap-src.self { background: rgba(77,155,255,0.16); color: #7fb6e8; }
+.cap-src.guess { background: rgba(255,255,255,0.08); color: var(--text-faint); }
+.cap-tasks { display: flex; flex-direction: column; gap: 5px; }
+.cap-task { display: flex; gap: 7px; align-items: flex-start; font-size: 11px; line-height: 1.45; }
+.cap-task i { font-style: normal; width: 14px; flex: none; text-align: center; font-size: 10px; margin-top: 1px; }
+.cap-task b { display: block; color: var(--text); font-weight: 600; }
+.cap-task span { color: var(--text-faint); font-size: 10.5px; }
+.cap-task.good i { color: #3ddc97; }
+.cap-task.bad i { color: #f26d6d; }
+.cap-task.warn i { color: #e8b45a; }
+.topo-caps-chips { display: flex; gap: 3px; margin-top: 4px; flex-wrap: wrap; justify-content: center; }
+.topo-caps-chips i { font-style: normal; font-size: 8.5px; line-height: 1; padding: 2px 4px; border-radius: 4px; }
+.topo-caps-chips i.good { background: rgba(61,220,151,0.13); color: #3ddc97; }
+.topo-caps-chips i.bad { background: rgba(242,109,109,0.14); color: #f26d6d; }
+
+/* 拓扑侧栏：整体滚动，内容不再挤在固定高度里 */
+.topo-side { overflow: auto; display: flex; flex-direction: column; }
+.topo-caps { flex: none; overflow: visible; }
+.topo-peer-wrap { flex: none; }
+.topo-peers { max-height: 42vh; }
+
+/* 自述能力/短板：合并成一条，用序号列出 */
+.cap-list .cap-num { margin: 4px 0 0; padding-left: 16px; list-style: decimal; }
+.cap-list .cap-num li { color: var(--text-faint); font-size: 10.5px; line-height: 1.55; margin: 0; }
+.cap-list .cap-num li::marker { color: var(--text-faint); font-size: 10px; }
+
+/* 拓扑节点卡片：展示它在 S-BOT 里的作用 */
+.topo-node { width: 150px; min-height: 104px; padding: 8px 6px; }
+.topo-node.core { width: 160px; }
+.topo-node-purpose { margin: 1px 0 0; padding: 0 2px; font-size: 8.5px; line-height: 1.35; color: rgba(198,220,238,0.75); text-align: center; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.topo-about { margin-top: 8px; border-top: 1px solid var(--border-soft); padding-top: 8px; display: flex; flex-direction: column; gap: 7px; }
+.topo-about > div { display: flex; gap: 8px; font-size: 11px; line-height: 1.55; }
+.topo-about > div > span { flex: none; width: 58px; color: var(--text-faint); font-size: 10px; padding-top: 1px; }
+.topo-about > div > p { margin: 0; color: var(--text-dim); }
+.topo-about-role { display: block !important; font-size: 10.5px !important; color: #7fb6e8; background: rgba(77,155,255,0.1); border-radius: 6px; padding: 3px 8px; }
+
+/* 拓扑节点：横向布局，图标在左，名称/类型/作用在右（避免卡片过高互相压叠） */
+.topo-node { width: 178px; min-height: 76px; padding: 8px 10px; display: grid; grid-template-columns: 28px minmax(0, 1fr); column-gap: 8px; row-gap: 1px; align-items: center; justify-items: start; text-align: left; }
+.topo-node.core { width: 196px; }
+.topo-node > .topo-glyph { grid-row: 1 / span 3; align-self: center; width: 26px; height: 26px; }
+.topo-node > .topo-glyph svg { width: 24px; height: 24px; }
+.topo-node > b { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; line-height: 1.3; }
+.topo-node > small { font-size: 9px; }
+.topo-node-purpose { margin: 1px 0 0; padding: 0; font-size: 8.5px; line-height: 1.3; text-align: left; -webkit-line-clamp: 2; }
+.topo-caps-chips { grid-column: 1 / -1; justify-content: flex-start; margin-top: 2px; }
+
+/* 拓扑节点：作用一行显示，卡片更矮，避免纵向挤压 */
+.topo-node { width: 190px; min-height: 66px; padding: 7px 10px; row-gap: 1px; }
+.topo-node.core { width: 206px; }
+.topo-node-purpose { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; -webkit-line-clamp: unset; font-size: 9px; line-height: 1.3; }
+
+/* 消息转发到 Mattermost */
+.bubble-wrap .copy-btn.mm-fwd-btn { right: 48px; }
+.mm-forward-sheet { width: min(620px, 94vw); }

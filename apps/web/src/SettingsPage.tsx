@@ -25,6 +25,8 @@ import {
   fetchKbStatus,
   fetchImportableModels,
   fetchMattermostStatus,
+  fetchMattermostChannels,
+  type MattermostChannel,
   fetchModels,
   fetchModelIds,
   fetchOpencodeModels,
@@ -154,6 +156,10 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onConfirm 
   const [mmToken, setMmToken] = useState('');
   const [mmStatus, setMmStatus] = useState<MattermostMeta | null>(null);
   const [mmBusy, setMmBusy] = useState(false);
+  const [mmChannelId, setMmChannelId] = useState('');
+  const [mmChannelName, setMmChannelName] = useState('');
+  const [mmChannels, setMmChannels] = useState<MattermostChannel[]>([]);
+  const [mmChannelsBusy, setMmChannelsBusy] = useState(false);
 
   /* ---- 技术组件中心 ---- */
   const [sbotUrl, setSbotUrl] = useState('');
@@ -238,6 +244,20 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onConfirm 
     }
   }
 
+  /** 机器人可发消息的 Mattermost 频道 */
+  async function loadMmChannels(showToast = false) {
+    setMmChannelsBusy(true);
+    try {
+      const list = await fetchMattermostChannels();
+      setMmChannels(list);
+      if (showToast) onToast(list.length ? `已加载 ${list.length} 个频道` : '机器人还没加入任何频道，请先在 Mattermost 里把机器人拉进频道');
+    } catch (e) {
+      if (showToast) onToast(String(e));
+    } finally {
+      setMmChannelsBusy(false);
+    }
+  }
+
   /** opencode 内置模型目录（含免费模型） */
   async function loadOpencodeModels() {
     setOcModelsBusy(true);
@@ -292,6 +312,8 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onConfirm 
       setRfKey(s.ragflowApiKey);
       setMmUrl(s.mattermostUrl ?? '');
       setMmToken(s.mattermostToken ?? '');
+      setMmChannelId(s.mattermostChannelId ?? '');
+      setMmChannelName(s.mattermostChannelName ?? '');
       setSbotUrl(s.sbotCenterUrl ?? '');
       setGlUrl(s.gitlabBaseUrl ?? '');
       setGlToken(s.gitlabToken ?? '');
@@ -590,6 +612,7 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onConfirm 
     void loadKb();
     void loadImportables();
     void fetchMattermostStatus().then(setMmStatus).catch(() => setMmStatus({ configured: false, ok: false }));
+    void loadMmChannels();
   }, []);
 
   /* 按关键词过滤配置卡片；卡片内容会随设置变化，所以每次输入都重新算一遍 */
@@ -1061,6 +1084,46 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onConfirm 
           </label>
         </div>
 
+        <label className="field" style={{ marginTop: 10 }}>
+          <span>默认转发频道</span>
+          <div style={{ display: 'flex', gap: 8 }}>
+            <select
+              className="input"
+              value={mmChannelId}
+              onChange={(e) => {
+                const id = e.target.value;
+                const c = mmChannels.find((x) => x.id === id);
+                setMmChannelId(id);
+                setMmChannelName(c ? `${c.teamName} / #${c.displayName}` : '');
+              }}
+            >
+              <option value="">不指定（每次转发时选）</option>
+              {mmChannels.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.teamName} / #{c.displayName}{c.type === 'P' ? '（私有）' : ''}
+                </option>
+              ))}
+            </select>
+            <button className="btn" disabled={mmChannelsBusy} onClick={() => void loadMmChannels(true)}>
+              {mmChannelsBusy ? '加载中…' : '刷新频道'}
+            </button>
+            <button
+              className="btn"
+              disabled={!mmChannelId}
+              onClick={async () => {
+                try {
+                  await patchSettings({ mattermostChannelId: mmChannelId, mattermostChannelName: mmChannelName });
+                  onToast('已保存默认转发频道');
+                } catch (e) {
+                  onToast(String(e));
+                }
+              }}
+            >
+              保存频道
+            </button>
+          </div>
+        </label>
+
         {mmStatus?.configured && !mmStatus.ok && (
           <div className="colleague-note warn" style={{ marginBottom: 10 }}>{mmStatus.error ?? '连接失败，请检查地址和 Token'}</div>
         )}
@@ -1075,6 +1138,7 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onConfirm 
                 await patchSettings({ mattermostUrl: mmUrl.trim(), mattermostToken: mmToken.trim() });
                 const st = await fetchMattermostStatus();
                 setMmStatus(st);
+                void loadMmChannels();
                 onToast(st.mock
                   ? '当前使用服务端模拟 Mattermost（不填地址/Token 时可用）'
                   : st.ok ? `Mattermost 已连接${st.bot ? `：@${st.bot.username}` : ''}` : st.error ?? 'Mattermost 连接失败');
@@ -1099,8 +1163,8 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onConfirm 
           </button>
         </div>
         <p className="sub" style={{ margin: '10px 0 0' }}>
-          不填地址 / Token 时使用服务端模拟接口：找同事会返回模拟通讯录，邀请只记录在服务端、不会真的发出。
-          填好之后自动切到真实 Mattermost。Token 需要能读取用户、状态和发私信。
+          不填地址 / Token 时使用服务端模拟 Mattermost：找同事返回模拟通讯录，转发只记录在服务端、不会真的发出。
+          填好之后自动切到真实 Mattermost。Token 需要能读取用户、状态和发消息；机器人要发到某个频道，需要先在 Mattermost 里把它拉进该频道。
         </p>
       </div>
       )}

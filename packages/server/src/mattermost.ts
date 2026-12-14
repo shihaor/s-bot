@@ -40,7 +40,85 @@ const MOCK_USERS: MattermostUser[] = [
 ];
 
 let mockSeq = 0;
-const mockPosts: Array<{ id: string; username: string; message: string; at: number }> = [];
+const mockPosts: Array<{ id: string; username: string; channelId?: string; message: string; at: number }> = [];
+
+export interface MattermostChannel {
+  id: string;
+  name: string;
+  displayName: string;
+  teamId: string;
+  teamName: string;
+  type: string;
+  /** 打开频道的链接（真实服务才有） */
+  url?: string;
+}
+
+const MOCK_CHANNELS: MattermostChannel[] = [
+  { id: 'mock_ch_dev', name: 'dev-team', displayName: '研发团队', teamId: 'mock_team', teamName: 's-bot', type: 'O' },
+  { id: 'mock_ch_ai', name: 'ai-daily', displayName: 'AI 日报', teamId: 'mock_team', teamName: 's-bot', type: 'O' },
+  { id: 'mock_ch_test', name: 'sbot-test', displayName: 'S-BOT 测试', teamId: 'mock_team', teamName: 's-bot', type: 'O' },
+];
+
+/** 机器人能发消息的频道（公开 + 私有，需机器人已加入） */
+export async function listMattermostChannels(): Promise<MattermostChannel[]> {
+  const { configured, url } = config();
+  if (!configured) return MOCK_CHANNELS;
+
+  interface RawTeam { id: string; name: string; display_name?: string }
+  interface RawChannel { id: string; name: string; display_name?: string; team_id?: string; type?: string }
+  const teams = await mmFetch<RawTeam[]>('/users/me/teams?per_page=200');
+  const out: MattermostChannel[] = [];
+  for (const team of teams) {
+    try {
+      const chans = await mmFetch<RawChannel[]>(`/users/me/teams/${team.id}/channels?per_page=200`);
+      for (const ch of chans) {
+        if (ch.type !== 'O' && ch.type !== 'P') continue;
+        out.push({
+          id: ch.id,
+          name: ch.name,
+          displayName: ch.display_name || ch.name,
+          teamId: team.id,
+          teamName: team.name,
+          type: ch.type,
+          url: `${url}/${team.name}/channels/${ch.name}`,
+        });
+      }
+    } catch {
+      /* 某个团队取不到就跳过，不影响其它团队 */
+    }
+  }
+  return out.sort((a, b) => `${a.teamName}/${a.displayName}`.localeCompare(`${b.teamName}/${b.displayName}`));
+}
+
+/** 把一段 Markdown 消息发到指定频道 */
+export async function sendMattermostChannel(channelId: string, message: string): Promise<{
+  ok: boolean;
+  mock?: boolean;
+  postId?: string;
+  channel?: MattermostChannel;
+  error?: string;
+}> {
+  const { configured } = config();
+  if (!configured) {
+    const channel = MOCK_CHANNELS.find((c) => c.id === channelId);
+    if (!channel) return { ok: false, error: '模拟 Mattermost 里没有这个频道' };
+    const postId = `mock_post_${++mockSeq}`;
+    mockPosts.push({ id: postId, username: 'sbot-mock', channelId, message, at: Date.now() });
+    console.log(`[s-bot] mock mattermost → #${channel.name}: ${message.slice(0, 120)}`);
+    return { ok: true, mock: true, postId, channel };
+  }
+  try {
+    const channel = (await listMattermostChannels()).find((c) => c.id === channelId);
+    if (!channel) return { ok: false, error: '找不到该频道，或机器人还没加入这个频道' };
+    const post = await mmFetch<{ id: string }>('/posts', {
+      method: 'POST',
+      body: JSON.stringify({ channel_id: channelId, message }),
+    });
+    return { ok: true, postId: post.id, channel };
+  } catch (e) {
+    return { ok: false, error: String((e as Error).message ?? e) };
+  }
+}
 
 export function getMockMattermostPosts() {
   return mockPosts.slice(-50);

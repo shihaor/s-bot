@@ -134,6 +134,8 @@ export interface ModelMeta {
   toolsOk?: boolean;
   probedAt?: number;
   note?: string;
+  /** 能力测评画像（结构化，由服务端 runtime 写入） */
+  capabilities?: unknown;
 }
 
 export interface ModelInfo {

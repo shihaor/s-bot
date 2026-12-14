@@ -201,6 +201,164 @@ export async function probeModel(cfg: ModelConfig): Promise<{
   return { latencyMs, toolsOk, tokensIn, tokensOut, reply: reply.slice(0, 20) };
 }
 
+export interface ModelCapabilities {
+  updatedAt: number;
+  full: boolean;
+  latencyMs: number;
+  toolsOk: boolean;
+  tokensIn: number;
+  tokensOut: number;
+  reply: string;
+  longContext?: { ok: boolean; latencyMs: number; note: string };
+  instruction?: { ok: boolean; note: string; sample: string };
+  selfIntro?: {
+    about: string;
+    can: string[];
+    cannot: string[];
+    bestFor: string[];
+    /** 自评失败时的原始输出，便于排查 */
+    raw?: string;
+  };
+}
+
+function pickStrings(v: unknown, max = 6): string[] {
+  if (Array.isArray(v)) return v.map((x) => String(x ?? '').trim()).filter(Boolean).slice(0, max);
+  if (typeof v === 'string' && v.trim()) return v.split(/[、,，;；\n]/).map((s) => s.trim()).filter(Boolean).slice(0, max);
+  return [];
+}
+
+/**
+ * 能力测评：快速档 = 延迟 + 工具调用；完整档再加长上下文、指令遵循、模型自述。
+ * 所有结果都带来源（实测/自述），拿不到就标记失败原因，不编造。
+ */
+export async function probeModelCapabilities(
+  cfg: ModelConfig,
+  opts: { full?: boolean } = {},
+): Promise<ModelCapabilities> {
+  const base = cfg.baseUrl.replace(/\/$/, '');
+  let tokensIn = 0;
+  let tokensOut = 0;
+  const call = async (messages: ChatTurn[], maxTokens: number, timeoutMs = 30000): Promise<string> => {
+    const res = await fetch(`${base}/chat/completions`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${cfg.apiKey}` },
+      body: JSON.stringify({ model: cfg.model, messages, stream: false, temperature: 0, max_tokens: maxTokens }),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (!res.ok) {
+      const body = await res.text().catch(() => '');
+      throw new Error(`模型请求失败 ${res.status} ${body.slice(0, 160)}`);
+    }
+    const json = (await res.json()) as any;
+    tokensIn += Number(json?.usage?.prompt_tokens ?? 0);
+    tokensOut += Number(json?.usage?.completion_tokens ?? 0);
+    return String(json?.choices?.[0]?.message?.content ?? '');
+  };
+
+  // 1) 延迟
+  const at = Date.now();
+  const reply = (await call([{ role: 'user', content: '只回复两个字母：OK' }], 8, 20000)).trim();
+  const latencyMs = Date.now() - at;
+
+  // 2) 工具调用格式
+  let toolsOk = false;
+  try {
+    const out = await call([
+      { role: 'system', content: '你是工具调用助手，只输出 JSON，不要解释。' },
+      { role: 'user', content: '把「读取 a.txt」转成 JSON：{"name":"read","arguments":{"path":"a.txt"}}' },
+    ], 64, 25000);
+    const m = out.match(/\{[\s\S]*\}/);
+    if (m) {
+      const obj = JSON.parse(m[0]);
+      toolsOk = typeof obj?.name === 'string' && typeof obj?.arguments === 'object' && obj.arguments !== null;
+    }
+  } catch {
+    toolsOk = false;
+  }
+
+  const result: ModelCapabilities = {
+    updatedAt: Date.now(),
+    full: !!opts.full,
+    latencyMs,
+    toolsOk,
+    tokensIn,
+    tokensOut,
+    reply: reply.slice(0, 20),
+  };
+  if (!opts.full) return result;
+
+  // 3) 长上下文：把标记藏在 ~6k token 的填充文本中间，让它回读
+  try {
+    const marker = `SBOT-CTX-${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
+    const line = 'The quick brown fox jumps over the lazy dog. This is filler text used to test the context window of the model. ';
+    const block = line.repeat(140);
+    const lcAt = Date.now();
+    const out = await call([
+      { role: 'system', content: '严格执行指令，只输出要求的内容，不要解释。' },
+      {
+        role: 'user',
+        content: `下面是一段很长的填充文本，中间藏着一个形如 SBOT-CTX-XXXX 的标记。只输出这个标记本身。\n\n${block}\n\n[标记：${marker}]\n\n${block}`,
+      },
+    ], 40, 90000);
+    const ok = out.includes(marker);
+    result.longContext = {
+      ok,
+      latencyMs: Date.now() - lcAt,
+      note: ok ? '能在约 6k token 文本中准确回读中间标记' : `回读失败（输出：${out.trim().slice(0, 60) || '空'}）`,
+    };
+  } catch (e) {
+    result.longContext = { ok: false, latencyMs: 0, note: `未通过：${String((e as Error).message ?? e).slice(0, 120)}` };
+  }
+
+  // 4) 指令遵循：只输出三个中文词、空格分隔、无标点
+  try {
+    const out = (await call([
+      { role: 'system', content: '严格遵守格式要求，不要解释。' },
+      { role: 'user', content: '只输出三个中文词，用空格分隔，不要使用任何标点符号，用它们描述「人工智能」。' },
+    ], 40, 30000)).trim();
+    const noPunct = !/[，。,.!?！？；;：:"'“”‘’]/.test(out);
+    const words = out.split(/\s+/).filter(Boolean);
+    const ok = noPunct && words.length >= 2 && words.length <= 5 && out.length <= 40;
+    result.instruction = {
+      ok,
+      note: ok ? '能按指定格式输出，适合固定模板/结构化交付' : `格式未完全遵循（输出：${out.slice(0, 50) || '空'}）`,
+      sample: out.slice(0, 60),
+    };
+  } catch (e) {
+    result.instruction = { ok: false, note: `未通过：${String((e as Error).message ?? e).slice(0, 120)}`, sample: '' };
+  }
+
+  // 5) 模型自述：是什么 / 擅长 / 短板 / 适合任务
+  try {
+    const out = await call([
+      { role: 'system', content: '你是模型自评助手，只输出一个 JSON 对象，不要 markdown 代码块，不要解释。' },
+      {
+        role: 'user',
+        content: '请客观评估你自己，只输出 JSON：{"about":"一句话：你是什么模型/系列，规模或上下文（不确定就写不确定）","can":["3-6 条你擅长的能力"],"cannot":["2-4 条明确的短板或限制"],"bestFor":["2-4 个最适合你的任务类型"]}',
+      },
+    ], 500, 45000);
+    const m = out.match(/\{[\s\S]*\}/);
+    if (m) {
+      const obj = JSON.parse(m[0]);
+      result.selfIntro = {
+        about: String(obj?.about ?? '').trim().slice(0, 200) || '模型没有给出说明',
+        can: pickStrings(obj?.can, 6),
+        cannot: pickStrings(obj?.cannot, 4),
+        bestFor: pickStrings(obj?.bestFor, 4),
+      };
+    } else {
+      result.selfIntro = { about: '模型没有按要求返回 JSON', can: [], cannot: [], bestFor: [], raw: out.slice(0, 160) };
+    }
+  } catch (e) {
+    result.selfIntro = { about: `自评失败：${String((e as Error).message ?? e).slice(0, 100)}`, can: [], cannot: [], bestFor: [] };
+  }
+
+  // token 用量在完整测评结束后统一回填（result 里的数值是快照）
+  result.tokensIn = tokensIn;
+  result.tokensOut = tokensOut;
+  return result;
+}
+
 /** 非流式对话，用于技能教练这类需要拿到完整结构化输出的场景 */
 export async function completeChat(
   cfg: ModelConfig,

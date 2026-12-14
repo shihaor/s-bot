@@ -100,7 +100,7 @@ import {
   setConversationWorkspaceDir,
   resetAgentSessions,
 } from './repo.js';
-import { generateReply, completeChat, probeModel, type ChatTurn, type ModelConfig } from './runtime.js';
+import { generateReply, completeChat, probeModelCapabilities, type ChatTurn, type ModelCapabilities, type ModelConfig } from './runtime.js';
 import { pickModelFor, markModelFailure } from './router.js';
 import {
   applyBinaryPath,
@@ -155,7 +155,9 @@ import { MAX_FILE_BYTES, fileBlobPath, getFileMeta, openFileStream, saveFromResp
 import {
   getMattermostStatus,
   getMockMattermostPosts,
+  listMattermostChannels,
   searchMattermostUsers,
+  sendMattermostChannel,
   sendMattermostDm,
 } from './mattermost.js';
 import { broadcast, bus } from './events.js';
@@ -670,6 +672,8 @@ app.patch('/api/settings', async (c) => {
     ragflowEnabledKbs: Array.isArray(b?.ragflowEnabledKbs) ? b.ragflowEnabledKbs.map(String) : undefined,
     mattermostUrl: typeof b?.mattermostUrl === 'string' ? b.mattermostUrl.trim() : undefined,
     mattermostToken: typeof b?.mattermostToken === 'string' ? b.mattermostToken.trim() : undefined,
+    mattermostChannelId: typeof b?.mattermostChannelId === 'string' ? b.mattermostChannelId.trim() : undefined,
+    mattermostChannelName: typeof b?.mattermostChannelName === 'string' ? b.mattermostChannelName.trim() : undefined,
     sbotCenterUrl: typeof b?.sbotCenterUrl === 'string' ? b.sbotCenterUrl.trim() : undefined,
     sbotSharedSkills: Array.isArray(b?.sbotSharedSkills) ? b.sbotSharedSkills.map(String) : undefined,
     browserEnabled: typeof b?.browserEnabled === 'boolean' ? b.browserEnabled : undefined,
@@ -2372,6 +2376,26 @@ app.post('/api/mattermost/invite', async (c) => {
   return c.json(result, result.ok ? 200 : 400);
 });
 
+/** 机器人可发消息的频道列表（未配置时返回模拟频道） */
+app.get('/api/mattermost/channels', async (c) => {
+  try {
+    return c.json({ data: await listMattermostChannels() });
+  } catch (e) {
+    return c.json({ error: String((e as Error).message ?? e) }, 502);
+  }
+});
+
+/** 把一段信息转发到指定频道的信道（Mattermost channel） */
+app.post('/api/mattermost/forward', async (c) => {
+  const b = await c.req.json().catch(() => ({} as any));
+  const channelId = String(b?.channelId ?? '').trim();
+  const message = String(b?.message ?? '').trim();
+  if (!channelId) return c.json({ ok: false, error: '请选择要转发到的频道' }, 400);
+  if (!message) return c.json({ ok: false, error: '要转发的内容不能为空' }, 400);
+  const result = await sendMattermostChannel(channelId, message);
+  return c.json(result, result.ok ? 200 : 400);
+});
+
 /** 所有客户端共享的事件流：新消息、任务、成员变化 */
 app.get('/api/events', (c) => {
   return streamSSE(c, async (stream) => {
@@ -2458,6 +2482,76 @@ app.get('/api/usage/summary', async (c) => {
 
 let topologyCache: { at: number; data: unknown } | null = null;
 
+/**
+ * 各服务在「S-BOT 作为内网大脑」里的定位：
+ * purpose 显示在节点卡片上，about 在右侧详情里解释 是什么 / 为什么需要 / 以什么形式存在。
+ */
+const SERVICE_DOCS: Record<string, { role: string; purpose: string; what: string; why: string; form: string }> = {
+  client: {
+    role: '大脑本体',
+    purpose: '内网大脑：统一调度模型、工具与同事',
+    what: '本地运行的 S-BOT 客户端，是会话、任务、模型、技能和工具的调度中心。',
+    why: '把分散在内网的模型、执行引擎、文档、知识库、代码仓库和同事连成一个整体，用一套对话把事情做完。',
+    form: '桌面客户端（Electron）+ 本地服务端（8787），数据留在本机和部门内，不依赖外网。',
+  },
+  engine: {
+    role: '手脚',
+    purpose: '手脚：把大脑的决策变成真实操作',
+    what: '本地智能体执行引擎（OpenCode），负责读写代码、执行命令、调用 MCP 工具、维护工作区。',
+    why: '模型只会输出文字；引擎让它能真正改文件、跑测试、操作本机，是 S-BOT 从「会聊」到「会做」的关键。',
+    form: '随客户端启动的本机子进程，通过 HTTP 接入；智能体、技能、MCP 都跑在它上面。',
+  },
+  browser: {
+    role: '眼睛与手',
+    purpose: '眼睛与手：操作没有 API 的内网系统',
+    what: '基于 Playwright 的浏览器工具，可打开页面、点击、填表、截图、读取页面内容。',
+    why: '内网很多系统只有界面没有接口；有了它，S-BOT 能代你登录查询、填单、巡检页面。',
+    form: '本地 MCP 服务 + 离线 Chromium（安装包自带 offline-kit），点「加载浏览器插件」后解压启用。',
+  },
+  office: {
+    role: '办公产出',
+    purpose: '办公产出：直接生成可交付的文档表格',
+    what: '读写 Word / Excel / PPT / PDF 的本地能力。',
+    why: '任务成果往往是要交的文档；S-BOT 可以直接产出成品，而不是只给一段文字再手工排版。',
+    form: '本地 Python 虚拟环境 + Office 插件，以工具形式挂到智能体上，在设置里一键安装。',
+  },
+  ragflow: {
+    role: '记忆',
+    purpose: '记忆：回答前先查企业知识库',
+    what: '检索增强（RAG）知识库，先检索文档片段，再交给模型组织答案。',
+    why: '模型不知道公司制度、规范和项目资料；接上知识库，S-BOT 的回答有依据、可追溯来源。',
+    form: '远程 RAGFlow 服务（地址 + API Key），启用后注册 kb_search 工具；未配置时不启用。',
+  },
+  gitlab: {
+    role: '代码协作',
+    purpose: '代码协作：围绕真实仓库和 MR 工作',
+    what: 'GitLab 集成：仓库绑定、分支与提交、MR diff、AI 审查回写、CI 审查报告同步、任务关联。',
+    why: '让大脑看真实代码而不是粘贴片段；审查结论可以直接变成任务，形成「审查 → 修复 → 验证」的闭环。',
+    form: 'GitLab REST API + Access Token，支持 gitlab.com 或内网自建；MR 通知实时推送到客户端。',
+  },
+  mattermost: {
+    role: '消息出口',
+    purpose: '消息出口：把结果发到团队频道',
+    what: 'Mattermost 机器人集成，可把日报、告警、任务进展发到频道。',
+    why: '让团队在平时用的聊天工具里直接看到 S-BOT 的产出，不用再打开客户端。',
+    form: 'Mattermost Bot Token + 频道，支持内网自建；未配置时使用本地模拟。',
+  },
+  center: {
+    role: '共享中心 + 工作台账',
+    purpose: '共享中心：智能体、技能与工作台账',
+    what: '创新攻坚小组技术组件维护中心（10.201.2.38:8085）：既记录组件、项目、任务、问题、评论、日报与统计，也作为智能体和技能的服务端，统一托管大家发布的智能体、技能与提示词。',
+    why: '一个人调好的智能体和技能，团队可以直接浏览、下载复用，不用各自重复配置；同时任务和日报自动登记，工作留痕可统计。',
+    form: '内网 Web 服务 + 接口/MCP 工具，默认地址 10.201.2.38:8085；客户端可查看完整定义并同步到本机，也可把自己的智能体、技能上传共享；连不上时提示配置服务端。',
+  },
+  lan: {
+    role: '协同',
+    purpose: '协同：同事之间点对点互通',
+    what: '局域网同事发现与 P2P 通信，可互发消息、传文件、转交任务。',
+    why: '一个大脑不够时，多台 S-BOT 可以协作：把任务转交给有相应模型或数据的同事。',
+    form: 'UDP 广播 + HTTP 直连，仅局域网内可见；离线后停止广播。',
+  },
+};
+
 app.get('/api/topology', async (c) => {
   const force = c.req.query('refresh') === '1';
   if (!force && topologyCache && Date.now() - topologyCache.at < 20_000) {
@@ -2487,7 +2581,10 @@ app.get('/api/topology', async (c) => {
     id: string; name: string; sub: string; kind: 'infra' | 'model' | 'service' | 'data';
     status: 'online' | 'warn' | 'offline';
     icon: string; detail: string; address?: string; meta?: Record<string, unknown>;
-  }) => ({ ...input, meta: input.meta ?? {} });
+  }) => {
+    const doc = SERVICE_DOCS[input.id];
+    return { ...input, meta: { ...(input.meta ?? {}), ...(doc ? { purpose: doc.purpose, about: doc } : {}) } };
+  };
 
   const nodes = [
     node({
@@ -2534,7 +2631,7 @@ app.get('/api/topology', async (c) => {
       address: mm?.url ?? s.mattermostUrl ?? '未配置', meta: { configured: !!mm?.configured, ok: !!mm?.ok },
     }),
     node({
-      id: 'center', name: '技术组件中心', sub: 'S-BOT CENTER', kind: 'service',
+      id: 'center', name: '技术组件信息中心', sub: 'S-BOT CENTER', kind: 'service',
       status: center.lastError ? 'warn' : (center.lastReportAt && Date.now() - center.lastReportAt < 60_000 ? 'online' : 'warn'), icon: 'center',
       detail: center.lastError ? `上报失败：${center.lastError}` : (center.lastReportAt ? '最近一次上报正常。' : '还没上报过。'),
       address: center.target || '未配置', meta: { lastReportAt: center.lastReportAt, explicit: center.explicit },
@@ -2567,6 +2664,18 @@ app.get('/api/topology', async (c) => {
           contextWindow: m.meta?.contextWindow ?? null,
           todayTokens: (u?.tokensIn ?? 0) + (u?.tokensOut ?? 0),
           todayCost: u?.cost ?? 0,
+          caps: (() => {
+            const cap = (m.meta?.capabilities ?? null) as ModelCapabilities | null;
+            if (!cap) return null;
+            return {
+              tools: cap.toolsOk,
+              long: cap.longContext?.ok ?? null,
+              format: cap.instruction?.ok ?? null,
+              fast: cap.latencyMs <= 1500,
+              full: cap.full,
+              updatedAt: cap.updatedAt,
+            };
+          })(),
         },
       });
     }),
@@ -2585,23 +2694,117 @@ app.get('/api/topology', async (c) => {
   return c.json({ data });
 });
 
+/** 汇总一个模型的能力画像：是什么 / 能干什么 / 不能干什么 / 适合什么任务 */
+function modelCapabilityReport(id: string) {
+  const m = getModel(id);
+  if (!m) return null;
+  const caps = (m.meta?.capabilities ?? null) as ModelCapabilities | null;
+  const tags = new Set<string>(m.meta?.tags ?? []);
+  const latency = caps?.latencyMs ?? (m.meta?.latencyMs as number | undefined) ?? null;
+  const toolsOk = caps?.toolsOk ?? (m.meta?.toolsOk as boolean | undefined) ?? null;
+  const longOk = caps?.longContext?.ok ?? (tags.has('long') ? true : null);
+  const formatOk = caps?.instruction?.ok ?? (tags.has('format') ? true : null);
+  const zh = tags.has('zh') || /qwen|deepseek|glm|kimi|ernie|hunyuan|doubao|yi/i.test(m.model);
+  const code = tags.has('code') || /(code|coder|deepseek|gpt-4|claude|qwen-max)/i.test(m.model);
+
+  const speedLevel = latency === null ? null : latency <= 800 ? 'fast' : latency <= 2000 ? 'ok' : latency <= 4500 ? 'slow' : 'very-slow';
+
+  const strengths: Array<{ key: string; label: string; detail: string; source: string }> = [];
+  const limits: Array<{ key: string; label: string; detail: string; source: string }> = [];
+  if (toolsOk === true) strengths.push({ key: 'tools', label: '工具调用', detail: '能按协议输出工具调用，可驱动 MCP、读写文件、执行命令、操作浏览器', source: '实测' });
+  if (toolsOk === false) limits.push({ key: 'tools', label: '不支持工具调用', detail: '实测无法稳定输出工具调用，用它执行任务只能聊天，不能读写文件或调 MCP', source: '实测' });
+  if (toolsOk === null) limits.push({ key: 'tools', label: '工具调用未测', detail: '还没测评，无法判断能否驱动工具', source: '未测' });
+  if (longOk === true) strengths.push({ key: 'long', label: '长上下文', detail: '能在约 6k token 的文本中准确回读中间信息，适合读大文件、长报告', source: '实测' });
+  if (longOk === false) limits.push({ key: 'long', label: '长文本能力不足', detail: '无法在长文本中准确回读信息，不建议让它分析大文件或长日志', source: '实测' });
+  if (formatOk === true) strengths.push({ key: 'format', label: '指令遵循', detail: '能按指定格式输出，适合固定模板、结构化结果、报告生成', source: '实测' });
+  if (formatOk === false) limits.push({ key: 'format', label: '格式约束较弱', detail: '实测会忽略格式要求，生成模板/JSON 时需要多校验', source: '实测' });
+  if (zh) strengths.push({ key: 'zh', label: '中文', detail: '中文理解和表达可用', source: '按模型名推断' });
+  if (code) strengths.push({ key: 'code', label: '代码', detail: '适合代码阅读、修改与解释', source: '按模型名推断' });
+  if (speedLevel === 'fast') strengths.push({ key: 'speed', label: '响应快', detail: `实测首轮延迟 ${latency}ms，适合即时对话`, source: '实测' });
+  if (speedLevel === 'slow' || speedLevel === 'very-slow') {
+    limits.push({ key: 'speed', label: '延迟偏高', detail: `实测首轮延迟 ${latency}ms，不适合需要即时反馈的对话`, source: '实测' });
+  }
+
+  const fit = (ok: boolean | null, whyGood: string, whyBad: string, whyUnknown: string) => (
+    ok === true ? { fit: 'good' as const, why: whyGood } : ok === false ? { fit: 'bad' as const, why: whyBad } : { fit: 'warn' as const, why: whyUnknown }
+  );
+  const tasks = [
+    { label: '多工具任务（改代码、跑命令、查知识库）', ...fit(toolsOk, '工具调用实测通过', '不支持工具调用，无法执行', '未测评，先点完整测评再决定') },
+    { label: '长文档 / 大文件分析', ...fit(longOk, '长上下文实测通过', '长文本回读失败', '未测评，无法判断上下文能力') },
+    { label: '即时对话 / 快速问答', ...fit(speedLevel ? (speedLevel === 'fast' || speedLevel === 'ok') : null, `延迟 ${latency}ms，体验流畅`, `延迟 ${latency}ms，回复会明显等待`, '未测评') },
+    { label: '固定模板 / 结构化输出', ...fit(formatOk, '格式约束实测通过', '格式约束实测不通过', '未测评') },
+    { label: '代码阅读与修改', ...fit(tags.has('code') ? true : null, '模型定位偏代码', '未发现代码能力标识', '按模型名推断，建议实测') },
+  ];
+
+  const host = (() => {
+    try { return m.baseUrl === 'opencode://' ? '内置引擎' : new URL(m.baseUrl).host; } catch { return m.baseUrl; }
+  })();
+
+  return {
+    modelId: m.id,
+    name: m.name,
+    model: m.model,
+    baseUrl: m.baseUrl,
+    host,
+    isDefault: m.isDefault,
+    configured: m.baseUrl === 'opencode://' ? true : !!(m.baseUrl.trim() && m.apiKey.trim()),
+    probedAt: caps?.updatedAt ?? (m.meta?.probedAt as number | undefined) ?? null,
+    full: !!caps?.full,
+    latencyMs: latency,
+    toolsOk,
+    contextWindow: (m.meta?.contextWindow as number | undefined) ?? null,
+    caps,
+    strengths,
+    limits,
+    tasks,
+  };
+}
+
+app.get('/api/models/:id/capabilities', (c) => {
+  const report = modelCapabilityReport(c.req.param('id'));
+  if (!report) return c.json({ error: 'model not found' }, 404);
+  return c.json({ data: report });
+});
+
 app.post('/api/models/:id/probe', async (c) => {
   const id = c.req.param('id');
   const model = getModel(id);
   if (!model) return c.json({ error: 'model not found' }, 404);
+  if (model.baseUrl === 'opencode://') {
+    return c.json({ error: '这个模型由内置引擎托管，不能单独测评；选直连模型（填了 Base URL 和 Key 的）更准确' }, 400);
+  }
+  const full = c.req.query('full') === '1';
   try {
-    const r = await probeModel({ baseUrl: model.baseUrl, apiKey: model.apiKey, model: model.model });
+    const r = await probeModelCapabilities({ baseUrl: model.baseUrl, apiKey: model.apiKey, model: model.model }, { full });
+    const prev = model.meta?.capabilities as ModelCapabilities | undefined;
+    // 快速测评不覆盖已有的完整测评细节（长上下文 / 指令遵循 / 自述）
+    const capabilities = !full && prev?.full
+      ? {
+        ...prev,
+        latencyMs: r.latencyMs,
+        toolsOk: r.toolsOk,
+        tokensIn: r.tokensIn,
+        tokensOut: r.tokensOut,
+        reply: r.reply,
+        updatedAt: Date.now(),
+      }
+      : r;
     const tags = new Set<string>(model.meta?.tags ?? []);
-    if (r.toolsOk) tags.add('tools');
-    if (r.latencyMs <= 1500) tags.add('fast');
+    if (capabilities.toolsOk) tags.add('tools'); else tags.delete('tools');
+    if (full) {
+      if (capabilities.longContext?.ok) tags.add('long'); else tags.delete('long');
+      if (capabilities.instruction?.ok) tags.add('format'); else tags.delete('format');
+    }
+    if (capabilities.latencyMs <= 1500) tags.add('fast'); else tags.delete('fast');
     if (/qwen|deepseek|glm|kimi|ernie|hunyuan|doubao|yi/i.test(model.model)) tags.add('zh');
     if (/(code|coder|deepseek|gpt-4|claude|qwen-max)/i.test(model.model)) tags.add('code');
     const meta = {
       ...(model.meta ?? {}),
       tags: [...tags],
-      latencyMs: r.latencyMs,
-      toolsOk: r.toolsOk,
+      latencyMs: capabilities.latencyMs,
+      toolsOk: capabilities.toolsOk,
       probedAt: Date.now(),
+      capabilities,
     };
     updateModel(id, { meta });
     addUsageEvent({
@@ -2612,7 +2815,7 @@ app.post('/api/models/:id/probe', async (c) => {
       cost: (r.tokensIn / 1e6) * (model.inputPrice ?? 0) + (r.tokensOut / 1e6) * (model.outputPrice ?? 0),
       source: 'probe',
     });
-    return c.json({ data: { latencyMs: r.latencyMs, toolsOk: r.toolsOk, tokensIn: r.tokensIn, tokensOut: r.tokensOut, meta } });
+    return c.json({ data: { ...r, capabilities, meta, report: modelCapabilityReport(id) } });
   } catch (e) {
     return c.json({ error: String((e as Error).message ?? e) }, 502);
   }
