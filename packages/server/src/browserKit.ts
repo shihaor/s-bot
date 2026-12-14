@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { getSettings, saveSettings } from './repo.js';
 
@@ -118,7 +118,11 @@ export function ensureMcpShim(dir: string): string {
   if (!dir || !existsSync(dir)) return '';
   const file = join(dir, 'sbot-mcp-shim.mjs');
   try {
-    if (!existsSync(file)) writeFileSync(file, MCP_SHIM, 'utf8');
+    // 垫片是生成物：旧版本生成过坏文件（\n 被写成真实换行导致语法错误），
+    // 不能只在不存在时写，要与当前内容比对，不一致就覆盖修复。
+    let same = false;
+    try { same = existsSync(file) && readFileSync(file, 'utf8') === MCP_SHIM; } catch { same = false; }
+    if (!same) writeFileSync(file, MCP_SHIM, 'utf8');
     return file;
   } catch {
     return '';

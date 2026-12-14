@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { getSettings } from './repo.js';
 
@@ -144,10 +144,10 @@ export function ensureKbMcp(): string {
   const dir = join(dataDir, 'opencode', 'mcp');
   const file = join(dir, 'sbot-kb-mcp.mjs');
   try {
-    if (!existsSync(file)) {
-      mkdirSync(dir, { recursive: true });
-      writeFileSync(file, KB_MCP_SOURCE, 'utf8');
-    }
+    mkdirSync(dir, { recursive: true });
+    let same = false;
+    try { same = existsSync(file) && readFileSync(file, 'utf8') === KB_MCP_SOURCE; } catch { same = false; }
+    if (!same) writeFileSync(file, KB_MCP_SOURCE, 'utf8');
     return file;
   } catch {
     return '';
