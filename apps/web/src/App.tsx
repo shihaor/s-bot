@@ -24,6 +24,10 @@ import {
   fetchConversations,
   fetchHumans,
   fetchGitlabStatus,
+  fetchGitStatus,
+  fetchGitlabLinks,
+  fetchWorkspaceTree,
+  parseGitRemotePath,
   fetchLanPeers,
   fetchMessages,
   fetchLiveRun,
@@ -864,7 +868,7 @@ export default function App() {
   /** 从编辑器复制出来的代码行片段（粘贴到输入框时生成） */
   const [lineRefs, setLineRefs] = useState<Array<{ path: string; name: string; start: number; end: number; text: string }>>([]);
   /** 绑定目录后要求代码面板自动打开的文件（绝对路径） */
-  const [openHint, setOpenHint] = useState<{ convId: string; path: string } | null>(null);
+  const [openHint, setOpenHint] = useState<{ convId: string; path: string; line?: number } | null>(null);
   const [mention, setMention] = useState<string | null>(null);
   const [mentionIndex, setMentionIndex] = useState(0);
   const [dragOver, setDragOver] = useState(false);
@@ -2847,7 +2851,18 @@ export default function App() {
       setWsVersion((v) => v + 1);
       await refreshConversations();
       const name = dir.split(/[\\/]/).filter(Boolean).pop() ?? dir;
-      showToast(`已绑定代码目录：${name}`);
+      // 如果本地目录的 remote 匹配已绑定的 GitLab 仓库，在提示里说明关联
+      let extra = '';
+      try {
+        const gs = await fetchGitStatus(convId);
+        if (gs.isGit && gs.remoteUrl) {
+          const rp = parseGitRemotePath(gs.remoteUrl).toLowerCase();
+          const links = await fetchGitlabLinks().catch(() => []);
+          const hit = links.find((l) => l.projectPath.toLowerCase() === rp);
+          if (hit) extra = ` · 已关联 GitLab 仓库 ${hit.projectPath}`;
+        }
+      } catch { /* ignore */ }
+      showToast(`已绑定代码目录：${name}${extra}`);
       return r;
     } catch (e) {
       showToast(String((e as Error).message ?? e));
@@ -2911,6 +2926,50 @@ export default function App() {
     } catch (e) {
       showToast(String((e as Error).message ?? e));
     }
+  }
+
+  /** GitLab 审查报告里点击「文件:行号」→ 跳到本地代码面板对应文件与行 */
+  async function openCodeLocation(r: { conversationId: string | null; file: string; line: number; projectPath?: string }) {
+    const cid = r.conversationId ?? active?.id ?? null;
+    if (!cid) {
+      showToast('先打开一个绑定了本地代码目录的会话');
+      return;
+    }
+    const conv = conversations.find((c) => c.id === cid);
+    if (!conv) {
+      showToast('目标会话不存在');
+      return;
+    }
+    if (!conv.workspaceDir) {
+      showToast(`会话「${conv.title}」还没有绑定本地代码目录；请先把 ${r.projectPath || '对应仓库'} 的本地目录拖进该会话，或在 GitLab 仓库绑定里选择本地目录`);
+      return;
+    }
+    const normRoot = conv.workspaceDir.replace(/\\/g, '/').replace(/\/+$/, '');
+    const relClean = String(r.file ?? '').replace(/\\/g, '/').replace(/^\.?\//, '').trim();
+    let found = '';
+    if (relClean) {
+      const st = await statPath(`${normRoot}/${relClean}`).catch(() => null);
+      if (st?.exists && st.isFile) found = relClean;
+    }
+    if (!found) {
+      try {
+        const tree = await fetchWorkspaceTree(cid);
+        const hits = tree.entries
+          .filter((e) => e.type === 'file' && (e.path === relClean || e.path.endsWith(`/${relClean}`) || relClean.endsWith(`/${e.path}`)))
+          .sort((a, b) => a.path.length - b.path.length);
+        found = hits[0]?.path ?? '';
+      } catch { /* ignore */ }
+    }
+    if (!found) {
+      showToast(`本地代码目录里找不到 ${r.file}，请确认会话「${conv.title}」绑定的是 ${r.projectPath || '对应仓库'} 的本地目录`);
+      return;
+    }
+    setActiveId(cid);
+    setView('chat');
+    setDrawerOpen(false);
+    setDockTab('code');
+    setOutlineOpen(true);
+    setOpenHint({ convId: cid, path: `${normRoot}/${found}`, line: r.line || 1 });
   }
 
   /**
@@ -3816,6 +3875,7 @@ export default function App() {
                   setView('chat');
                   setDrawerOpen(false);
                 }}
+                onOpenCodeLocation={(r) => void openCodeLocation(r)}
               />
             </Suspense>
           ) : view === 'cloud' ? (
@@ -3901,6 +3961,7 @@ export default function App() {
                         onPickFolder={() => void pickFolderAndBind(active.id)}
                         onOpenExternal={(p) => void openExternalPath(active.id, p)}
                         hintPath={openHint?.convId === active.id ? openHint.path : undefined}
+                        hintLine={openHint?.convId === active.id ? openHint.line : undefined}
                         onOpenGitLab={() => { setView('gitlab'); setDrawerOpen(false); }}
                       />
                     </Suspense>

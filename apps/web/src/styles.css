@@ -2237,3 +2237,11 @@ html { transition: background-color 0.16s ease, color 0.16s ease; }
 .git-branch-new { display: flex; gap: 8px; }
 .git-branch-new .input { flex: 1; min-width: 0; }
 .git-branch-new .btn { height: 36px; flex: 0 0 auto; }
+
+
+/* 审查报告里的 文件:行号 可点击跳转 */
+.md-file-ref { display: inline; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 0.92em; color: #7fb6e8; background: rgba(91,140,255,0.08); border: 1px solid rgba(91,140,255,0.22); border-radius: 4px; padding: 0 4px; cursor: pointer; text-align: left; line-height: inherit; }
+.md-file-ref:hover { color: #b9d6ff; border-color: rgba(91,140,255,0.5); text-decoration: underline; }
+.gl-markdown .md-file-ref { font-size: 11.5px; }
+.code-line-hl { background: rgba(91,140,255,0.18); }
+.git-mr-sheet { width: min(620px, 94vw); }

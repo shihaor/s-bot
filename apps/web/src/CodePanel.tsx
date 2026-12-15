@@ -95,6 +95,7 @@ export function CodePanel({
   onOpenExternal,
   hintPath,
   onRefLines,
+  hintLine,
   onOpenGitLab,
 }: {
   conversationId: string;
@@ -106,6 +107,8 @@ export function CodePanel({
   onOpenExternal?: (path: string) => void;
   /** 绑定后要自动打开的文件（绝对路径） */
   hintPath?: string;
+  /** 自动打开文件后要定位的行号（审查报告跳转用） */
+  hintLine?: number;
   /** 把选中的代码行引用到输入框 */
   onRefLines?: (ref: { path: string; name: string; start: number; end: number; text: string }) => void;
   /** 去 GitLab 消息页（本地 remote 匹配到已绑定仓库时） */
@@ -139,6 +142,7 @@ export function CodePanel({
   const lastFollowed = useRef<string | null>(null);
   const lastFollowMtime = useRef<number>(0);
   const lastRevealed = useRef<string | null>(null);
+  const pendingJumpRef = useRef<{ path: string; line: number } | null>(null);
   const fileRef = useRef<WorkspaceFile | null>(null);
 
   const steps = useMemo(() => collectSteps(messages), [messages]);
@@ -240,15 +244,18 @@ export function CodePanel({
     return () => host.removeEventListener('copy', onCopy);
   }, [mode]);
 
-  // 绑定目录后自动打开指定文件
+  // 绑定目录 / 外部跳转（审查报告文件:行号）时自动打开指定文件；带行号时打开「文件」视图并定位高亮该行
   useEffect(() => {
     if (!hintPath || !root) return;
     const rootN = root.replace(/\\/g, '/').replace(/\/+$/, '');
     const p = hintPath.replace(/\\/g, '/');
     if (!p.toLowerCase().startsWith(rootN.toLowerCase() + '/')) return;
-    setMode('diff');
-    setPath(p.slice(rootN.length + 1));
-  }, [hintPath, root]);
+    const rel = p.slice(rootN.length + 1);
+    setFollow(false);
+    setMode(hintLine ? 'file' : 'diff');
+    if (hintLine) pendingJumpRef.current = { path: rel, line: hintLine };
+    setPath(rel);
+  }, [hintPath, hintLine, root]);
 
   useEffect(() => {
     if (!path) {
@@ -421,7 +428,24 @@ export function CodePanel({
       if (!model) return;
       monaco.editor.setModelLanguage(model, lang);
       if (model.getValue() !== file.text) code.setValue(file.text);
-      if (lastRevealed.current !== file.path) {
+      const jump = pendingJumpRef.current?.path === file.path ? pendingJumpRef.current : null;
+      if (jump) {
+        pendingJumpRef.current = null;
+        lastRevealed.current = file.path;
+        const line = Math.max(1, Math.min(model.getLineCount(), jump.line));
+        window.setTimeout(() => {
+          try {
+            code.revealLineInCenter(line);
+            code.setPosition({ lineNumber: line, column: 1 });
+            code.focus();
+            const dec = code.createDecorationsCollection([{
+              range: new monaco.Range(line, 1, line, 1),
+              options: { isWholeLine: true, className: 'code-line-hl' },
+            }]);
+            window.setTimeout(() => { try { dec.clear(); } catch { /* ignore */ } }, 3000);
+          } catch { /* ignore */ }
+        }, 80);
+      } else if (lastRevealed.current !== file.path) {
         lastRevealed.current = file.path;
         code.revealLineInCenter(1);
       }

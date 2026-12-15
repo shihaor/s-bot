@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  fetchGitBranches, fetchGitCachedDiff, fetchGitCommitDetail, fetchGitConflictFile, fetchGitFileDiff, fetchGitLog, fetchGitStatus,
-  fetchGitlabLinks, fetchGitlabStatus,
+  createGitlabMr, fetchGitBranches, fetchGitCachedDiff, fetchGitCommitDetail, fetchGitConflictFile, fetchGitFileDiff, fetchGitLog,
+  fetchGitStatus, fetchGitlabBranches, fetchGitlabLinks, fetchGitlabStatus,
   gitCommitChanges, gitCreateBranch, gitDiscardFile, gitFetchRepo, gitMarkConflictResolved, gitMergeAbort, gitMergeContinue,
   gitPullRepo, gitPushRepo, gitResolveConflict, gitStageFile, gitStageHunks, gitStashPop, gitStashSave, gitSwitchBranch, gitUndoLastCommit,
-  openLocalFile, revealFile,
+  openLocalFile, parseGitRemotePath, revealFile,
   type GitActionResult, type GitBranch, type GitCommitDetail, type GitCommitSummary, type GitConflictContent, type GitFileDiff,
-  type GitFileStatus, type GitStatus, type GlLink,
+  type GitFileStatus, type GitStatus, type GitlabCreatedMr, type GlLink,
 } from './api';
 import monaco, { languageOf, monacoTheme } from './monacoSetup';
 
@@ -49,17 +49,6 @@ function ConflictDiffView({
     };
   }, [path, ours, theirs, dark]);
   return <div className="git-conflict-diff" ref={hostRef} />;
-}
-
-/** 从 remote URL 里取项目路径：支持 https / ssh / git@host:path 形式 */
-function parseRemotePath(url: string): string {
-  const s = String(url ?? '').trim();
-  if (!s) return '';
-  const m1 = s.match(/^(?:https?|ssh|git):\/\/(?:[^@/]+@)?[^/]+\/(.+)$/i);
-  if (m1) return decodeURIComponent(m1[1]!).replace(/^\/+/, '').replace(/\.git$/i, '');
-  const m2 = s.match(/^[^@\s]+@[^:]+:(.+)$/);
-  if (m2) return m2[1]!.replace(/^\/+/, '').replace(/\.git$/i, '');
-  return '';
 }
 
 const STATUS_TEXT: Record<string, string> = {
@@ -129,6 +118,13 @@ export function GitPanel({
   const [branches, setBranches] = useState<GitBranch[]>([]);
   const [branchBusy, setBranchBusy] = useState<string | null>(null);
   const [newBranch, setNewBranch] = useState('');
+  /** 一键创建 MR 弹窗 */
+  const [mrOpen, setMrOpen] = useState(false);
+  const [mrTargets, setMrTargets] = useState<Array<{ name: string; default: boolean }>>([]);
+  const [mrForm, setMrForm] = useState({ target: '', title: '', description: '' });
+  const [mrBusy, setMrBusy] = useState(false);
+  const [mrError, setMrError] = useState('');
+  const [mrResult, setMrResult] = useState<GitlabCreatedMr | null>(null);
 
   const refresh = useCallback(async (silent = false) => {
     try {
@@ -165,7 +161,7 @@ export function GitPanel({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [refresh]);
 
-  const remotePath = useMemo(() => parseRemotePath(st?.remoteUrl ?? ''), [st?.remoteUrl]);
+  const remotePath = useMemo(() => parseGitRemotePath(st?.remoteUrl ?? ''), [st?.remoteUrl]);
   const matchLink = useMemo(() => {
     if (!remotePath) return null;
     const p = remotePath.toLowerCase();
@@ -360,6 +356,58 @@ export function GitPanel({
       setError(String((e as Error).message ?? e));
     } finally {
       setBusy(null);
+    }
+  }
+
+  async function openCreateMr() {
+    if (!matchLink || !st?.isGit) return;
+    setMrOpen(true);
+    setMrResult(null);
+    setMrError('');
+    setMrBusy(true);
+    try {
+      const bs = await fetchGitlabBranches(matchLink.projectId).catch(() => [] as Array<{ name: string; default: boolean; commit: string }>);
+      setMrTargets(bs.map((b) => ({ name: b.name, default: !!b.default })));
+      const target = bs.find((b) => b.name === matchLink.branch)?.name
+        || bs.find((b) => b.default)?.name
+        || matchLink.branch
+        || bs[0]?.name
+        || '';
+      setMrForm({ target, title: `Merge ${st.branch} into ${target || 'main'}`, description: '' });
+    } catch (e) {
+      setMrError(String((e as Error).message ?? e));
+      setMrForm({ target: matchLink.branch || '', title: `Merge ${st.branch} into ${matchLink.branch || 'main'}`, description: '' });
+    } finally {
+      setMrBusy(false);
+    }
+  }
+
+  async function doCreateMr() {
+    if (!matchLink || !st?.isGit || mrBusy) return;
+    const title = mrForm.title.trim();
+    const target = mrForm.target.trim();
+    if (!title) { setMrError('请填写 MR 标题'); return; }
+    if (!target) { setMrError('请选择目标分支'); return; }
+    if (!st.upstream || st.ahead > 0) {
+      setMrError('当前分支还有未推送的提交，请先在 Git 面板点「推送 Push」把分支推送到远程后再创建 MR');
+      return;
+    }
+    setMrBusy(true);
+    setMrError('');
+    try {
+      const mr = await createGitlabMr({
+        projectId: matchLink.projectId,
+        sourceBranch: st.branch,
+        targetBranch: target,
+        title,
+        description: mrForm.description,
+      });
+      setMrResult(mr);
+      applyResult(`GitLab 创建 MR !${mr.iid}`, { ok: true, output: `${mr.title}\n${mr.webUrl}` });
+    } catch (e) {
+      setMrError(String((e as Error).message ?? e));
+    } finally {
+      setMrBusy(false);
     }
   }
 
@@ -653,6 +701,16 @@ export function GitPanel({
             </p>
           </div>
           <div className="git-head-actions">
+            {st?.isGit && matchLink && (
+              <button
+                className="btn"
+                disabled={!!busy}
+                title={`从当前分支 ${st.branch} 向 ${matchLink.branch || '默认分支'} 创建 Merge Request`}
+                onClick={() => void openCreateMr()}
+              >
+                创建 MR
+              </button>
+            )}
             {st?.isGit && matchLink && onOpenGitLab && (
               <button className="btn" onClick={() => { onClose(); onOpenGitLab(); }} title={`已匹配 GitLab 项目 ${matchLink.projectPath}`}>
                 去 MR 页
@@ -1135,6 +1193,79 @@ export function GitPanel({
             <div className="sheet-foot">
               <span style={{ flex: 1 }} />
               <button className="btn" onClick={() => setBranchesOpen(false)}>关闭</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {mrOpen && matchLink && st?.isGit && (
+        <div className="overlay git-sub-overlay" onMouseDown={(e) => { e.stopPropagation(); }}>
+          <div className="sheet git-mr-sheet">
+            <div className="sheet-head">
+              <h3>创建 Merge Request</h3>
+              <p>从本地当前分支向 GitLab 项目 {matchLink.projectPath} 创建 MR；MR 只包含已经推送到远程的提交。</p>
+            </div>
+            <div className="sheet-body">
+              {(!st.upstream || st.ahead > 0) && (
+                <div className="git-glab-hint" style={{ margin: '0 0 10px', borderRadius: 8 }}>
+                  当前分支还有未推送的提交（{!st.upstream ? '未设置上游分支' : `领先远程 ${st.ahead} 个提交`}），请先点 Git 面板的「推送 Push」后再创建 MR。
+                </div>
+              )}
+              <div className="two">
+                <label className="field">
+                  <span>源分支</span>
+                  <input className="input" value={st.branch} readOnly />
+                </label>
+                <label className="field">
+                  <span>目标分支</span>
+                  <select className="input" value={mrForm.target} onChange={(e) => setMrForm({ ...mrForm, target: e.target.value })}>
+                    {mrTargets.length === 0 && <option value={mrForm.target}>{mrForm.target || '加载中…'}</option>}
+                    {mrTargets.map((b) => (
+                      <option key={b.name} value={b.name}>{b.name}{b.default ? '（默认）' : ''}</option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+              <label className="field">
+                <span>标题</span>
+                <input className="input" value={mrForm.title} onChange={(e) => setMrForm({ ...mrForm, title: e.target.value })} placeholder="MR 标题" />
+              </label>
+              <label className="field">
+                <span>描述（可选）</span>
+                <textarea
+                  className="input"
+                  rows={4}
+                  value={mrForm.description}
+                  onChange={(e) => setMrForm({ ...mrForm, description: e.target.value })}
+                  placeholder="变更说明、测试方式等"
+                />
+              </label>
+              {mrError && <div className="git-conflict-error">错误：{mrError}</div>}
+              {mrResult && (
+                <div className="git-conflict-done">
+                  MR !{mrResult.iid} 已创建：{mrResult.title}
+                  {mrResult.webUrl && <> · <a href={mrResult.webUrl} target="_blank" rel="noreferrer">打开 MR</a></>}
+                </div>
+              )}
+            </div>
+            <div className="sheet-foot">
+              <button className="btn" onClick={() => setMrOpen(false)}>{mrResult ? '关闭' : '取消'}</button>
+              <span style={{ flex: 1 }} />
+              {mrResult ? (
+                onOpenGitLab && (
+                  <button className="btn primary" onClick={() => { setMrOpen(false); onClose(); onOpenGitLab(); }}>
+                    去 GitLab 页
+                  </button>
+                )
+              ) : (
+                <button
+                  className="btn primary"
+                  disabled={mrBusy || !mrForm.title.trim() || !mrForm.target || mrForm.target === st.branch || !st.upstream || st.ahead > 0}
+                  onClick={() => void doCreateMr()}
+                >
+                  {mrBusy ? '创建中…' : '创建 MR'}
+                </button>
+              )}
             </div>
           </div>
         </div>

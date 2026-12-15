@@ -612,6 +612,43 @@ export async function bindGitlabRepo(conversationId: string, projectPath: string
   return body.data;
 }
 
+/** 从 remote URL 里取项目路径：支持 https / ssh / git@host:path */
+export function parseGitRemotePath(url: string): string {
+  const s = String(url ?? '').trim();
+  if (!s) return '';
+  const m1 = s.match(/^(?:https?|ssh|git):\/\/(?:[^@/]+@)?[^/]+\/(.+)$/i);
+  if (m1) return decodeURIComponent(m1[1]!).replace(/^\/+/, '').replace(/\.git$/i, '');
+  const m2 = s.match(/^[^@\s]+@[^:]+:(.+)$/);
+  if (m2) return m2[1]!.replace(/^\/+/, '').replace(/\.git$/i, '');
+  return '';
+}
+
+export interface GitlabCreatedMr {
+  iid: number;
+  title: string;
+  webUrl: string;
+  sourceBranch: string;
+  targetBranch: string;
+}
+
+/** 从源分支创建 Merge Request */
+export async function createGitlabMr(input: {
+  projectId: string;
+  sourceBranch: string;
+  targetBranch: string;
+  title: string;
+  description?: string;
+}): Promise<GitlabCreatedMr> {
+  const res = await apiFetch('/api/gitlab/mr/create', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(input),
+  });
+  const body = (await res.json().catch(() => ({}))) as { data?: GitlabCreatedMr; error?: string };
+  if (!res.ok || !body.data) throw new Error(body.error || '创建 MR 失败');
+  return body.data;
+}
+
 export async function unbindGitlabRepo(conversationId: string): Promise<void> {
   await apiFetch(`/api/gitlab/link/${encodeURIComponent(conversationId)}`, { method: 'DELETE' });
 }

@@ -7,8 +7,50 @@ import type { ReactNode } from 'react';
  */
 
 const INLINE_RE = /(\*\*[^*]+\*\*|\*[^*\n]+\*|`[^`]+`|~~[^~\n]+~~|\[[^\]]+\]\([^)\s]+\)|\[\d+\])/g;
+const FILE_REF_SOURCE = '([A-Za-z0-9_\\u4e00-\\u9fa5][A-Za-z0-9_\\u4e00-\\u9fa5./\\\\-]*\\.[A-Za-z0-9]{1,12}):(\\d+)(?:-(\\d+))?';
+type FileRefHandler = (file: string, line: number) => void;
 
-function renderInline(text: string, keyBase: string): ReactNode[] {
+function fullFileRef(text: string): { file: string; line: number } | null {
+  const re = new RegExp(`^${FILE_REF_SOURCE}$`);
+  const m = text.match(re);
+  if (!m) return null;
+  return { file: m[1]!, line: Number(m[2]) || 1 };
+}
+
+function renderPlainWithFileRefs(text: string, keyBase: string, onFileRef?: FileRefHandler): ReactNode[] {
+  if (!onFileRef) return [<span key={keyBase}>{text}</span>];
+  const re = new RegExp(FILE_REF_SOURCE, 'g');
+  const out: ReactNode[] = [];
+  let last = 0;
+  let m: RegExpExecArray | null;
+  let n = 0;
+  while ((m = re.exec(text)) !== null) {
+    if (m.index > last) out.push(<span key={`${keyBase}-t${n++}`}>{text.slice(last, m.index)}</span>);
+    const raw = m[0];
+    const before = text.slice(Math.max(0, m.index - 3), m.index);
+    const next = text[m.index + raw.length] ?? '';
+    // 跳过 URL 主机:端口（http://host:8080/...）这类误匹配
+    if (before.endsWith('://') || next === '/') continue;
+    const file = m[1]!;
+    const line = Number(m[2]) || 1;
+    out.push(
+      <button
+        key={`${keyBase}-f${n++}`}
+        type="button"
+        className="md-file-ref"
+        title={`在代码面板中打开 ${file} 第 ${line} 行`}
+        onClick={() => onFileRef(file, line)}
+      >
+        {raw}
+      </button>,
+    );
+    last = m.index + raw.length;
+  }
+  if (last < text.length) out.push(<span key={`${keyBase}-t${n++}`}>{text.slice(last)}</span>);
+  return out;
+}
+
+function renderInline(text: string, keyBase: string, onFileRef?: FileRefHandler): ReactNode[] {
   const parts = text.split(INLINE_RE);
   return parts.map((p, i) => {
     const key = `${keyBase}-${i}`;
@@ -17,7 +59,24 @@ function renderInline(text: string, keyBase: string): ReactNode[] {
     if (/^\*\*[^*]+\*\*$/.test(p)) return <strong key={key}>{p.slice(2, -2)}</strong>;
     if (/^\*[^*\n]+\*$/.test(p)) return <em key={key}>{p.slice(1, -1)}</em>;
     if (/^~~[^~\n]+~~$/.test(p)) return <del key={key}>{p.slice(2, -2)}</del>;
-    if (/^`[^`]+`$/.test(p)) return <code key={key} className="md-code">{p.slice(1, -1)}</code>;
+    if (/^`[^`]+`$/.test(p)) {
+      const inner = p.slice(1, -1);
+      const ref = onFileRef ? fullFileRef(inner) : null;
+      if (ref && onFileRef) {
+        return (
+          <button
+            key={key}
+            type="button"
+            className="md-file-ref"
+            title={`在代码面板中打开 ${ref.file} 第 ${ref.line} 行`}
+            onClick={() => onFileRef(ref.file, ref.line)}
+          >
+            {inner}
+          </button>
+        );
+      }
+      return <code key={key} className="md-code">{inner}</code>;
+    }
     const link = p.match(/^\[([^\]]+)\]\(([^)\s]+)\)$/);
     if (link) {
       return (
@@ -26,7 +85,8 @@ function renderInline(text: string, keyBase: string): ReactNode[] {
         </a>
       );
     }
-    return <span key={key}>{p}</span>;
+    const refs = renderPlainWithFileRefs(p, key, onFileRef);
+    return refs.length === 1 ? refs[0] : refs;
   });
 }
 
@@ -47,7 +107,7 @@ function splitRow(line: string): string[] {
     .map((c) => c.trim());
 }
 
-export function Markdown({ text }: { text: string }): ReactNode {
+export function Markdown({ text, onFileRef }: { text: string; onFileRef?: FileRefHandler }): ReactNode {
   const lines = text.split('\n');
   const out: ReactNode[] = [];
   let key = 0;
@@ -110,7 +170,7 @@ export function Markdown({ text }: { text: string }): ReactNode {
             <thead>
               <tr>
                 {header.map((cell, ci) => (
-                  <th key={ci}>{renderInline(cell, `th${tk}-${ci}`)}</th>
+                  <th key={ci}>{renderInline(cell, `th${tk}-${ci}`, onFileRef)}</th>
                 ))}
               </tr>
             </thead>
@@ -118,7 +178,7 @@ export function Markdown({ text }: { text: string }): ReactNode {
               {rows.map((row, ri) => (
                 <tr key={ri}>
                   {header.map((_, ci) => (
-                    <td key={ci}>{renderInline(row[ci] ?? '', `td${tk}-${ri}-${ci}`)}</td>
+                    <td key={ci}>{renderInline(row[ci] ?? '', `td${tk}-${ri}-${ci}`, onFileRef)}</td>
                   ))}
                 </tr>
               ))}
@@ -143,7 +203,7 @@ export function Markdown({ text }: { text: string }): ReactNode {
       flushList();
       const level = Math.min(h[1]!.length + 2, 6); // # → h3，避免聊天里标题过大
       const Tag = `h${level}` as 'h3' | 'h4' | 'h5' | 'h6';
-      out.push(<Tag key={`h-${key++}`}>{renderInline(h[2]!, `h${key}`)}</Tag>);
+      out.push(<Tag key={`h-${key++}`}>{renderInline(h[2]!, `h${key}`, onFileRef)}</Tag>);
       i++;
       continue;
     }
@@ -154,7 +214,7 @@ export function Markdown({ text }: { text: string }): ReactNode {
       const content = line.replace(/^>\s?/, '');
       out.push(
         <blockquote key={`q-${key++}`} className="md-quote">
-          {renderInline(content, `q${key}`)}
+          {renderInline(content, `q${key}`, onFileRef)}
         </blockquote>,
       );
       i++;
@@ -170,13 +230,13 @@ export function Markdown({ text }: { text: string }): ReactNode {
           flushList();
           list = { ordered: false, items: [] };
         }
-        list.items.push(<li key={`li-${key++}`}>{renderInline(bullet[1]!, `li${key}`)}</li>);
+        list.items.push(<li key={`li-${key++}`}>{renderInline(bullet[1]!, `li${key}`, onFileRef)}</li>);
       } else if (num) {
         if (!list || !list.ordered) {
           flushList();
           list = { ordered: true, items: [] };
         }
-        list.items.push(<li key={`li-${key++}`}>{renderInline(num[1]!, `li${key}`)}</li>);
+        list.items.push(<li key={`li-${key++}`}>{renderInline(num[1]!, `li${key}`, onFileRef)}</li>);
       }
       i++;
       continue;
@@ -191,7 +251,7 @@ export function Markdown({ text }: { text: string }): ReactNode {
 
     // 普通段落
     flushList();
-    out.push(<p key={`p-${key++}`}>{renderInline(line, `p${key}`)}</p>);
+    out.push(<p key={`p-${key++}`}>{renderInline(line, `p${key}`, onFileRef)}</p>);
     i++;
   }
 

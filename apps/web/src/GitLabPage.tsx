@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Agent, Task } from '@sbot/shared';
 import {
-  bindGitlabRepo, createGitlabMessageTask, fetchAgents, fetchGitlabBranches, fetchGitlabCommits, fetchGitlabLink, fetchGitlabLinks, fetchGitlabMessages,
+  bindGitlabRepo, createGitlabMessageTask, fetchAgents, fetchGitStatus, fetchGitlabBranches, fetchGitlabCommits, fetchGitlabLink, fetchGitlabLinks, fetchGitlabMessages,
   fetchGitlabMr, fetchGitlabMrs, fetchGitlabStatus, fetchTasks, linkTaskMr, postGitlabMrStatus,
-  readGitlabMessages, reviewGitlabMr, searchGitlabProjects, syncGitlab, syncGitlabReviews, unbindGitlabRepo,
+  readGitlabMessages, reviewGitlabMr, searchGitlabProjects, syncGitlab, syncGitlabReviews, unbindGitlabRepo, parseGitRemotePath,
   type GlDiffFile, type GlLink, type GlMessage, type GlMr, type GlProject,
 } from './api';
 import { Markdown } from './markdown';
@@ -22,6 +22,7 @@ export function GitLabPage({
   tick = 0,
   onUnread,
   onOpenConversation,
+  onOpenCodeLocation,
 }: {
   onToast: (msg: string) => void;
   conversation: { id: string; title: string } | null;
@@ -36,6 +37,8 @@ export function GitLabPage({
   tick?: number;
   onUnread?: (n: number) => void;
   onOpenConversation?: (conversationId: string) => void;
+  /** 点击审查报告里的「文件:行号」：跳到本地代码面板对应位置 */
+  onOpenCodeLocation?: (r: { conversationId: string | null; file: string; line: number; projectPath?: string }) => void;
 }) {
   const [tab, setTab] = useState<Tab>('notify');
   const [status, setStatus] = useState<{ configured: boolean; baseUrl: string; unread: number } | null>(null);
@@ -57,6 +60,8 @@ export function GitLabPage({
   const [mr, setMr] = useState<{ mr: GlMr; files: GlDiffFile[] } | null>(null);
   /** 当前打开的 MR 属于哪个项目（通知里可能点击的是别的已绑定仓库的 MR） */
   const [mrProjectId, setMrProjectId] = useState('');
+  /** 当前会话本地代码目录的 git remote（undefined 未检测/无目录，'' 非 git 或无 remote） */
+  const [localGitRemote, setLocalGitRemote] = useState<string | undefined>(undefined);
   const [report, setReport] = useState('');
   const [reportMeta, setReportMeta] = useState('');
   const [tasks, setTasks] = useState<Task[]>([]);
@@ -119,6 +124,19 @@ export function GitLabPage({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tick]);
 
+  // 本地代码目录的 remote 与已绑定 GitLab 仓库是否匹配
+  useEffect(() => {
+    if (!conversation || !workspaceDir) {
+      setLocalGitRemote(undefined);
+      return;
+    }
+    let cancelled = false;
+    fetchGitStatus(conversation.id)
+      .then((s) => { if (!cancelled) setLocalGitRemote(s.isGit ? (s.remoteUrl || '') : ''); })
+      .catch(() => { if (!cancelled) setLocalGitRemote(''); });
+    return () => { cancelled = true; };
+  }, [conversation?.id, workspaceDir]);
+
   const viewProject = useMemo(
     () => allLinks.find((l) => l.projectId === viewProjectId) ?? (link && link.projectId === viewProjectId ? link : null),
     [allLinks, link, viewProjectId],
@@ -176,6 +194,19 @@ export function GitLabPage({
       setMessages((prev) => prev.map((x) => (x.id === m.id ? { ...x, unread: false } : x)));
       if (r) unreadRef.current?.(r.unread);
     }
+  }
+
+  /** 点击审查报告里的「文件:行号」：找该仓库绑定的会话，跳到本地代码面板 */
+  function openFileRef(file: string, line: number, projectId?: string) {
+    if (!onOpenCodeLocation) return;
+    const pid = projectId || mrProjectId || link?.projectId || '';
+    const lk = allLinks.find((l) => l.projectId === pid) ?? (link && link.projectId === pid ? link : null);
+    onOpenCodeLocation({
+      conversationId: lk?.conversationId ?? conversation?.id ?? null,
+      file,
+      line,
+      projectPath: lk?.projectPath ?? pid,
+    });
   }
 
   function openTaskDialog(m: GlMessage) {
@@ -242,6 +273,12 @@ export function GitLabPage({
       setMrProjectId(r.link.projectId);
       setReport('');
       onToast(`已绑定 ${p.path} 到「${conversation.title}」`);
+      if (!workspaceDir && onPickCodeDir) {
+        const yes = window.confirm(
+          `已绑定 ${p.path} 到「${conversation.title}」。\n\n是否现在选择它在本地对应的代码目录？绑定后，AI 审查报告里的「文件:行号」可以直接跳到本地代码面板。`,
+        );
+        if (yes) onPickCodeDir();
+      }
       setTab('commits');
     } catch (e) {
       onToast(String((e as Error).message ?? e));
@@ -430,7 +467,7 @@ export function GitLabPage({
                     {active.meta?.noteUpdatedAt ? <span>更新于 {String(active.meta.noteUpdatedAt).slice(0, 16).replace('T', ' ')}</span> : null}
                     {active.meta?.taskId ? <span className="ok">已生成任务</span> : null}
                   </div>
-                  <div className="gl-markdown"><Markdown text={active.body || '（没有正文）'} /></div>
+                  <div className="gl-markdown"><Markdown text={active.body || '（没有正文）'} onFileRef={(f, l) => openFileRef(f, l, active.projectId)} /></div>
                   <div className="gl-review-actions">
                     {active.meta?.taskId ? (
                       <button
@@ -514,10 +551,32 @@ export function GitLabPage({
           )}
           {conversation && (
             <div className="gl-link" style={{ background: 'transparent', borderColor: 'var(--border-soft)' }}>
-              <b>本地代码目录</b>
-              <span>{workspaceDir ? workspaceDir : '当前会话还没绑定本地代码目录'}</span>
+              <div style={{ minWidth: 0, flex: 1 }}>
+                <b>本地代码目录</b>
+                <div className="sub" style={{ margin: '2px 0 0', wordBreak: 'break-all' }}>
+                  {workspaceDir ? workspaceDir : '当前会话还没绑定本地代码目录（绑定后审查报告的文件/行号可直接跳到本地代码）'}
+                </div>
+                {workspaceDir && link && localGitRemote !== undefined && (() => {
+                  if (!localGitRemote) {
+                    return (
+                      <div className="sub" style={{ margin: '2px 0 0', color: '#e8b45a' }}>
+                        ⚠ 本地目录未检测到 Git remote，无法自动确认是否对应 {link.projectPath}
+                      </div>
+                    );
+                  }
+                  const rp = parseGitRemotePath(localGitRemote);
+                  const match = rp.toLowerCase() === link.projectPath.toLowerCase();
+                  return (
+                    <div className="sub" style={{ margin: '2px 0 0', color: match ? '#3ddc97' : '#e8b45a' }}>
+                      {match
+                        ? `✓ 本地 remote 已匹配当前绑定仓库（${rp}）`
+                        : `⚠ 本地 remote（${rp || localGitRemote}）与当前绑定仓库 ${link.projectPath} 不一致`}
+                    </div>
+                  );
+                })()}
+              </div>
               {onPickCodeDir && (
-                <button className="btn" style={{ marginLeft: 'auto' }} onClick={onPickCodeDir}>
+                <button className="btn" style={{ marginLeft: 'auto', flex: '0 0 auto' }} onClick={onPickCodeDir}>
                   {workspaceDir ? '换一个目录' : '选择本地目录'}
                 </button>
               )}
@@ -688,7 +747,7 @@ export function GitLabPage({
                 {report && (
                   <div className="gl-report">
                     <div className="gl-report-head">审查报告 <span>{reportMeta}</span></div>
-                    <div className="gl-markdown gl-review-md"><Markdown text={report} /></div>
+                    <div className="gl-markdown gl-review-md"><Markdown text={report} onFileRef={(f, l) => openFileRef(f, l, mrProjectId || link?.projectId)} /></div>
                   </div>
                 )}
               </>

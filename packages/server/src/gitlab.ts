@@ -199,6 +199,29 @@ export async function postMrNote(projectId: string, iid: number, body: string): 
   return { id: Number(r?.id ?? 0), url: String(r?.web_url ?? '') };
 }
 
+/** 从源分支向目标分支创建 Merge Request */
+export async function createMr(
+  projectId: string,
+  input: { sourceBranch: string; targetBranch: string; title: string; description?: string },
+): Promise<{ iid: number; title: string; webUrl: string; sourceBranch: string; targetBranch: string }> {
+  const r = await gl(`/projects/${encodeURIComponent(projectId)}/merge_requests`, {
+    method: 'POST',
+    body: JSON.stringify({
+      source_branch: input.sourceBranch,
+      target_branch: input.targetBranch,
+      title: input.title,
+      description: input.description ?? '',
+    }),
+  });
+  return {
+    iid: Number(r?.iid ?? 0),
+    title: String(r?.title ?? input.title),
+    webUrl: String(r?.web_url ?? ''),
+    sourceBranch: String(r?.source_branch ?? input.sourceBranch),
+    targetBranch: String(r?.target_branch ?? input.targetBranch),
+  };
+}
+
 export async function setCommitStatus(
   projectId: string,
   sha: string,

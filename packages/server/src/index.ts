@@ -144,7 +144,7 @@ import {
   gitStage, gitStageHunks, gitStashPop, gitStashSave, gitStatus, gitSwitchBranch, gitUndoLastCommit,
 } from './git.js';
 import {
-  diffToPrompt, extractReviewNote, getMr, getMrDiff, getProject, gitlabConfigured, listBranches, listCommits,
+  diffToPrompt, createMr, extractReviewNote, getMr, getMrDiff, getProject, gitlabConfigured, listBranches, listCommits,
   listMrNotes, listMrs, postMrNote, searchProjects, setCommitStatus,
 } from './gitlab.js';
 import { manifestFromAgent, manifestToPrompt, manifestToYaml, parseManifest, type AgentManifest } from './agentSchema.js';
@@ -5872,6 +5872,26 @@ app.get('/api/gitlab/mr', async (c) => {
 });
 
 /** MR 自动审查：模型读 diff 出报告，可选择回写评论 */
+/** 从源分支创建 Merge Request */
+app.post('/api/gitlab/mr/create', async (c) => {
+  const b = await c.req.json().catch(() => ({} as any));
+  const projectId = String(b?.projectId ?? '').trim();
+  const sourceBranch = String(b?.sourceBranch ?? '').trim();
+  const targetBranch = String(b?.targetBranch ?? '').trim();
+  const title = String(b?.title ?? '').trim();
+  const description = String(b?.description ?? '');
+  if (!projectId || !sourceBranch || !targetBranch) return c.json({ error: 'projectId / sourceBranch / targetBranch required' }, 400);
+  if (!title) return c.json({ error: '请填写 MR 标题' }, 400);
+  if (sourceBranch === targetBranch) return c.json({ error: '源分支和目标分支不能相同' }, 400);
+  try {
+    const mr = await createMr(projectId, { sourceBranch, targetBranch, title, description });
+    broadcast('gitlab', { action: 'mr', iid: mr.iid });
+    return c.json({ data: mr }, 201);
+  } catch (e) {
+    return c.json({ error: String((e as Error).message ?? e) }, 502);
+  }
+});
+
 app.post('/api/gitlab/mr/review', async (c) => {
   const b = await c.req.json().catch(() => ({} as any));
   const projectId = String(b?.projectId ?? '');
