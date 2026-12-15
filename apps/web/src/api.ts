@@ -1568,6 +1568,7 @@ export interface GitStatus {
   staged: number;
   merging: boolean;
   conflicts: string[];
+  stashCount: number;
   files: GitFileStatus[];
   error?: string;
 }
@@ -1699,6 +1700,87 @@ export async function openLocalFile(path: string): Promise<void> {
   });
   const body = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string };
   if (!res.ok || body.ok === false) throw new Error(body.error || '打开文件失败');
+}
+
+export interface GitDiffLine {
+  type: 'add' | 'del' | 'ctx' | 'meta';
+  text: string;
+}
+
+export interface GitDiffHunk {
+  index: number;
+  header: string;
+  lines: GitDiffLine[];
+}
+
+export interface GitFileDiff {
+  isGit: boolean;
+  path: string;
+  scope: 'unstaged' | 'cached';
+  patch: string;
+  hunks: GitDiffHunk[];
+  binary: boolean;
+  notice?: string;
+  error?: string;
+}
+
+export interface GitBranch {
+  name: string;
+  current: boolean;
+  upstream: string;
+}
+
+export function gitFetchRepo(conversationId: string): Promise<GitActionResult> {
+  return gitPost<GitActionResult>(conversationId, 'fetch');
+}
+
+export async function fetchGitFileDiff(conversationId: string, file: string, scope: 'unstaged' | 'cached'): Promise<GitFileDiff> {
+  const r = await getJson<{ data: GitFileDiff }>(
+    `/api/git/${encodeURIComponent(conversationId)}/diff?file=${encodeURIComponent(file)}&scope=${scope}`,
+  );
+  return r.data;
+}
+
+export function gitStageHunks(conversationId: string, file: string, scope: 'unstaged' | 'cached', hunks: number[]): Promise<GitActionResult> {
+  return gitPost<GitActionResult>(conversationId, 'stage-hunks', { file, scope, hunks });
+}
+
+export async function fetchGitCachedDiff(conversationId: string): Promise<{ isGit: boolean; patch: string; empty: boolean; error?: string }> {
+  const r = await getJson<{ data: { isGit: boolean; patch: string; empty: boolean; error?: string } }>(
+    `/api/git/${encodeURIComponent(conversationId)}/cached-diff`,
+  );
+  return r.data;
+}
+
+export function gitDiscardFile(conversationId: string, file: string): Promise<GitActionResult> {
+  return gitPost<GitActionResult>(conversationId, 'discard', { file });
+}
+
+export function gitUndoLastCommit(conversationId: string): Promise<GitActionResult> {
+  return gitPost<GitActionResult>(conversationId, 'undo-commit');
+}
+
+export function gitStashSave(conversationId: string, message?: string): Promise<GitActionResult> {
+  return gitPost<GitActionResult>(conversationId, 'stash', { message });
+}
+
+export function gitStashPop(conversationId: string): Promise<GitActionResult> {
+  return gitPost<GitActionResult>(conversationId, 'stash/pop');
+}
+
+export async function fetchGitBranches(conversationId: string): Promise<{ isGit: boolean; branches: GitBranch[]; error?: string }> {
+  const r = await getJson<{ data: { isGit: boolean; branches: GitBranch[]; error?: string } }>(
+    `/api/git/${encodeURIComponent(conversationId)}/branches`,
+  );
+  return r.data;
+}
+
+export function gitSwitchBranch(conversationId: string, name: string): Promise<GitActionResult> {
+  return gitPost<GitActionResult>(conversationId, 'branch/switch', { name });
+}
+
+export function gitCreateBranch(conversationId: string, name: string): Promise<GitActionResult> {
+  return gitPost<GitActionResult>(conversationId, 'branch/create', { name });
 }
 
 /** 弹系统文件夹选择框（桌面端），返回绝对路径；取消返回空串 */export async function pickFolder(): Promise<string> {

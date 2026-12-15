@@ -1,9 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  fetchGitCommitDetail, fetchGitConflictFile, fetchGitLog, fetchGitStatus, fetchGitlabLinks, fetchGitlabStatus,
-  gitCommitChanges, gitMarkConflictResolved, gitMergeAbort, gitMergeContinue, gitPullRepo, gitPushRepo, gitResolveConflict, gitStageFile,
+  fetchGitBranches, fetchGitCachedDiff, fetchGitCommitDetail, fetchGitConflictFile, fetchGitFileDiff, fetchGitLog, fetchGitStatus,
+  fetchGitlabLinks, fetchGitlabStatus,
+  gitCommitChanges, gitCreateBranch, gitDiscardFile, gitFetchRepo, gitMarkConflictResolved, gitMergeAbort, gitMergeContinue,
+  gitPullRepo, gitPushRepo, gitResolveConflict, gitStageFile, gitStageHunks, gitStashPop, gitStashSave, gitSwitchBranch, gitUndoLastCommit,
   openLocalFile, revealFile,
-  type GitActionResult, type GitCommitDetail, type GitCommitSummary, type GitConflictContent, type GitFileStatus, type GitStatus, type GlLink,
+  type GitActionResult, type GitBranch, type GitCommitDetail, type GitCommitSummary, type GitConflictContent, type GitFileDiff,
+  type GitFileStatus, type GitStatus, type GlLink,
 } from './api';
 import monaco, { languageOf, monacoTheme } from './monacoSetup';
 
@@ -108,6 +111,24 @@ export function GitPanel({
   const [conflictDiff, setConflictDiff] = useState<GitConflictContent | null>(null);
   const [conflictDiffBusy, setConflictDiffBusy] = useState(false);
   const [conflictDiffError, setConflictDiffError] = useState('');
+  /** 刷新并 fetch */
+  const [fetching, setFetching] = useState(false);
+  const didAutoFetch = useRef(false);
+  /** 文件改动 / 按块暂存弹窗 */
+  const [fileDiffTarget, setFileDiffTarget] = useState<{ file: string; scope: 'unstaged' | 'cached' } | null>(null);
+  const [fileDiff, setFileDiff] = useState<GitFileDiff | null>(null);
+  const [fileDiffBusy, setFileDiffBusy] = useState(false);
+  const [fileDiffError, setFileDiffError] = useState('');
+  const [hunkBusy, setHunkBusy] = useState<number | null>(null);
+  /** 暂存区 diff 弹窗 */
+  const [cachedOpen, setCachedOpen] = useState(false);
+  const [cachedPatch, setCachedPatch] = useState('');
+  const [cachedBusy, setCachedBusy] = useState(false);
+  /** 分支管理弹窗 */
+  const [branchesOpen, setBranchesOpen] = useState(false);
+  const [branches, setBranches] = useState<GitBranch[]>([]);
+  const [branchBusy, setBranchBusy] = useState<string | null>(null);
+  const [newBranch, setNewBranch] = useState('');
 
   const refresh = useCallback(async (silent = false) => {
     try {
@@ -132,7 +153,17 @@ export function GitPanel({
     }
   }, [conversationId]);
 
-  useEffect(() => { void refresh(); }, [refresh]);
+  useEffect(() => {
+    void (async () => {
+      await refresh();
+      if (!didAutoFetch.current) {
+        didAutoFetch.current = true;
+        // 打开面板自动 fetch 一次（带超时、不阻塞界面），让 ahead/behind 是最新的
+        if (!running) void doFetch(true);
+      }
+    })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [refresh]);
 
   const remotePath = useMemo(() => parseRemotePath(st?.remoteUrl ?? ''), [st?.remoteUrl]);
   const matchLink = useMemo(() => {
@@ -233,6 +264,208 @@ export function GitPanel({
       setError(String((e as Error).message ?? e));
     } finally {
       setBusy(null);
+    }
+  }
+
+  async function doFetch(silent = false) {
+    if (fetching) return;
+    setFetching(true);
+    if (!silent) { setBusy('fetch'); setError(''); }
+    try {
+      const r = await gitFetchRepo(conversationId);
+      applyResult('git fetch --prune', r);
+      await refresh(true);
+      if (r.ok && !silent) onChanged();
+    } catch (e) {
+      setError(String((e as Error).message ?? e));
+    } finally {
+      setFetching(false);
+      if (!silent) setBusy(null);
+    }
+  }
+
+  async function doDiscard(file: string) {
+    const entry = st?.files.find((f) => f.path === file);
+    if (!entry || busy) return;
+    const cmd = entry.untracked
+      ? `git clean -f -- ${file}`
+      : entry.status === 'added' && entry.staged
+        ? `git reset HEAD -- ${file} && git clean -f -- ${file}`
+        : `${entry.staged ? `git reset HEAD -- ${file} && ` : ''}git checkout -- ${file}`;
+    if (!window.confirm(`将执行：${cmd}\n\n确定丢弃该文件的改动？此操作不可撤销。`)) return;
+    setBusy(`discard:${file}`);
+    setError('');
+    try {
+      const r = await gitDiscardFile(conversationId, file);
+      applyResult(cmd, r);
+      await refresh(true);
+      if (r.ok) onChanged();
+    } catch (e) {
+      setError(String((e as Error).message ?? e));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function doUndoCommit() {
+    if (blocked) return;
+    if (!window.confirm('将执行：git reset --soft HEAD~1\n\n撤销上一次提交，改动会保留在暂存区。确定继续？')) return;
+    setBusy('undo');
+    setError('');
+    try {
+      const r = await gitUndoLastCommit(conversationId);
+      applyResult('git reset --soft HEAD~1', r);
+      await refresh(true);
+      if (r.ok) onChanged();
+    } catch (e) {
+      setError(String((e as Error).message ?? e));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function doStash() {
+    if (blocked) return;
+    if (!window.confirm('将执行：git stash push -u -m "S-BOT 暂存 ..."\n\n把当前所有改动（含未跟踪文件）暂存起来，工作区恢复干净。确定继续？')) return;
+    setBusy('stash');
+    setError('');
+    try {
+      const r = await gitStashSave(conversationId);
+      applyResult('git stash push -u', r);
+      await refresh(true);
+      if (r.ok) onChanged();
+    } catch (e) {
+      setError(String((e as Error).message ?? e));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function doStashPop() {
+    if (blocked) return;
+    if (!window.confirm(`将执行：git stash pop\n\n恢复最近一次暂存${st?.stashCount ? `（还有 ${st.stashCount} 条 stash）` : ''}。确定继续？`)) return;
+    setBusy('stash-pop');
+    setError('');
+    try {
+      const r = await gitStashPop(conversationId);
+      applyResult('git stash pop', r);
+      await refresh(true);
+      if (r.code === 'conflict' || (r.conflicts && r.conflicts.length > 0)) {
+        setConflictFiles(r.conflicts ?? r.status?.conflicts ?? []);
+        setConflictDone([]);
+        setConflictOpen(true);
+      }
+      if (r.ok) onChanged();
+    } catch (e) {
+      setError(String((e as Error).message ?? e));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function openBranches() {
+    setBranchesOpen(true);
+    setBranchBusy('load');
+    setError('');
+    try {
+      const r = await fetchGitBranches(conversationId);
+      setBranches(r.branches ?? []);
+      if (r.error) setError(r.error);
+    } catch (e) {
+      setError(String((e as Error).message ?? e));
+    } finally {
+      setBranchBusy(null);
+    }
+  }
+
+  async function doSwitchBranch(name: string) {
+    if (branchBusy) return;
+    if (!window.confirm(`将执行：git checkout ${name}\n\n确定切换到分支「${name}」？`)) return;
+    setBranchBusy(name);
+    setError('');
+    try {
+      const r = await gitSwitchBranch(conversationId, name);
+      applyResult(`git checkout ${name}`, r);
+      await refresh(true);
+      if (r.ok) {
+        onChanged();
+        setBranchesOpen(false);
+      }
+    } catch (e) {
+      setError(String((e as Error).message ?? e));
+    } finally {
+      setBranchBusy(null);
+    }
+  }
+
+  async function doCreateBranch() {
+    const name = newBranch.trim();
+    if (branchBusy || !name) return;
+    if (!window.confirm(`将执行：git checkout -b ${name}\n\n确定新建并切换到分支「${name}」？`)) return;
+    setBranchBusy('create');
+    setError('');
+    try {
+      const r = await gitCreateBranch(conversationId, name);
+      applyResult(`git checkout -b ${name}`, r);
+      await refresh(true);
+      if (r.ok) {
+        setNewBranch('');
+        onChanged();
+        setBranchesOpen(false);
+      }
+    } catch (e) {
+      setError(String((e as Error).message ?? e));
+    } finally {
+      setBranchBusy(null);
+    }
+  }
+
+  async function loadFileDiff(file: string, scope: 'unstaged' | 'cached') {
+    setFileDiffTarget({ file, scope });
+    setFileDiff(null);
+    setFileDiffError('');
+    setFileDiffBusy(true);
+    try {
+      setFileDiff(await fetchGitFileDiff(conversationId, file, scope));
+    } catch (e) {
+      setFileDiffError(String((e as Error).message ?? e));
+    } finally {
+      setFileDiffBusy(false);
+    }
+  }
+
+  async function doStageHunk(index: number) {
+    const target = fileDiffTarget;
+    if (!target || hunkBusy !== null) return;
+    setHunkBusy(index);
+    setError('');
+    const action = target.scope === 'cached' ? '取消暂存' : '暂存';
+    try {
+      const r = await gitStageHunks(conversationId, target.file, target.scope, [index]);
+      applyResult(`git apply --cached${target.scope === 'cached' ? ' --reverse' : ''} --recount  # ${action}第 ${index + 1} 块`, r);
+      await refresh(true);
+      await loadFileDiff(target.file, target.scope);
+      if (r.ok) onChanged();
+    } catch (e) {
+      setFileDiffError(String((e as Error).message ?? e));
+    } finally {
+      setHunkBusy(null);
+    }
+  }
+
+  async function openCachedDiff() {
+    setCachedOpen(true);
+    setCachedBusy(true);
+    setCachedPatch('');
+    setError('');
+    try {
+      const r = await fetchGitCachedDiff(conversationId);
+      if (r.error) setError(r.error);
+      setCachedPatch(r.empty ? '' : r.patch);
+    } catch (e) {
+      setError(String((e as Error).message ?? e));
+    } finally {
+      setCachedBusy(false);
     }
   }
 
@@ -425,7 +658,10 @@ export function GitPanel({
                 去 MR 页
               </button>
             )}
-            <button className="btn" disabled={!!busy} onClick={() => void refresh()}>刷新</button>
+            <button className="btn" disabled={!!busy || running || fetching} title="执行 git fetch --prune 并刷新状态（已禁用交互式认证提示）" onClick={() => void doFetch(false)}>
+              {fetching ? '获取远程中…' : '刷新并 Fetch'}
+            </button>
+            <button className="btn" disabled={!!busy || fetching} onClick={() => void refresh()}>刷新</button>
             <button className="btn" onClick={onClose}>关闭</button>
           </div>
         </div>
@@ -441,11 +677,20 @@ export function GitPanel({
               </button>
             </div>
             <div className="git-actions">
-              <button className="btn" disabled={blocked || !st.upstream} title={st.upstream ? '执行 git pull --ff-only' : '当前分支还没有上游分支'} onClick={() => void doPull()}>
+              <button className="btn" disabled={blocked || !st.upstream} title={st.upstream ? '执行 git pull --ff-only / merge' : '当前分支还没有上游分支'} onClick={() => void doPull()}>
                 {busy === 'pull' ? '拉取中…' : '拉取 Pull'}
               </button>
               <button className="btn" disabled={blocked} title="执行 git push（不会强推）" onClick={() => void doPush()}>
                 {busy === 'push' ? '推送中…' : '推送 Push'}
+              </button>
+              <button className="btn" disabled={blocked || st.dirty === 0} title="git stash push -u：把当前改动暂存起来" onClick={() => void doStash()}>
+                {busy === 'stash' ? '暂存中…' : '暂存 Stash'}
+              </button>
+              <button className="btn" disabled={blocked || st.stashCount === 0} title={st.stashCount > 0 ? `git stash pop（共 ${st.stashCount} 条 stash）` : '没有可恢复的 stash'} onClick={() => void doStashPop()}>
+                {busy === 'stash-pop' ? '恢复中…' : `恢复 Pop${st.stashCount > 0 ? ` (${st.stashCount})` : ''}`}
+              </button>
+              <button className="btn" disabled={!!busy || running} title="查看 / 切换 / 新建本地分支" onClick={() => void openBranches()}>
+                分支…
               </button>
             </div>
           </div>
@@ -492,17 +737,39 @@ export function GitPanel({
               {st.files.length === 0 ? (
                 <div className="git-empty">工作区干净，没有未提交的改动。</div>
               ) : st.files.map((f) => (
-                <label key={f.path} className={`git-file-row ${f.staged ? 'staged' : ''}`} title={f.path}>
-                  <input
-                    type="checkbox"
-                    checked={f.staged}
-                    disabled={blocked}
-                    onChange={() => void toggleStage(f)}
-                  />
-                  <span className={`git-st ${f.status}`}>{STATUS_TEXT[f.status] ?? 'M'}</span>
-                  <span className="git-file-path">{f.path}</span>
-                  <span className="git-file-state">{f.staged ? '已暂存' : '未暂存'}</span>
-                </label>
+                <div key={f.path} className={`git-file-row ${f.staged ? 'staged' : ''}`} title={f.path}>
+                  <label className="git-file-main">
+                    <input
+                      type="checkbox"
+                      checked={f.staged}
+                      disabled={blocked}
+                      onChange={() => void toggleStage(f)}
+                    />
+                    <span className={`git-st ${f.status}`}>{STATUS_TEXT[f.status] ?? 'M'}</span>
+                    <span className="git-file-path">{f.path}</span>
+                    <span className="git-file-state">{f.staged ? '已暂存' : '未暂存'}</span>
+                  </label>
+                  <div className="git-file-actions">
+                    {!f.untracked && (
+                      <button
+                        className="git-file-btn"
+                        disabled={!!busy}
+                        title="查看改动并按块（hunk）暂存 / 取消暂存"
+                        onClick={() => void loadFileDiff(f.path, f.staged ? 'cached' : 'unstaged')}
+                      >
+                        按块
+                      </button>
+                    )}
+                    <button
+                      className="git-file-btn danger"
+                      disabled={blocked}
+                      title="丢弃这个文件的改动（会二次确认）"
+                      onClick={() => void doDiscard(f.path)}
+                    >
+                      丢弃
+                    </button>
+                  </div>
+                </div>
               ))}
             </div>
             <div className="git-commit-box">
@@ -518,6 +785,24 @@ export function GitPanel({
                 placeholder="例如：fix: 修复批量更新缺少事务的问题"
               />
               <div className="git-commit-actions">
+                <div className="git-commit-actions-left">
+                  <button
+                    className="btn"
+                    disabled={staged.length === 0}
+                    title="查看暂存区 diff（git diff --cached）"
+                    onClick={() => void openCachedDiff()}
+                  >
+                    查看暂存区 diff
+                  </button>
+                  <button
+                    className="btn"
+                    disabled={blocked || log.length === 0}
+                    title="git reset --soft HEAD~1：撤销上一次提交，改动保留在暂存区"
+                    onClick={() => void doUndoCommit()}
+                  >
+                    {busy === 'undo' ? '撤销中…' : '撤销上次提交'}
+                  </button>
+                </div>
                 <button
                   className="btn primary"
                   disabled={blocked || !message.trim() || staged.length === 0}
@@ -689,6 +974,167 @@ export function GitPanel({
               >
                 {conflictBusy === 'continue' ? '合并中…' : '完成合并并提交'}
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {fileDiffTarget && (
+        <div className="overlay git-sub-overlay" onMouseDown={(e) => { e.stopPropagation(); }}>
+          <div className="sheet git-diff-sheet">
+            <div className="sheet-head">
+              <h3>文件改动 <span className="git-diff-file">{fileDiffTarget.file}</span></h3>
+              <p>可以逐块（hunk）暂存或取消暂存；新文件不支持按块暂存，请用整文件勾选。</p>
+            </div>
+            <div className="git-toolbar" style={{ borderTop: '1px solid var(--border-soft)' }}>
+              <div className="git-tabs">
+                <button className={fileDiffTarget.scope === 'unstaged' ? 'on' : ''} onClick={() => void loadFileDiff(fileDiffTarget.file, 'unstaged')}>
+                  未暂存改动
+                </button>
+                <button className={fileDiffTarget.scope === 'cached' ? 'on' : ''} onClick={() => void loadFileDiff(fileDiffTarget.file, 'cached')}>
+                  已暂存改动
+                </button>
+              </div>
+              <div className="git-actions">
+                <button className="btn" onClick={() => { setFileDiffTarget(null); setFileDiff(null); }}>关闭</button>
+              </div>
+            </div>
+            <div className="git-diff-body">
+              {fileDiffBusy ? (
+                <div className="git-empty">正在读取改动…</div>
+              ) : fileDiffError ? (
+                <div className="git-empty">{fileDiffError}</div>
+              ) : fileDiff?.error ? (
+                <div className="git-empty">{fileDiff.error}</div>
+              ) : fileDiff?.notice ? (
+                <div className="git-empty">{fileDiff.notice}</div>
+              ) : fileDiff?.binary ? (
+                <div className="git-empty">二进制文件不支持按块暂存，请用整文件勾选或外部编辑器处理。</div>
+              ) : fileDiff && fileDiff.hunks.length === 0 ? (
+                <div className="git-empty">没有可显示的改动块。</div>
+              ) : fileDiff && fileDiff.hunks.map((h) => (
+                <div key={h.index} className="git-hunk">
+                  <div className="git-hunk-head">
+                    <span>{h.header}</span>
+                    <button
+                      className="btn"
+                      disabled={hunkBusy !== null || running || !!st?.merging}
+                      onClick={() => void doStageHunk(h.index)}
+                    >
+                      {hunkBusy === h.index ? '处理中…' : fileDiffTarget.scope === 'cached' ? '取消暂存此块' : '暂存此块'}
+                    </button>
+                  </div>
+                  <div className="git-hunk-lines">
+                    {h.lines.map((line, i) => (
+                      <div key={i} className={`git-hunk-line ${line.type}`}>
+                        {line.type === 'add' ? '+' : line.type === 'del' ? '-' : line.type === 'ctx' ? ' ' : ''}
+                        {line.text}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {cachedOpen && (
+        <div className="overlay git-sub-overlay" onMouseDown={(e) => { e.stopPropagation(); }}>
+          <div className="sheet git-diff-sheet">
+            <div className="sheet-head">
+              <h3>暂存区 diff <span className="git-diff-file">git diff --cached</span></h3>
+              <p>提交前确认暂存区里到底包含哪些改动。</p>
+            </div>
+            <div className="git-diff-body">
+              {cachedBusy ? (
+                <div className="git-empty">正在读取暂存区 diff…</div>
+              ) : cachedPatch ? (
+                <pre className="git-detail-diff">{cachedPatch}</pre>
+              ) : (
+                <div className="git-empty">暂存区没有改动。</div>
+              )}
+            </div>
+            <div className="sheet-foot">
+              <button
+                className="btn"
+                disabled={!cachedPatch}
+                onClick={() => {
+                  void navigator.clipboard.writeText(cachedPatch).then(() => {
+                    setCopied(true);
+                    window.setTimeout(() => setCopied(false), 1500);
+                  }).catch(() => { /* ignore */ });
+                }}
+              >
+                {copied ? '已复制' : '复制 diff'}
+              </button>
+              <span style={{ flex: 1 }} />
+              <button className="btn" onClick={() => setCachedOpen(false)}>关闭</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {branchesOpen && (
+        <div className="overlay git-sub-overlay" onMouseDown={(e) => { e.stopPropagation(); }}>
+          <div className="sheet git-branch-sheet">
+            <div className="sheet-head">
+              <h3>分支管理</h3>
+              <p>切换 / 新建分支都会二次确认并显示将执行的命令；工作区有未提交改动时请先提交或 Stash。</p>
+            </div>
+            <div className="sheet-body">
+              {st && st.dirty > 0 && (
+                <div className="git-glab-hint" style={{ margin: '0 0 8px', borderRadius: 8 }}>
+                  工作区还有 {st.dirty} 个未提交改动，切换前请先提交或点「暂存 Stash」。
+                </div>
+              )}
+              {branchBusy === 'load' ? (
+                <div className="git-empty">正在读取分支…</div>
+              ) : (
+                <div className="git-branch-list">
+                  {branches.length === 0 && <div className="git-empty">还没有本地分支（空仓库请先提交一次）。</div>}
+                  {branches.map((b) => (
+                    <div key={b.name} className={`git-branch-row ${b.current ? 'on' : ''}`}>
+                      <div className="p">
+                        <b>{b.name}</b>
+                        {b.current && <span className="cap-src real">当前</span>}
+                        {b.upstream && <span className="sub"> → {b.upstream}</span>}
+                      </div>
+                      {!b.current && (
+                        <button
+                          className="btn"
+                          disabled={!!branchBusy || !!st?.dirty || running || !!st?.merging}
+                          title={st?.dirty ? '工作区有未提交改动，请先提交或 Stash' : `git checkout ${b.name}`}
+                          onClick={() => void doSwitchBranch(b.name)}
+                        >
+                          {branchBusy === b.name ? '切换中…' : '切换'}
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+              <div className="git-branch-new">
+                <input
+                  className="input"
+                  value={newBranch}
+                  onChange={(e) => setNewBranch(e.target.value)}
+                  placeholder="新分支名，例如 feature/xxx"
+                  onKeyDown={(e) => { if (e.key === 'Enter') void doCreateBranch(); }}
+                />
+                <button
+                  className="btn primary"
+                  disabled={!!branchBusy || !newBranch.trim() || running || !!st?.merging}
+                  onClick={() => void doCreateBranch()}
+                >
+                  {branchBusy === 'create' ? '创建中…' : '新建并切换'}
+                </button>
+              </div>
+              {error && <div className="git-conflict-error">错误：{error}</div>}
+            </div>
+            <div className="sheet-foot">
+              <span style={{ flex: 1 }} />
+              <button className="btn" onClick={() => setBranchesOpen(false)}>关闭</button>
             </div>
           </div>
         </div>

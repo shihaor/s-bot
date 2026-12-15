@@ -138,7 +138,11 @@ import { reporterStatus, reportToCenter, startReporter } from './sbotCenter.js';
 import { browserToolkitInfo, ensureBrowserMcpStarted, openBrowserDir } from './browserMcp.js';
 import { browserKitInstallState, browserKitStatus, installBrowserKit } from './browserKit.js';
 import { ensureGitBaseline, listTree, originalFile, readWorkspaceFile, refreshGitBaseline, safeRel, workspaceChanges } from './workspace.js';
-import { gitCommit, gitCommitDetail, gitConflictFile, gitLog, gitMarkResolved, gitMergeAbort, gitMergeContinue, gitPull, gitPush, gitResolveConflict, gitStage, gitStatus } from './git.js';
+import {
+  gitBranches, gitCachedDiff, gitCommit, gitCommitDetail, gitConflictFile, gitCreateBranch, gitDiscardFile, gitFetch,
+  gitFileDiff, gitLog, gitMarkResolved, gitMergeAbort, gitMergeContinue, gitPull, gitPush, gitResolveConflict,
+  gitStage, gitStageHunks, gitStashPop, gitStashSave, gitStatus, gitSwitchBranch, gitUndoLastCommit,
+} from './git.js';
 import {
   diffToPrompt, extractReviewNote, getMr, getMrDiff, getProject, gitlabConfigured, listBranches, listCommits,
   listMrNotes, listMrs, postMrNote, searchProjects, setCommitStatus,
@@ -6298,6 +6302,102 @@ app.post('/api/git/:conversationId/merge/abort', async (c) => {
   const busy = gitBusyGuard(c.req.param('conversationId'));
   if (busy) return c.json({ data: busy });
   return c.json({ data: await gitMergeAbort(dir) });
+});
+
+app.post('/api/git/:conversationId/fetch', async (c) => {
+  const dir = gitWorkspaceDir(c.req.param('conversationId'));
+  if (!dir) return c.json({ error: 'conversation not found' }, 404);
+  const busy = gitBusyGuard(c.req.param('conversationId'));
+  if (busy) return c.json({ data: busy });
+  return c.json({ data: await gitFetch(dir) });
+});
+
+app.get('/api/git/:conversationId/diff', async (c) => {
+  const dir = gitWorkspaceDir(c.req.param('conversationId'));
+  if (!dir) return c.json({ error: 'conversation not found' }, 404);
+  const file = String(c.req.query('file') ?? '');
+  if (!file) return c.json({ error: 'file required' }, 400);
+  const scope = c.req.query('scope') === 'cached' ? 'cached' : 'unstaged';
+  return c.json({ data: await gitFileDiff(dir, file, scope) });
+});
+
+app.get('/api/git/:conversationId/cached-diff', async (c) => {
+  const dir = gitWorkspaceDir(c.req.param('conversationId'));
+  if (!dir) return c.json({ error: 'conversation not found' }, 404);
+  return c.json({ data: await gitCachedDiff(dir) });
+});
+
+app.post('/api/git/:conversationId/stage-hunks', async (c) => {
+  const dir = gitWorkspaceDir(c.req.param('conversationId'));
+  if (!dir) return c.json({ error: 'conversation not found' }, 404);
+  const busy = gitBusyGuard(c.req.param('conversationId'));
+  if (busy) return c.json({ data: busy });
+  const b = await c.req.json().catch(() => ({} as any));
+  const file = String(b?.file ?? '');
+  const scope = b?.scope === 'cached' ? 'cached' : 'unstaged';
+  const hunks = Array.isArray(b?.hunks) ? b.hunks.map(Number) : [];
+  if (!file || !hunks.length) return c.json({ error: 'file / hunks required' }, 400);
+  return c.json({ data: await gitStageHunks(dir, file, scope, hunks) });
+});
+
+app.post('/api/git/:conversationId/discard', async (c) => {
+  const dir = gitWorkspaceDir(c.req.param('conversationId'));
+  if (!dir) return c.json({ error: 'conversation not found' }, 404);
+  const busy = gitBusyGuard(c.req.param('conversationId'));
+  if (busy) return c.json({ data: busy });
+  const b = await c.req.json().catch(() => ({} as any));
+  const file = String(b?.file ?? '');
+  if (!file) return c.json({ error: 'file required' }, 400);
+  return c.json({ data: await gitDiscardFile(dir, file) });
+});
+
+app.post('/api/git/:conversationId/undo-commit', async (c) => {
+  const dir = gitWorkspaceDir(c.req.param('conversationId'));
+  if (!dir) return c.json({ error: 'conversation not found' }, 404);
+  const busy = gitBusyGuard(c.req.param('conversationId'));
+  if (busy) return c.json({ data: busy });
+  return c.json({ data: await gitUndoLastCommit(dir) });
+});
+
+app.post('/api/git/:conversationId/stash', async (c) => {
+  const dir = gitWorkspaceDir(c.req.param('conversationId'));
+  if (!dir) return c.json({ error: 'conversation not found' }, 404);
+  const busy = gitBusyGuard(c.req.param('conversationId'));
+  if (busy) return c.json({ data: busy });
+  const b = await c.req.json().catch(() => ({} as any));
+  return c.json({ data: await gitStashSave(dir, typeof b?.message === 'string' ? b.message : undefined) });
+});
+
+app.post('/api/git/:conversationId/stash/pop', async (c) => {
+  const dir = gitWorkspaceDir(c.req.param('conversationId'));
+  if (!dir) return c.json({ error: 'conversation not found' }, 404);
+  const busy = gitBusyGuard(c.req.param('conversationId'));
+  if (busy) return c.json({ data: busy });
+  return c.json({ data: await gitStashPop(dir) });
+});
+
+app.get('/api/git/:conversationId/branches', async (c) => {
+  const dir = gitWorkspaceDir(c.req.param('conversationId'));
+  if (!dir) return c.json({ error: 'conversation not found' }, 404);
+  return c.json({ data: await gitBranches(dir) });
+});
+
+app.post('/api/git/:conversationId/branch/switch', async (c) => {
+  const dir = gitWorkspaceDir(c.req.param('conversationId'));
+  if (!dir) return c.json({ error: 'conversation not found' }, 404);
+  const busy = gitBusyGuard(c.req.param('conversationId'));
+  if (busy) return c.json({ data: busy });
+  const b = await c.req.json().catch(() => ({} as any));
+  return c.json({ data: await gitSwitchBranch(dir, String(b?.name ?? '')) });
+});
+
+app.post('/api/git/:conversationId/branch/create', async (c) => {
+  const dir = gitWorkspaceDir(c.req.param('conversationId'));
+  if (!dir) return c.json({ error: 'conversation not found' }, 404);
+  const busy = gitBusyGuard(c.req.param('conversationId'));
+  if (busy) return c.json({ data: busy });
+  const b = await c.req.json().catch(() => ({} as any));
+  return c.json({ data: await gitCreateBranch(dir, String(b?.name ?? '')) });
 });
 
 app.get('/api/workspace/:conversationId/changes', async (c) => {
