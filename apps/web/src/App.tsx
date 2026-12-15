@@ -4293,6 +4293,7 @@ export default function App() {
                   className={`composer-box ${dragOver ? 'drag' : ''}`}
                   onDragOver={(e) => {
                     if (hasMemberDrag(e)) return;
+                    if (isDirectoryDrag(e)) { setDragOver(false); return; }
                     e.preventDefault();
                     setDragOver(true);
                   }}
@@ -4301,6 +4302,15 @@ export default function App() {
                     if (hasMemberDrag(e)) return;
                     e.preventDefault();
                     setDragOver(false);
+                    // 拖进来的是文件夹：绑定成当前会话的代码目录并打开代码面板（不是当附件上传）
+                    if (view === 'chat' && active && isDirectoryDrag(e)) {
+                      e.stopPropagation();
+                      setDirDrop(false);
+                      void resolveDroppedDir(e).then((p) => {
+                        if (p && active) void bindWorkspaceDir(active.id, p);
+                      });
+                      return;
+                    }
                     if (hasFileDrag(e)) {
                       const f = readFileDrag(e);
                       if (f) {
@@ -4308,7 +4318,20 @@ export default function App() {
                         return;
                       }
                     }
-                    void handleFiles(e.dataTransfer.files);
+                    const files = e.dataTransfer.files;
+                    const localPath = files.length === 1 ? droppedPath(e) : '';
+                    if (view === 'chat' && active && localPath) {
+                      e.stopPropagation();
+                      setDirDrop(false);
+                      void statPath(localPath)
+                        .then((st) => {
+                          if (st.exists && st.isDir) void bindWorkspaceDir(active.id, st.path);
+                          else void handleFiles(files);
+                        })
+                        .catch(() => void handleFiles(files));
+                      return;
+                    }
+                    void handleFiles(files);
                   }}
                 >
                   {attachments.length > 0 && (
