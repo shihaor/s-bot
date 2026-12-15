@@ -77,7 +77,16 @@ async function resolveRoot(dir: string): Promise<{ root: string; ok: boolean; er
   }
   const top = await runGit(dir, ['rev-parse', '--show-toplevel']);
   const root = top.ok ? (top.out.split(/\r?\n/)[0] || '').trim() : dir;
-  return { root: root || dir, ok: true };
+  const bound = resolve(dir);
+  const realRoot = resolve(root || dir);
+  const same = process.platform === 'win32'
+    ? bound.toLowerCase() === realRoot.toLowerCase()
+    : bound === realRoot;
+  // 安全护栏：所有 Git 操作限制在当前绑定的目录内，不往上层仓库逃逸
+  if (!same) {
+    return { root: '', ok: false, error: '当前目录是上层 Git 仓库的子目录，请把代码目录绑定到仓库根目录后再使用 Git' };
+  }
+  return { root: realRoot, ok: true };
 }
 
 function mapPorcelain(code: string, untracked: boolean): GitFileStatus['status'] {
@@ -202,7 +211,10 @@ export async function gitLog(dir: string, limit = 30): Promise<{ isGit: boolean;
   ]);
   if (!r.ok) {
     // 空仓库（还没有任何提交）不算错误
-    return { isGit: true, commits: [] };
+    if (/does not have any commits yet|unknown revision|bad default revision|your current branch .* does not have any commits/i.test(r.out)) {
+      return { isGit: true, commits: [] };
+    }
+    return { isGit: true, commits: [], error: r.out || '读取提交历史失败' };
   }
   const commits = r.out.split('\x1e').map((chunk) => chunk.trim()).filter(Boolean).map((chunk) => {
     const p = chunk.split('\x1f');
@@ -347,8 +359,17 @@ export async function gitPull(dir: string): Promise<GitActionResult> {
   if (!pre.upstream) return { ok: false, output: '', code: 'no-upstream', error: '当前分支没有设置上游分支，无法拉取', status: pre };
   if (pre.dirty > 0) return { ok: false, output: '', code: 'dirty', error: '工作区还有未提交的改动，请先提交后再拉取', status: pre };
   // 先 fetch 一次，让 ahead/behind 基于最新远程状态
-  await runGit(root, ['fetch', '--prune'], 30000);
+  const fetched = await runGit(root, ['fetch', '--prune'], 30000);
   const st = await gitStatus(root);
+  if (!fetched.ok) {
+    return {
+      ok: false,
+      output: fetched.out,
+      code: 'fetch-failed',
+      error: fetched.out || 'git fetch 失败：无法连接远程仓库或认证失败',
+      status: st,
+    };
+  }
   // 本地和远程分叉：执行 merge 拉取；有冲突时返回冲突清单交给界面弹窗处理
   if (st.ahead > 0 && st.behind > 0) {
     const r = await runGit(root, ['pull', '--no-rebase', '--no-edit'], 60000);
@@ -462,8 +483,17 @@ export async function gitPush(dir: string, setUpstream = false): Promise<GitActi
     return { ok: false, output: '', code: 'behind', error: '远程分支有新提交，请先拉取（pull）再推送', status: st };
   }
   // 推送前先 fetch 一次，确认远程没有新提交（避免被远程拒绝或误判）
-  await runGit(root, ['fetch', '--prune'], 30000);
+  const fetched = await runGit(root, ['fetch', '--prune'], 30000);
   const fresh = await gitStatus(root);
+  if (!fetched.ok) {
+    return {
+      ok: false,
+      output: fetched.out,
+      code: 'fetch-failed',
+      error: fetched.out || 'git fetch 失败：无法连接远程仓库或认证失败',
+      status: fresh,
+    };
+  }
   if (fresh.behind > 0) {
     return { ok: false, output: '', code: 'behind', error: '远程分支有新提交，请先拉取（pull）再推送', status: fresh };
   }

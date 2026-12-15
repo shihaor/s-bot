@@ -6186,6 +6186,17 @@ function gitWorkspaceDir(conversationId: string): string | null {
   return workspaceDirFor(conversationId);
 }
 
+/** 智能体正在执行任务时，禁止任何会改仓库状态的 Git 操作 */
+function gitBusyGuard(conversationId: string) {
+  if (!activeRuns.has(conversationId)) return null;
+  return {
+    ok: false,
+    output: '',
+    code: 'agent-running',
+    error: '智能体正在执行任务，暂时不能暂存、提交、拉取、推送或处理合并；请等这一轮结束再操作',
+  };
+}
+
 app.get('/api/git/:conversationId/status', async (c) => {
   const dir = gitWorkspaceDir(c.req.param('conversationId'));
   if (!dir) return c.json({ error: 'conversation not found' }, 404);
@@ -6208,6 +6219,8 @@ app.get('/api/git/:conversationId/commit/:hash', async (c) => {
 app.post('/api/git/:conversationId/stage', async (c) => {
   const dir = gitWorkspaceDir(c.req.param('conversationId'));
   if (!dir) return c.json({ error: 'conversation not found' }, 404);
+  const busy = gitBusyGuard(c.req.param('conversationId'));
+  if (busy) return c.json({ data: busy });
   const b = await c.req.json().catch(() => ({} as any));
   const file = String(b?.file ?? b?.path ?? '');
   if (!file) return c.json({ error: 'file required' }, 400);
@@ -6217,6 +6230,8 @@ app.post('/api/git/:conversationId/stage', async (c) => {
 app.post('/api/git/:conversationId/commit', async (c) => {
   const dir = gitWorkspaceDir(c.req.param('conversationId'));
   if (!dir) return c.json({ error: 'conversation not found' }, 404);
+  const busy = gitBusyGuard(c.req.param('conversationId'));
+  if (busy) return c.json({ data: busy });
   const b = await c.req.json().catch(() => ({} as any));
   return c.json({ data: await gitCommit(dir, String(b?.message ?? '')) });
 });
@@ -6224,12 +6239,16 @@ app.post('/api/git/:conversationId/commit', async (c) => {
 app.post('/api/git/:conversationId/pull', async (c) => {
   const dir = gitWorkspaceDir(c.req.param('conversationId'));
   if (!dir) return c.json({ error: 'conversation not found' }, 404);
+  const busy = gitBusyGuard(c.req.param('conversationId'));
+  if (busy) return c.json({ data: busy });
   return c.json({ data: await gitPull(dir) });
 });
 
 app.post('/api/git/:conversationId/push', async (c) => {
   const dir = gitWorkspaceDir(c.req.param('conversationId'));
   if (!dir) return c.json({ error: 'conversation not found' }, 404);
+  const busy = gitBusyGuard(c.req.param('conversationId'));
+  if (busy) return c.json({ data: busy });
   const b = await c.req.json().catch(() => ({} as any));
   return c.json({ data: await gitPush(dir, b?.setUpstream === true) });
 });
@@ -6237,6 +6256,8 @@ app.post('/api/git/:conversationId/push', async (c) => {
 app.post('/api/git/:conversationId/conflict/resolve', async (c) => {
   const dir = gitWorkspaceDir(c.req.param('conversationId'));
   if (!dir) return c.json({ error: 'conversation not found' }, 404);
+  const busy = gitBusyGuard(c.req.param('conversationId'));
+  if (busy) return c.json({ data: busy });
   const b = await c.req.json().catch(() => ({} as any));
   const file = String(b?.file ?? '');
   const strategy = b?.strategy === 'theirs' ? 'theirs' : b?.strategy === 'ours' ? 'ours' : null;
@@ -6247,12 +6268,16 @@ app.post('/api/git/:conversationId/conflict/resolve', async (c) => {
 app.post('/api/git/:conversationId/merge/continue', async (c) => {
   const dir = gitWorkspaceDir(c.req.param('conversationId'));
   if (!dir) return c.json({ error: 'conversation not found' }, 404);
+  const busy = gitBusyGuard(c.req.param('conversationId'));
+  if (busy) return c.json({ data: busy });
   return c.json({ data: await gitMergeContinue(dir) });
 });
 
 app.post('/api/git/:conversationId/merge/abort', async (c) => {
   const dir = gitWorkspaceDir(c.req.param('conversationId'));
   if (!dir) return c.json({ error: 'conversation not found' }, 404);
+  const busy = gitBusyGuard(c.req.param('conversationId'));
+  if (busy) return c.json({ data: busy });
   return c.json({ data: await gitMergeAbort(dir) });
 });
 

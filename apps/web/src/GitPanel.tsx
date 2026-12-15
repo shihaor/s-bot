@@ -213,6 +213,7 @@ export function GitPanel({
 
   async function finishMerge() {
     if (conflictBusy) return;
+    if (!window.confirm('将执行：git commit --no-edit（生成合并提交）\n\n确定完成合并？')) return;
     setConflictBusy('continue');
     setError('');
     try {
@@ -376,7 +377,7 @@ export function GitPanel({
                   <input
                     type="checkbox"
                     checked={f.staged}
-                    disabled={!!busy}
+                    disabled={blocked}
                     onChange={() => void toggleStage(f)}
                   />
                   <span className={`git-st ${f.status}`}>{STATUS_TEXT[f.status] ?? 'M'}</span>
