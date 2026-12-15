@@ -138,7 +138,7 @@ import { reporterStatus, reportToCenter, startReporter } from './sbotCenter.js';
 import { browserToolkitInfo, ensureBrowserMcpStarted, openBrowserDir } from './browserMcp.js';
 import { browserKitInstallState, browserKitStatus, installBrowserKit } from './browserKit.js';
 import { ensureGitBaseline, listTree, originalFile, readWorkspaceFile, refreshGitBaseline, safeRel, workspaceChanges } from './workspace.js';
-import { gitCommit, gitCommitDetail, gitLog, gitPull, gitPush, gitStage, gitStatus } from './git.js';
+import { gitCommit, gitCommitDetail, gitLog, gitMergeAbort, gitMergeContinue, gitPull, gitPush, gitResolveConflict, gitStage, gitStatus } from './git.js';
 import {
   diffToPrompt, extractReviewNote, getMr, getMrDiff, getProject, gitlabConfigured, listBranches, listCommits,
   listMrNotes, listMrs, postMrNote, searchProjects, setCommitStatus,
@@ -6232,6 +6232,28 @@ app.post('/api/git/:conversationId/push', async (c) => {
   if (!dir) return c.json({ error: 'conversation not found' }, 404);
   const b = await c.req.json().catch(() => ({} as any));
   return c.json({ data: await gitPush(dir, b?.setUpstream === true) });
+});
+
+app.post('/api/git/:conversationId/conflict/resolve', async (c) => {
+  const dir = gitWorkspaceDir(c.req.param('conversationId'));
+  if (!dir) return c.json({ error: 'conversation not found' }, 404);
+  const b = await c.req.json().catch(() => ({} as any));
+  const file = String(b?.file ?? '');
+  const strategy = b?.strategy === 'theirs' ? 'theirs' : b?.strategy === 'ours' ? 'ours' : null;
+  if (!file || !strategy) return c.json({ error: 'file / strategy required' }, 400);
+  return c.json({ data: await gitResolveConflict(dir, file, strategy) });
+});
+
+app.post('/api/git/:conversationId/merge/continue', async (c) => {
+  const dir = gitWorkspaceDir(c.req.param('conversationId'));
+  if (!dir) return c.json({ error: 'conversation not found' }, 404);
+  return c.json({ data: await gitMergeContinue(dir) });
+});
+
+app.post('/api/git/:conversationId/merge/abort', async (c) => {
+  const dir = gitWorkspaceDir(c.req.param('conversationId'));
+  if (!dir) return c.json({ error: 'conversation not found' }, 404);
+  return c.json({ data: await gitMergeAbort(dir) });
 });
 
 app.get('/api/workspace/:conversationId/changes', async (c) => {

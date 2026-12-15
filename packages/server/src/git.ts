@@ -61,6 +61,10 @@ export interface GitStatus {
   behind: number;
   dirty: number;
   staged: number;
+  /** 是否正在进行合并（merge 未完成） */
+  merging: boolean;
+  /** 尚未解决的冲突文件 */
+  conflicts: string[];
   files: GitFileStatus[];
   error?: string;
 }
@@ -122,7 +126,7 @@ function safeRepoPath(root: string, file: string): string | null {
 export async function gitStatus(dir: string): Promise<GitStatus> {
   const empty: GitStatus = {
     isGit: false, root: '', branch: '', detached: false, upstream: '', remoteName: '', remoteUrl: '',
-    ahead: 0, behind: 0, dirty: 0, staged: 0, files: [],
+    ahead: 0, behind: 0, dirty: 0, staged: 0, merging: false, conflicts: [], files: [],
   };
   const { root, ok, error } = await resolveRoot(dir);
   if (!ok) return { ...empty, error: error ?? '不是 Git 仓库' };
@@ -158,6 +162,8 @@ export async function gitStatus(dir: string): Promise<GitStatus> {
   }
   const st = await runGit(root, ['status', '--porcelain', '-uall']);
   const files = st.ok ? parsePorcelain(st.out) : [];
+  const mergeHead = await runGit(root, ['rev-parse', '-q', '--verify', 'MERGE_HEAD']);
+  const conflicts = files.filter((f) => f.status === 'conflict').map((f) => f.path);
   return {
     isGit: true,
     root,
@@ -170,6 +176,8 @@ export async function gitStatus(dir: string): Promise<GitStatus> {
     behind,
     dirty: files.length,
     staged: files.filter((f) => f.staged).length,
+    merging: mergeHead.ok || conflicts.length > 0,
+    conflicts,
     files,
   };
 }
@@ -294,6 +302,7 @@ export interface GitActionResult {
   output: string;
   error?: string;
   code?: string;
+  conflicts?: string[];
   status?: GitStatus;
 }
 
@@ -334,26 +343,102 @@ export async function gitPull(dir: string): Promise<GitActionResult> {
   const { root, ok, error } = await resolveRoot(dir);
   if (!ok) return { ok: false, output: '', error: error ?? '不是 Git 仓库' };
   const pre = await gitStatus(root);
+  if (pre.merging) return { ok: false, output: '', code: 'merging', error: '上一次合并没有完成，请先处理冲突并完成合并，或终止合并', status: pre };
   if (!pre.upstream) return { ok: false, output: '', code: 'no-upstream', error: '当前分支没有设置上游分支，无法拉取', status: pre };
   if (pre.dirty > 0) return { ok: false, output: '', code: 'dirty', error: '工作区还有未提交的改动，请先提交后再拉取', status: pre };
   // 先 fetch 一次，让 ahead/behind 基于最新远程状态
   await runGit(root, ['fetch', '--prune'], 30000);
   const st = await gitStatus(root);
+  // 本地和远程分叉：执行 merge 拉取；有冲突时返回冲突清单交给界面弹窗处理
+  if (st.ahead > 0 && st.behind > 0) {
+    const r = await runGit(root, ['pull', '--no-rebase', '--no-edit'], 60000);
+    const status = await gitStatus(root);
+    if (status.conflicts.length > 0 || status.merging) {
+      return {
+        ok: false,
+        output: r.out,
+        code: 'conflict',
+        conflicts: status.conflicts,
+        error: status.conflicts.length
+          ? `拉取产生 ${status.conflicts.length} 个冲突文件，请在弹窗里选择保留本地或远程版本`
+          : '拉取产生了合并冲突，但没有识别到冲突文件，请检查仓库状态',
+        status,
+      };
+    }
+    if (!r.ok) return { ok: false, output: r.out, error: r.out || '拉取失败', status };
+    return { ok: true, output: r.out || '已合并远程提交', status };
+  }
   const r = await runGit(root, ['pull', '--ff-only'], 60000);
   const status = await gitStatus(root);
   if (!r.ok) {
-    const hint = /Not possible to fast-forward|diverging/i.test(r.out)
-      ? '本地和远程分支已分叉，不能快进合并；请先手动处理分支（当前只支持 fast-forward 拉取）'
-      : '';
-    return { ok: false, output: r.out, error: hint || r.out || '拉取失败', code: hint ? 'diverged' : undefined, status };
+    return { ok: false, output: r.out, error: r.out || '拉取失败', status };
   }
   return { ok: true, output: r.out || '已是最新，没有新的提交', status };
+}
+
+/** 解决单个冲突文件：整体采用本地（ours）或远程（theirs）版本并标记已解决 */
+export async function gitResolveConflict(dir: string, file: string, strategy: 'ours' | 'theirs'): Promise<GitActionResult> {
+  const { root, ok, error } = await resolveRoot(dir);
+  if (!ok) return { ok: false, output: '', error: error ?? '不是 Git 仓库' };
+  const rel = safeRepoPath(root, file);
+  if (!rel) return { ok: false, output: '', error: '文件路径不合法' };
+  const before = await gitStatus(root);
+  if (!before.conflicts.includes(rel)) return { ok: false, output: '', error: '这个文件当前不是冲突文件', status: before };
+  const cmd = strategy === 'ours' ? '本地' : '远程';
+  let r = await runGit(root, ['checkout', `--${strategy}`, '--', rel]);
+  let note = '';
+  if (!r.ok) {
+    // 一方是删除（modify/delete 冲突）时 checkout 会失败：按删除处理
+    const rm = await runGit(root, ['rm', '-f', '--', rel]);
+    if (!rm.ok) return { ok: false, output: r.out, error: r.out || `无法采用${cmd}版本`, status: before };
+    note = '（该版本已删除此文件）';
+  }
+  const add = await runGit(root, ['add', '-A', '--', rel]);
+  const status = await gitStatus(root);
+  if (!add.ok) return { ok: false, output: add.out, error: add.out || '标记冲突已解决失败', status };
+  return {
+    ok: true,
+    output: `${rel} 已采用${cmd}版本${note}`,
+    conflicts: status.conflicts,
+    status,
+  };
+}
+
+/** 冲突全部解决后完成合并提交（git commit --no-edit 生成 merge commit） */
+export async function gitMergeContinue(dir: string): Promise<GitActionResult> {
+  const { root, ok, error } = await resolveRoot(dir);
+  if (!ok) return { ok: false, output: '', error: error ?? '不是 Git 仓库' };
+  const st = await gitStatus(root);
+  if (!st.merging) return { ok: false, output: '', error: '当前没有进行中的合并', status: st };
+  if (st.conflicts.length > 0) {
+    return { ok: false, output: '', error: `还有 ${st.conflicts.length} 个冲突文件没有解决`, conflicts: st.conflicts, status: st };
+  }
+  const extra: string[] = [];
+  const name = await runGit(root, ['config', 'user.name']);
+  const email = await runGit(root, ['config', 'user.email']);
+  if (!name.ok || !name.out.trim()) extra.push('-c', 'user.name=S-BOT');
+  if (!email.ok || !email.out.trim()) extra.push('-c', 'user.email=sbot@local');
+  const r = await runGit(root, [...extra, 'commit', '--no-edit'], 60000);
+  const status = await gitStatus(root);
+  if (!r.ok) return { ok: false, output: r.out, error: r.out || '完成合并失败', status };
+  return { ok: true, output: r.out || '合并完成', status };
+}
+
+/** 放弃本次合并（git merge --abort），回到拉取前的状态 */
+export async function gitMergeAbort(dir: string): Promise<GitActionResult> {
+  const { root, ok, error } = await resolveRoot(dir);
+  if (!ok) return { ok: false, output: '', error: error ?? '不是 Git 仓库' };
+  const r = await runGit(root, ['merge', '--abort'], 30000);
+  const status = await gitStatus(root);
+  if (!r.ok) return { ok: false, output: r.out, error: r.out || '终止合并失败', status };
+  return { ok: true, output: r.out || '已终止合并，回到拉取前的状态', status };
 }
 
 export async function gitPush(dir: string, setUpstream = false): Promise<GitActionResult> {
   const { root, ok, error } = await resolveRoot(dir);
   if (!ok) return { ok: false, output: '', error: error ?? '不是 Git 仓库' };
   const st = await gitStatus(root);
+  if (st.merging) return { ok: false, output: '', code: 'merging', error: '正在合并中，请先解决冲突并完成合并（或终止合并）再推送', status: st };
   if (st.dirty > 0) return { ok: false, output: '', code: 'dirty', error: '工作区还有未提交的改动，请先提交后再推送', status: st };
   if (st.detached) return { ok: false, output: '', code: 'detached', error: '当前处于分离 HEAD 状态，请先切换到分支再推送', status: st };
   if (!st.remoteName) return { ok: false, output: '', code: 'no-remote', error: '仓库没有配置远程仓库（remote）', status: st };

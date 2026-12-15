@@ -2162,3 +2162,18 @@ html { transition: background-color 0.16s ease, color 0.16s ease; }
 .git-output-head { display: flex; align-items: center; justify-content: space-between; padding: 5px 12px 4px; font-size: 10.5px; color: #ff9aa2; }
 .git-output-head .btn { height: 22px; padding: 0 8px; font-size: 10.5px; }
 .git-output pre { margin: 0; padding: 0 14px 10px; overflow: auto; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 11px; line-height: 1.55; color: var(--text-dim); white-space: pre-wrap; word-break: break-word; }
+
+
+/* Git 合并冲突处理 */
+.git-conflict-banner { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 20px; background: rgba(245,82,93,0.1); border-bottom: 1px solid rgba(245,82,93,0.28); color: #ff9aa2; font-size: 11.5px; }
+.git-conflict-banner-actions { display: flex; gap: 6px; flex: 0 0 auto; }
+.git-conflict-banner-actions .btn { height: 26px; padding: 0 10px; font-size: 11.5px; }
+.git-conflict-overlay { z-index: 90; background: rgba(4,6,10,0.72); }
+.git-conflict-sheet { width: min(620px, 92vw); max-height: 80vh; }
+.git-conflict-body { display: flex; flex-direction: column; gap: 8px; }
+.git-conflict-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 10px; border: 1px solid var(--border-soft); border-radius: 8px; background: var(--bg-soft); }
+.git-conflict-path { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 11.5px; color: var(--text); }
+.git-conflict-actions { display: flex; gap: 6px; flex: 0 0 auto; }
+.git-conflict-actions .btn { height: 26px; padding: 0 9px; font-size: 11px; border: 1px solid var(--border-soft); }
+.git-conflict-done { padding: 12px; border-radius: 8px; background: rgba(61,220,151,0.08); border: 1px solid rgba(61,220,151,0.25); color: #3ddc97; font-size: 12px; }
+.git-conflict-resolved { font-size: 11px; color: var(--text-faint); line-height: 1.6; }

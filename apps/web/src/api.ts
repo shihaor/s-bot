@@ -1566,6 +1566,8 @@ export interface GitStatus {
   behind: number;
   dirty: number;
   staged: number;
+  merging: boolean;
+  conflicts: string[];
   files: GitFileStatus[];
   error?: string;
 }
@@ -1602,6 +1604,7 @@ export interface GitActionResult {
   output: string;
   error?: string;
   code?: string;
+  conflicts?: string[];
   status?: GitStatus;
 }
 
@@ -1647,6 +1650,18 @@ export function gitPullRepo(conversationId: string): Promise<GitActionResult> {
 
 export function gitPushRepo(conversationId: string, setUpstream = false): Promise<GitActionResult> {
   return gitPost<GitActionResult>(conversationId, 'push', { setUpstream });
+}
+
+export function gitResolveConflict(conversationId: string, file: string, strategy: 'ours' | 'theirs'): Promise<GitActionResult> {
+  return gitPost<GitActionResult>(conversationId, 'conflict/resolve', { file, strategy });
+}
+
+export function gitMergeContinue(conversationId: string): Promise<GitActionResult> {
+  return gitPost<GitActionResult>(conversationId, 'merge/continue');
+}
+
+export function gitMergeAbort(conversationId: string): Promise<GitActionResult> {
+  return gitPost<GitActionResult>(conversationId, 'merge/abort');
 }
 
 /** 弹系统文件夹选择框（桌面端），返回绝对路径；取消返回空串 */export async function pickFolder(): Promise<string> {

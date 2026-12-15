@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   fetchGitCommitDetail, fetchGitLog, fetchGitStatus, fetchGitlabLinks, fetchGitlabStatus,
-  gitCommitChanges, gitPullRepo, gitPushRepo, gitStageFile,
+  gitCommitChanges, gitMergeAbort, gitMergeContinue, gitPullRepo, gitPushRepo, gitResolveConflict, gitStageFile,
   type GitActionResult, type GitCommitDetail, type GitCommitSummary, type GitFileStatus, type GitStatus, type GlLink,
 } from './api';
 
@@ -56,6 +56,11 @@ export function GitPanel({
   const [glConfigured, setGlConfigured] = useState(false);
   const [copied, setCopied] = useState(false);
   const [loading, setLoading] = useState(true);
+  /** 合并冲突处理弹窗 */
+  const [conflictOpen, setConflictOpen] = useState(false);
+  const [conflictFiles, setConflictFiles] = useState<string[]>([]);
+  const [conflictDone, setConflictDone] = useState<string[]>([]);
+  const [conflictBusy, setConflictBusy] = useState<string | null>(null);
 
   const refresh = useCallback(async (silent = false) => {
     try {
@@ -64,6 +69,7 @@ export function GitPanel({
         fetchGitLog(conversationId, 30).catch(() => ({ isGit: false, commits: [] as GitCommitSummary[] })),
       ]);
       setSt(s);
+      setConflictFiles(s.conflicts ?? []);
       setLog((l as { commits?: GitCommitSummary[] }).commits ?? []);
       setError(s.isGit ? '' : (s.error ?? '当前目录不是 Git 仓库'));
       const [ls, gl] = await Promise.all([
@@ -135,15 +141,20 @@ export function GitPanel({
 
   async function doPull() {
     if (busy || running || !st?.isGit) return;
-    if (!window.confirm('将执行：git pull --ff-only\n\n确定从远程拉取？')) return;
+    if (!window.confirm('将执行：git pull（fast-forward 或 merge）\n\n确定从远程拉取？')) return;
     setBusy('pull');
     setError('');
     try {
       const r = await gitPullRepo(conversationId);
-      applyResult('git pull --ff-only', r);
+      applyResult('git pull', r);
       await refresh(true);
+      if (r.code === 'conflict' || (r.conflicts && r.conflicts.length > 0)) {
+        setConflictFiles(r.conflicts ?? r.status?.conflicts ?? []);
+        setConflictDone([]);
+        setError('');
+        setConflictOpen(true);
+      }
       if (r.ok) onChanged();
-      if (r.code === 'behind' || r.code === 'diverged') setTab('history');
     } catch (e) {
       setError(String((e as Error).message ?? e));
     } finally {
@@ -178,6 +189,70 @@ export function GitPanel({
     }
   }
 
+  async function resolveConflict(file: string, strategy: 'ours' | 'theirs') {
+    if (conflictBusy) return;
+    setConflictBusy(`${file}:${strategy}`);
+    setError('');
+    try {
+      const r = await gitResolveConflict(conversationId, file, strategy);
+      applyResult(`git checkout --${strategy} -- ${file} && git add -- ${file}`, r);
+      if (r.ok) {
+        setConflictDone((prev) => (prev.includes(file) ? prev : [...prev, file]));
+      }
+      const next = r.conflicts ?? r.status?.conflicts ?? [];
+      setConflictFiles(next);
+      await refresh(true);
+      setConflictFiles(next);
+      onChanged();
+    } catch (e) {
+      setError(String((e as Error).message ?? e));
+    } finally {
+      setConflictBusy(null);
+    }
+  }
+
+  async function finishMerge() {
+    if (conflictBusy) return;
+    setConflictBusy('continue');
+    setError('');
+    try {
+      const r = await gitMergeContinue(conversationId);
+      applyResult('git commit --no-edit  # 完成合并', r);
+      await refresh(true);
+      if (r.ok) {
+        onChanged();
+        setConflictOpen(false);
+        setConflictDone([]);
+      }
+    } catch (e) {
+      setError(String((e as Error).message ?? e));
+    } finally {
+      setConflictBusy(null);
+    }
+  }
+
+  async function abortMerge() {
+    if (conflictBusy) return;
+    if (!window.confirm('将执行：git merge --abort\n\n放弃本次合并，恢复到拉取前的状态？')) return;
+    setConflictBusy('abort');
+    setError('');
+    try {
+      const r = await gitMergeAbort(conversationId);
+      applyResult('git merge --abort', r);
+      await refresh(true);
+      if (r.ok) {
+        onChanged();
+        setConflictOpen(false);
+        setConflictFiles([]);
+        setConflictDone([]);
+      }
+    } catch (e) {
+      setError(String((e as Error).message ?? e));
+    } finally {
+      setConflictBusy(null);
+    }
+  }
+
   async function openCommit(hash: string) {
     setDetailHash(hash);
     setDetailBusy(true);
@@ -201,7 +276,7 @@ export function GitPanel({
   }
 
   const staged = st ? st.files.filter((f) => f.staged) : [];
-  const blocked = !!busy || running;
+  const blocked = !!busy || running || !!st?.merging || !!conflictBusy;
   const branchText = st?.branch || '';
 
   return (
@@ -265,6 +340,27 @@ export function GitPanel({
         )}
         {running && st?.isGit && (
           <div className="git-glab-hint">智能体正在执行任务，提交 / 拉取 / 推送暂时禁用，等这一轮结束再操作。</div>
+        )}
+        {st?.isGit && st.merging && (
+          <div className="git-conflict-banner">
+            <span>
+              {st.conflicts.length > 0
+                ? `正在合并中：还有 ${st.conflicts.length} 个冲突文件待解决`
+                : '合并冲突已全部解决，请完成合并提交'}
+            </span>
+            <div className="git-conflict-banner-actions">
+              {st.conflicts.length > 0 ? (
+                <button className="btn primary" onClick={() => { setConflictFiles(st.conflicts); setConflictOpen(true); }}>
+                  处理冲突
+                </button>
+              ) : (
+                <button className="btn primary" disabled={!!conflictBusy} onClick={() => void finishMerge()}>
+                  {conflictBusy === 'continue' ? '合并中…' : '完成合并'}
+                </button>
+              )}
+              <button className="btn" disabled={!!conflictBusy} onClick={() => void abortMerge()}>终止合并</button>
+            </div>
+          </div>
         )}
         {!st?.isGit && !loading && (
           <div className="git-empty">绑定一个 Git 仓库目录后，这里会显示分支、改动、提交历史和拉取/推送。</div>
@@ -374,6 +470,62 @@ export function GitPanel({
           </div>
         )}
       </div>
+
+      {conflictOpen && (
+        <div className="overlay git-conflict-overlay" onMouseDown={(e) => { e.stopPropagation(); }}>
+          <div className="sheet git-conflict-sheet">
+            <div className="sheet-head">
+              <h3>处理合并冲突</h3>
+              <p>拉取产生的冲突：为每个文件选择保留本地版本（ours）或远程版本（theirs）；全部解决后完成合并提交，也可以终止合并回到拉取前的状态。</p>
+            </div>
+            <div className="sheet-body git-conflict-body">
+              {conflictFiles.length === 0 ? (
+                <div className="git-conflict-done">所有冲突已解决，可以点「完成合并并提交」。</div>
+              ) : conflictFiles.map((file) => (
+                <div key={file} className="git-conflict-row">
+                  <div className="git-conflict-path" title={file}>{file}</div>
+                  <div className="git-conflict-actions">
+                    <button
+                      className="btn"
+                      disabled={!!conflictBusy}
+                      title="用本地当前分支的内容覆盖该文件"
+                      onClick={() => void resolveConflict(file, 'ours')}
+                    >
+                      {conflictBusy === `${file}:ours` ? '处理中…' : '用本地版本'}
+                    </button>
+                    <button
+                      className="btn"
+                      disabled={!!conflictBusy}
+                      title="用拉取下来的远程内容覆盖该文件"
+                      onClick={() => void resolveConflict(file, 'theirs')}
+                    >
+                      {conflictBusy === `${file}:theirs` ? '处理中…' : '用远程版本'}
+                    </button>
+                  </div>
+                </div>
+              ))}
+              {conflictDone.length > 0 && (
+                <div className="git-conflict-resolved">
+                  已解决：{conflictDone.join('、')}
+                </div>
+              )}
+            </div>
+            <div className="sheet-foot">
+              <button className="btn" disabled={!!conflictBusy} onClick={() => void abortMerge()}>
+                {conflictBusy === 'abort' ? '终止中…' : '终止合并'}
+              </button>
+              <span style={{ flex: 1 }} />
+              <button
+                className="btn primary"
+                disabled={!!conflictBusy || conflictFiles.length > 0 || !st?.merging}
+                onClick={() => void finishMerge()}
+              >
+                {conflictBusy === 'continue' ? '合并中…' : '完成合并并提交'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
