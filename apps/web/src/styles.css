@@ -2177,3 +2177,26 @@ html { transition: background-color 0.16s ease, color 0.16s ease; }
 .git-conflict-actions .btn { height: 26px; padding: 0 9px; font-size: 11px; border: 1px solid var(--border-soft); }
 .git-conflict-done { padding: 12px; border-radius: 8px; background: rgba(61,220,151,0.08); border: 1px solid rgba(61,220,151,0.25); color: #3ddc97; font-size: 12px; }
 .git-conflict-resolved { font-size: 11px; color: var(--text-faint); line-height: 1.6; }
+
+
+/* 冲突处理：左右对照 diff + 外部编辑 */
+.git-conflict-sheet { width: min(1080px, 96vw); height: min(86vh, 780px); max-height: 86vh; display: flex; flex-direction: column; }
+.git-conflict-body { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 8px; overflow: hidden; }
+.git-conflict-layout { flex: 1; min-height: 0; display: flex; gap: 12px; }
+.git-conflict-list { width: 230px; flex: 0 0 230px; overflow: auto; display: flex; flex-direction: column; gap: 4px; border-right: 1px solid var(--border-soft); padding-right: 10px; }
+.git-conflict-item { display: flex; align-items: center; gap: 7px; width: 100%; text-align: left; padding: 6px 8px; border-radius: 7px; font-size: 11.5px; color: var(--text-dim); }
+.git-conflict-item:hover { background: var(--bg-hover); color: var(--text); }
+.git-conflict-item.on { background: var(--bg-active); color: var(--text); }
+.git-conflict-item .p { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 11px; }
+.git-conflict-view { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; gap: 8px; }
+.git-conflict-view-head { display: flex; flex-direction: column; gap: 6px; }
+.git-conflict-view-head > .p { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 12px; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.git-conflict-view-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.git-conflict-view-actions .btn { height: 28px; padding: 0 10px; font-size: 11.5px; border: 1px solid var(--border-soft); }
+.git-conflict-view-actions .btn.primary { border-color: transparent; }
+.git-conflict-legend { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; font-size: 10.5px; color: var(--text-faint); }
+.git-conflict-legend .ours { color: #f5a524; }
+.git-conflict-legend .theirs { color: #3ddc97; }
+.git-conflict-legend em { font-style: normal; color: #e8b45a; }
+.git-conflict-diff { flex: 1; min-height: 220px; border: 1px solid var(--border-soft); border-radius: 8px; overflow: hidden; }
+.git-conflict-error { font-size: 11.5px; color: #ff9aa2; line-height: 1.5; padding: 4px 2px 0; }

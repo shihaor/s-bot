@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
-import { existsSync, statSync } from 'node:fs';
-import { isAbsolute, relative, resolve, sep } from 'node:path';
+import { existsSync, readFileSync, statSync } from 'node:fs';
+import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 
 /**
  * 会话代码目录的本地 Git 能力（第一阶段）：
@@ -423,6 +423,92 @@ export async function gitResolveConflict(dir: string, file: string, strategy: 'o
     conflicts: status.conflicts,
     status,
   };
+}
+
+export interface GitConflictSide {
+  exists: boolean;
+  text: string;
+  binary: boolean;
+  truncated: boolean;
+}
+
+export interface GitConflictContent {
+  isGit: boolean;
+  path: string;
+  ours: GitConflictSide;
+  theirs: GitConflictSide;
+  error?: string;
+}
+
+const EMPTY_SIDE: GitConflictSide = { exists: false, text: '', binary: false, truncated: false };
+
+/** 读取冲突文件的本地（:2:）与远程（:3:）版本内容，用于弹窗里对照 diff */
+export async function gitConflictFile(dir: string, file: string): Promise<GitConflictContent> {
+  const empty: GitConflictContent = { isGit: false, path: file, ours: EMPTY_SIDE, theirs: EMPTY_SIDE };
+  const { root, ok, error } = await resolveRoot(dir);
+  if (!ok) return { ...empty, error: error ?? '不是 Git 仓库' };
+  const rel = safeRepoPath(root, file);
+  if (!rel) return { ...empty, error: '文件路径不合法' };
+  const st = await gitStatus(root);
+  if (!st.conflicts.includes(rel)) {
+    return { ...empty, isGit: true, path: rel, error: '这个文件当前不是未解决的冲突文件' };
+  }
+  const load = async (stage: 2 | 3): Promise<GitConflictSide> => {
+    const exists = await runGit(root, ['cat-file', '-e', `:${stage}:${rel}`]);
+    if (!exists.ok) return EMPTY_SIDE;
+    const sizeRes = await runGit(root, ['cat-file', '-s', `:${stage}:${rel}`]);
+    const size = Number(sizeRes.out.trim()) || 0;
+    const r = await runGit(root, ['show', `:${stage}:${rel}`], 30000);
+    if (!r.ok) return EMPTY_SIDE;
+    const binary = r.out.includes('\uFFFD') || r.out.includes('\u0000');
+    if (size > 1024 * 1024) {
+      return { exists: true, text: r.out.slice(0, 200_000), binary, truncated: true };
+    }
+    return { exists: true, text: binary ? '' : r.out, binary, truncated: false };
+  };
+  return { isGit: true, path: rel, ours: await load(2), theirs: await load(3) };
+}
+
+/** 外部编辑/手动解决后标记该冲突文件为已解决（检查不能还残留冲突标记） */
+export async function gitMarkResolved(dir: string, file: string): Promise<GitActionResult> {
+  const { root, ok, error } = await resolveRoot(dir);
+  if (!ok) return { ok: false, output: '', error: error ?? '不是 Git 仓库' };
+  const rel = safeRepoPath(root, file);
+  if (!rel) return { ok: false, output: '', error: '文件路径不合法' };
+  const before = await gitStatus(root);
+  if (!before.conflicts.includes(rel)) return { ok: false, output: '', error: '这个文件当前不是冲突文件', status: before };
+  const abs = join(root, rel);
+  let output = '';
+  if (existsSync(abs)) {
+    try {
+      const txt = readFileSync(abs, 'utf8');
+      if (/^<{7}(?: |\t|$)/m.test(txt) && /^={7}$/m.test(txt) && /^>{7}(?: |\t|$)/m.test(txt)) {
+        return {
+          ok: false,
+          output: '',
+          error: '文件里还有冲突标记（<<<<<<< / ======= / >>>>>>>），请先编辑解决冲突后再标记已解决',
+          status: before,
+        };
+      }
+    } catch {
+      /* 读取失败继续交给 git 判断 */
+    }
+    const r = await runGit(root, ['add', '-A', '--', rel]);
+    if (!r.ok) {
+      const status = await gitStatus(root);
+      return { ok: false, output: r.out, error: r.out || '标记冲突已解决失败', status };
+    }
+    output = `已标记为已解决：${rel}`;
+  } else {
+    const r = await runGit(root, ['rm', '-f', '--', rel]);
+    if (!r.ok) {
+      const status = await gitStatus(root);
+      return { ok: false, output: r.out, error: r.out || '标记冲突已解决失败', status };
+    }
+    output = `文件已被删除，已标记为已解决：${rel}`;
+  }
+  const status = await gitStatus(root);
+  return { ok: true, output, conflicts: status.conflicts, status };
 }
 
 /** 冲突全部解决后完成合并提交（git commit --no-edit 生成 merge commit） */

@@ -138,7 +138,7 @@ import { reporterStatus, reportToCenter, startReporter } from './sbotCenter.js';
 import { browserToolkitInfo, ensureBrowserMcpStarted, openBrowserDir } from './browserMcp.js';
 import { browserKitInstallState, browserKitStatus, installBrowserKit } from './browserKit.js';
 import { ensureGitBaseline, listTree, originalFile, readWorkspaceFile, refreshGitBaseline, safeRel, workspaceChanges } from './workspace.js';
-import { gitCommit, gitCommitDetail, gitLog, gitMergeAbort, gitMergeContinue, gitPull, gitPush, gitResolveConflict, gitStage, gitStatus } from './git.js';
+import { gitCommit, gitCommitDetail, gitConflictFile, gitLog, gitMarkResolved, gitMergeAbort, gitMergeContinue, gitPull, gitPush, gitResolveConflict, gitStage, gitStatus } from './git.js';
 import {
   diffToPrompt, extractReviewNote, getMr, getMrDiff, getProject, gitlabConfigured, listBranches, listCommits,
   listMrNotes, listMrs, postMrNote, searchProjects, setCommitStatus,
@@ -6265,6 +6265,25 @@ app.post('/api/git/:conversationId/conflict/resolve', async (c) => {
   return c.json({ data: await gitResolveConflict(dir, file, strategy) });
 });
 
+app.get('/api/git/:conversationId/conflict/file', async (c) => {
+  const dir = gitWorkspaceDir(c.req.param('conversationId'));
+  if (!dir) return c.json({ error: 'conversation not found' }, 404);
+  const file = String(c.req.query('file') ?? '');
+  if (!file) return c.json({ error: 'file required' }, 400);
+  return c.json({ data: await gitConflictFile(dir, file) });
+});
+
+app.post('/api/git/:conversationId/conflict/mark-resolved', async (c) => {
+  const dir = gitWorkspaceDir(c.req.param('conversationId'));
+  if (!dir) return c.json({ error: 'conversation not found' }, 404);
+  const busy = gitBusyGuard(c.req.param('conversationId'));
+  if (busy) return c.json({ data: busy });
+  const b = await c.req.json().catch(() => ({} as any));
+  const file = String(b?.file ?? '');
+  if (!file) return c.json({ error: 'file required' }, 400);
+  return c.json({ data: await gitMarkResolved(dir, file) });
+});
+
 app.post('/api/git/:conversationId/merge/continue', async (c) => {
   const dir = gitWorkspaceDir(c.req.param('conversationId'));
   if (!dir) return c.json({ error: 'conversation not found' }, 404);
@@ -6366,6 +6385,26 @@ app.post('/api/files/reveal', async (c) => {
     }
     if (isWin) {
       spawn('explorer.exe', [full], { detached: true, stdio: 'ignore' }).unref();
+    } else {
+      const cmd = process.platform === 'darwin' ? 'open' : 'xdg-open';
+      spawn(cmd, [full], { detached: true, stdio: 'ignore' }).unref();
+    }
+    return c.json({ ok: true });
+  } catch (e) {
+    return c.json({ ok: false, error: String((e as Error).message ?? e) }, 500);
+  }
+});
+
+/** 用系统默认程序打开文件（冲突处理时调用外部编辑器） */
+app.post('/api/files/open', async (c) => {
+  const b = await c.req.json().catch(() => ({} as any));
+  const path = String(b?.path ?? '').trim();
+  if (!path) return c.json({ ok: false, error: 'path required' }, 400);
+  try {
+    const full = resolve(path);
+    if (!existsSync(full)) return c.json({ ok: false, error: '文件不存在' }, 404);
+    if (process.platform === 'win32') {
+      spawn('cmd', ['/c', 'start', '', full], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
     } else {
       const cmd = process.platform === 'darwin' ? 'open' : 'xdg-open';
       spawn(cmd, [full], { detached: true, stdio: 'ignore' }).unref();

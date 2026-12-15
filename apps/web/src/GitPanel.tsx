@@ -1,9 +1,52 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  fetchGitCommitDetail, fetchGitLog, fetchGitStatus, fetchGitlabLinks, fetchGitlabStatus,
-  gitCommitChanges, gitMergeAbort, gitMergeContinue, gitPullRepo, gitPushRepo, gitResolveConflict, gitStageFile,
-  type GitActionResult, type GitCommitDetail, type GitCommitSummary, type GitFileStatus, type GitStatus, type GlLink,
+  fetchGitCommitDetail, fetchGitConflictFile, fetchGitLog, fetchGitStatus, fetchGitlabLinks, fetchGitlabStatus,
+  gitCommitChanges, gitMarkConflictResolved, gitMergeAbort, gitMergeContinue, gitPullRepo, gitPushRepo, gitResolveConflict, gitStageFile,
+  openLocalFile, revealFile,
+  type GitActionResult, type GitCommitDetail, type GitCommitSummary, type GitConflictContent, type GitFileStatus, type GitStatus, type GlLink,
 } from './api';
+import monaco, { languageOf, monacoTheme } from './monacoSetup';
+
+/** 冲突文件本地（ours）与远程（theirs）版本并排 diff 对照 */
+function ConflictDiffView({
+  path,
+  ours,
+  theirs,
+  dark,
+}: {
+  path: string;
+  ours: GitConflictContent['ours'];
+  theirs: GitConflictContent['theirs'];
+  dark: boolean;
+}) {
+  const hostRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    const host = hostRef.current;
+    if (!host) return;
+    monaco.editor.setTheme(monacoTheme(dark));
+    const editor = monaco.editor.createDiffEditor(host, {
+      readOnly: true,
+      originalEditable: false,
+      renderSideBySide: true,
+      enableSplitViewResizing: true,
+      minimap: { enabled: false },
+      automaticLayout: true,
+      scrollBeyondLastLine: false,
+      fontSize: 12,
+      ignoreTrimWhitespace: false,
+    });
+    const lang = languageOf(path);
+    const original = monaco.editor.createModel(ours.exists ? ours.text : '', lang);
+    const modified = monaco.editor.createModel(theirs.exists ? theirs.text : '', lang);
+    editor.setModel({ original, modified });
+    return () => {
+      editor.dispose();
+      original.dispose();
+      modified.dispose();
+    };
+  }, [path, ours, theirs, dark]);
+  return <div className="git-conflict-diff" ref={hostRef} />;
+}
 
 /** 从 remote URL 里取项目路径：支持 https / ssh / git@host:path 形式 */
 function parseRemotePath(url: string): string {
@@ -61,6 +104,10 @@ export function GitPanel({
   const [conflictFiles, setConflictFiles] = useState<string[]>([]);
   const [conflictDone, setConflictDone] = useState<string[]>([]);
   const [conflictBusy, setConflictBusy] = useState<string | null>(null);
+  const [conflictSelected, setConflictSelected] = useState<string | null>(null);
+  const [conflictDiff, setConflictDiff] = useState<GitConflictContent | null>(null);
+  const [conflictDiffBusy, setConflictDiffBusy] = useState(false);
+  const [conflictDiffError, setConflictDiffError] = useState('');
 
   const refresh = useCallback(async (silent = false) => {
     try {
@@ -211,6 +258,77 @@ export function GitPanel({
     }
   }
 
+  async function loadConflictDiff(file: string) {
+    setConflictSelected(file);
+    setConflictDiff(null);
+    setConflictDiffError('');
+    setConflictDiffBusy(true);
+    try {
+      setConflictDiff(await fetchGitConflictFile(conversationId, file));
+    } catch (e) {
+      setConflictDiffError(String((e as Error).message ?? e));
+    } finally {
+      setConflictDiffBusy(false);
+    }
+  }
+
+  useEffect(() => {
+    if (!conflictOpen) return;
+    if (conflictFiles.length === 0) {
+      setConflictSelected(null);
+      setConflictDiff(null);
+      setConflictDiffError('');
+      return;
+    }
+    if (!conflictSelected || !conflictFiles.includes(conflictSelected)) {
+      void loadConflictDiff(conflictFiles[0]!);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [conflictOpen, conflictFiles, conflictSelected]);
+
+  async function markResolved(file: string) {
+    if (conflictBusy) return;
+    setConflictBusy(`mark:${file}`);
+    setError('');
+    try {
+      const r = await gitMarkConflictResolved(conversationId, file);
+      applyResult(`git add -A -- ${file}  # 标记冲突已解决`, r);
+      if (r.ok) {
+        setConflictDone((prev) => (prev.includes(file) ? prev : [...prev, file]));
+        const next = r.conflicts ?? r.status?.conflicts ?? [];
+        setConflictFiles(next);
+        await refresh(true);
+        setConflictFiles(next);
+        onChanged();
+      }
+    } catch (e) {
+      setError(String((e as Error).message ?? e));
+    } finally {
+      setConflictBusy(null);
+    }
+  }
+
+  function conflictAbsPath(file: string): string {
+    const root = (st?.root ?? '').replace(/[\\/]+$/, '');
+    return `${root}/${file}`;
+  }
+
+  async function openConflictInExplorer(file: string) {
+    try {
+      await revealFile(conflictAbsPath(file));
+    } catch (e) {
+      setError(String((e as Error).message ?? e));
+    }
+  }
+
+  async function openConflictExternally(file: string) {
+    try {
+      await openLocalFile(conflictAbsPath(file));
+    } catch (e) {
+      setError(String((e as Error).message ?? e));
+    }
+  }
+
   async function finishMerge() {
     if (conflictBusy) return;
     if (!window.confirm('将执行：git commit --no-edit（生成合并提交）\n\n确定完成合并？')) return;
@@ -279,6 +397,7 @@ export function GitPanel({
   const staged = st ? st.files.filter((f) => f.staged) : [];
   const blocked = !!busy || running || !!st?.merging || !!conflictBusy;
   const branchText = st?.branch || '';
+  const dark = document.documentElement.dataset.theme !== 'light';
 
   return (
     <div className="overlay git-overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
@@ -477,39 +596,86 @@ export function GitPanel({
           <div className="sheet git-conflict-sheet">
             <div className="sheet-head">
               <h3>处理合并冲突</h3>
-              <p>拉取产生的冲突：为每个文件选择保留本地版本（ours）或远程版本（theirs）；全部解决后完成合并提交，也可以终止合并回到拉取前的状态。</p>
+              <p>左侧是冲突文件，右侧对照「本地版本（ours，左）」和「远程版本（theirs，右）」的差异；可以整体采用某一版本，也可以用外部编辑器手动改好后点「标记已解决」。</p>
             </div>
             <div className="sheet-body git-conflict-body">
               {conflictFiles.length === 0 ? (
                 <div className="git-conflict-done">所有冲突已解决，可以点「完成合并并提交」。</div>
-              ) : conflictFiles.map((file) => (
-                <div key={file} className="git-conflict-row">
-                  <div className="git-conflict-path" title={file}>{file}</div>
-                  <div className="git-conflict-actions">
-                    <button
-                      className="btn"
-                      disabled={!!conflictBusy}
-                      title="用本地当前分支的内容覆盖该文件"
-                      onClick={() => void resolveConflict(file, 'ours')}
-                    >
-                      {conflictBusy === `${file}:ours` ? '处理中…' : '用本地版本'}
-                    </button>
-                    <button
-                      className="btn"
-                      disabled={!!conflictBusy}
-                      title="用拉取下来的远程内容覆盖该文件"
-                      onClick={() => void resolveConflict(file, 'theirs')}
-                    >
-                      {conflictBusy === `${file}:theirs` ? '处理中…' : '用远程版本'}
-                    </button>
+              ) : (
+                <div className="git-conflict-layout">
+                  <div className="git-conflict-list">
+                    {conflictFiles.map((file) => (
+                      <button
+                        key={file}
+                        className={`git-conflict-item ${conflictSelected === file ? 'on' : ''}`}
+                        onClick={() => void loadConflictDiff(file)}
+                        title={file}
+                      >
+                        <span className="git-st conflict">U</span>
+                        <span className="p">{file}</span>
+                      </button>
+                    ))}
+                    {conflictDone.length > 0 && (
+                      <div className="git-conflict-resolved">
+                        已解决：{conflictDone.join('、')}
+                      </div>
+                    )}
+                  </div>
+                  <div className="git-conflict-view">
+                    {conflictSelected && (
+                      <div className="git-conflict-view-head">
+                        <div className="p" title={conflictSelected}>{conflictSelected}</div>
+                        <div className="git-conflict-view-actions">
+                          <button className="btn" disabled={!!conflictBusy} title="用本地当前分支的内容覆盖该文件" onClick={() => void resolveConflict(conflictSelected, 'ours')}>
+                            {conflictBusy === `${conflictSelected}:ours` ? '处理中…' : '用本地版本'}
+                          </button>
+                          <button className="btn" disabled={!!conflictBusy} title="用拉取下来的远程内容覆盖该文件" onClick={() => void resolveConflict(conflictSelected, 'theirs')}>
+                            {conflictBusy === `${conflictSelected}:theirs` ? '处理中…' : '用远程版本'}
+                          </button>
+                          <button className="btn" disabled={!!conflictBusy} title="在资源管理器中显示该文件" onClick={() => void openConflictInExplorer(conflictSelected)}>
+                            打开所在位置
+                          </button>
+                          <button className="btn" disabled={!!conflictBusy} title="用系统默认编辑器打开，改完回来点「标记已解决」" onClick={() => void openConflictExternally(conflictSelected)}>
+                            用外部编辑器打开
+                          </button>
+                          <button className="btn primary" disabled={!!conflictBusy} title="编辑完并去掉冲突标记后，标记为已解决" onClick={() => void markResolved(conflictSelected)}>
+                            {conflictBusy === `mark:${conflictSelected}` ? '标记中…' : '标记已解决'}
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                    {conflictDiffBusy ? (
+                      <div className="git-empty">正在读取两边版本…</div>
+                    ) : conflictDiffError ? (
+                      <div className="git-empty">{conflictDiffError}</div>
+                    ) : conflictDiff?.error ? (
+                      <div className="git-empty">{conflictDiff.error}</div>
+                    ) : conflictDiff && (
+                      <>
+                        <div className="git-conflict-legend">
+                          <span className="ours">左：本地版本（ours）</span>
+                          <span className="theirs">右：远程版本（theirs）</span>
+                          {(conflictDiff.ours.binary || conflictDiff.theirs.binary) && <em>二进制文件无法预览 diff</em>}
+                          {!conflictDiff.ours.exists && <em>本地已删除该文件</em>}
+                          {!conflictDiff.theirs.exists && <em>远程已删除该文件</em>}
+                          {(conflictDiff.ours.truncated || conflictDiff.theirs.truncated) && <em>文件过大，仅预览前 200K 字符</em>}
+                        </div>
+                        {(conflictDiff.ours.binary || conflictDiff.theirs.binary) ? (
+                          <div className="git-empty">二进制文件，无法显示差异，请用外部编辑器处理或直接选择保留某一版本。</div>
+                        ) : (
+                          <ConflictDiffView
+                            path={conflictSelected ?? conflictDiff.path}
+                            ours={conflictDiff.ours}
+                            theirs={conflictDiff.theirs}
+                            dark={dark}
+                          />
+                        )}
+                      </>
+                    )}
                   </div>
                 </div>
-              ))}
-              {conflictDone.length > 0 && (
-                <div className="git-conflict-resolved">
-                  已解决：{conflictDone.join('、')}
-                </div>
               )}
+              {error && <div className="git-conflict-error">错误：{error}</div>}
             </div>
             <div className="sheet-foot">
               <button className="btn" disabled={!!conflictBusy} onClick={() => void abortMerge()}>

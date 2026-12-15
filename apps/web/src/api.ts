@@ -1664,6 +1664,43 @@ export function gitMergeAbort(conversationId: string): Promise<GitActionResult> 
   return gitPost<GitActionResult>(conversationId, 'merge/abort');
 }
 
+export interface GitConflictSide {
+  exists: boolean;
+  text: string;
+  binary: boolean;
+  truncated: boolean;
+}
+
+export interface GitConflictContent {
+  isGit: boolean;
+  path: string;
+  ours: GitConflictSide;
+  theirs: GitConflictSide;
+  error?: string;
+}
+
+export async function fetchGitConflictFile(conversationId: string, file: string): Promise<GitConflictContent> {
+  const r = await getJson<{ data: GitConflictContent }>(
+    `/api/git/${encodeURIComponent(conversationId)}/conflict/file?file=${encodeURIComponent(file)}`,
+  );
+  return r.data;
+}
+
+export function gitMarkConflictResolved(conversationId: string, file: string): Promise<GitActionResult> {
+  return gitPost<GitActionResult>(conversationId, 'conflict/mark-resolved', { file });
+}
+
+/** 用系统默认程序打开本地文件 */
+export async function openLocalFile(path: string): Promise<void> {
+  const res = await apiFetch('/api/files/open', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ path }),
+  });
+  const body = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string };
+  if (!res.ok || body.ok === false) throw new Error(body.error || '打开文件失败');
+}
+
 /** 弹系统文件夹选择框（桌面端），返回绝对路径；取消返回空串 */export async function pickFolder(): Promise<string> {
   const res = await apiFetch('/api/dialog/pick-folder', { method: 'POST' });
   const body = (await res.json().catch(() => ({}))) as { data?: { path?: string }; error?: string };
