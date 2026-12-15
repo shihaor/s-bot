@@ -958,6 +958,22 @@ export default function App() {
       return next;
     });
   }
+  /** 用户回答/取消了提问：把「正在提问」的工具状态收起来，避免界面一直停在提问中 */
+  function finishQuestionTools(convId?: string) {
+    const cid = convId ?? activeIdRef.current;
+    if (!cid) return;
+    setStreamingMap((m) => {
+      const cur = m[cid];
+      if (!cur || !cur.tools.some((t) => t.status === 'running' && t.name === 'question')) return m;
+      return {
+        ...m,
+        [cid]: {
+          ...cur,
+          tools: cur.tools.map((t) => (t.status === 'running' && t.name === 'question' ? { ...t, status: 'ok' as const } : t)),
+        },
+      };
+    });
+  }
   const activeTaskCount = (conversationId: string) =>
     tasks.filter((t) => t.conversationId === conversationId && t.status !== 'done').length;
 
@@ -1153,16 +1169,25 @@ export default function App() {
     return () => es.close();
   }, []);
 
-  // 启动时补拉还没处理的提问 / 审批（比如页面刷新或切走会话后留下的）
+  // 启动时补拉还没处理的提问 / 审批；运行中定时补拉，避免错过推送后卡在"正在提问"
   useEffect(() => {
-    void fetchPendingInteractions()
-      .then((p) => {
-        const f = p.forms[0];
-        if (f) setFormReq({ formID: f.formID, title: f.title, fields: Array.isArray(f.fields) ? f.fields : [], agentId: f.agentId });
-        const perm = p.permissions[0];
-        if (perm) setPermissionReq({ requestID: perm.requestID, action: perm.action, resources: perm.resources, agentId: perm.agentId });
-      })
-      .catch(() => { /* ignore */ });
+    const sync = () => {
+      void fetchPendingInteractions()
+        .then((p) => {
+          const f = p.forms[0];
+          if (f) {
+            setFormReq((cur) => cur ?? { formID: f.formID, title: f.title, fields: Array.isArray(f.fields) ? f.fields : [], agentId: f.agentId });
+          }
+          const perm = p.permissions[0];
+          if (perm) {
+            setPermissionReq((cur) => cur ?? { requestID: perm.requestID, action: perm.action, resources: perm.resources, agentId: perm.agentId });
+          }
+        })
+        .catch(() => { /* ignore */ });
+    };
+    sync();
+    const timer = window.setInterval(sync, 4000);
+    return () => window.clearInterval(timer);
   }, []);
 
   // 默认中心连不上且没有单独配置服务端时，侧栏提示去设置
@@ -1996,9 +2021,15 @@ export default function App() {
       await refreshTasks();
       setTaskDialog(null);
       showToast(editing ? '任务已更新' : '任务已创建');
+      // 任务所在会话（或当前打开的会话）绑定了代码目录时，派发时一并带给智能体的执行会话
+      const srcConvId = input.conversationId ?? editing?.conversationId ?? (view === 'chat' ? active?.id : null);
+      const wsDir = (srcConvId ? conversations.find((c) => c.id === srcConvId)?.workspaceDir : '') ?? '';
       if (!editing) {
         setLabTaskSignal((n) => n + 1);
-        if (input.assigneeId) void dispatchTaskToAgent(input.assigneeId, input.title, input.description);
+        if (input.assigneeId) void dispatchTaskToAgent(input.assigneeId, input.title, input.description, { workspaceDir: wsDir });
+      } else if (input.assigneeId && input.assigneeId !== editing.assigneeId && editing.status !== 'done') {
+        // 编辑任务时新指派了智能体：同样派发执行，并打开它的执行会话
+        void dispatchTaskToAgent(input.assigneeId, input.title, input.description, { workspaceDir: wsDir });
       }
     } catch (e) {
       showToast(String(e));
@@ -2032,14 +2063,189 @@ export default function App() {
   }
 
   /** 任务指派后：直接把任务发给这个智能体，让它马上开始（要授权时它会停下来找你） */
-  async function dispatchTaskToAgent(agentId: string, title: string, description: string) {
+  async function dispatchTaskToAgent(
+    agentId: string,
+    title: string,
+    description: string,
+    opts: { open?: boolean; workspaceDir?: string } = {},
+  ) {
+    const openSession = opts.open !== false;
     try {
-      const conv = await ensureDmApi(agentId);
-      setConversations((prev) => (prev.some((c) => c.id === conv.id) ? prev : [conv, ...prev]));
+      let conv = await ensureDmApi(agentId);
+      // 任务来自绑定了代码目录的会话（群聊/私聊）：把代码目录同步给智能体的执行会话，避免它在默认工作区里空跑
+      const wsDir = (opts.workspaceDir ?? '').trim();
+      if (wsDir) {
+        const norm = (s: string) => s.replace(/[\\/]+$/, '').toLowerCase();
+        if (!conv.workspaceDir || norm(conv.workspaceDir) !== norm(wsDir)) {
+          try {
+            const bound = await bindConversationWorkspace(conv.id, wsDir);
+            conv = { ...conv, workspaceDir: bound.dir };
+            showToast('已把代码目录同步到该智能体的执行会话');
+          } catch (e) {
+            showToast(`任务代码目录绑定失败：${String((e as Error).message ?? e)}`);
+            return;
+          }
+        }
+      }
+      setConversations((prev) => {
+        const exists = prev.find((c) => c.id === conv.id);
+        if (!exists) return [conv, ...prev];
+        return prev.map((c) => (c.id === conv.id ? { ...c, workspaceDir: conv.workspaceDir } : c));
+      });
       const text = `【任务指派】${title}\n${description ? `${description}\n` : ''}请现在开始执行这个任务；遇到需要我授权或确认的步骤，先停下来等我。`;
-      await sendMessage(conv.id, { text }, () => { /* 后台执行，不占用当前界面 */ });
-      showToast('任务已派给智能体，开始执行');
-      void refreshTasks();
+      showToast(`任务已派给智能体，正在执行会话中`);
+      const runConv = conv.id;
+      markRunning(runConv, true);
+      // 先让服务端把消息存下来并启动 run，再切到智能体的私聊（执行会话），避免历史加载把刚发的消息冲掉
+      const runPromise = sendMessage(
+        runConv,
+        { text },
+        (e) => {
+          if (e.type === 'message.start') {
+            setRetrievingAgent(null);
+            setStreamingMap((m) => ({
+              ...m,
+              [runConv]: {
+                conversationId: runConv,
+                id: e.id,
+                agentId: e.agentId,
+                name: e.name,
+                role: e.role,
+                color: e.color,
+                initial: e.initial,
+                text: '',
+                tools: [],
+              },
+            }));
+          } else if (e.type === 'retrieval.start') {
+            setRetrievingAgent(e.agentId);
+          } else if (e.type === 'retrieval.done') {
+            setRetrievingAgent(null);
+          } else if (e.type === 'message.delta') {
+            setStreamingMap((m) => {
+              const cur = m[runConv];
+              if (!cur) return m;
+              return { ...m, [runConv]: { ...cur, text: cur.text + e.delta } };
+            });
+          } else if (e.type === 'tool') {
+            setStreamingMap((m) => {
+              const cur = m[runConv];
+              if (!cur) return m;
+              const tools = [...cur.tools];
+              const idx = tools.findIndex((t) => t.toolId === e.toolId);
+              if (idx >= 0) {
+                tools[idx] = {
+                  ...tools[idx]!,
+                  name: e.name ?? tools[idx]!.name,
+                  detail: e.detail ?? tools[idx]!.detail,
+                  status: e.status,
+                };
+              } else {
+                tools.push({ toolId: e.toolId, name: e.name ?? 'tool', detail: e.detail ?? '', status: e.status });
+              }
+              return { ...m, [runConv]: { ...cur, tools } };
+            });
+          } else if (e.type === 'permission.ask') {
+            setPermissionReq({
+              requestID: e.requestID,
+              action: e.action,
+              resources: e.resources,
+              agentId: e.agentId,
+            });
+          } else if (e.type === 'form.ask') {
+            setFormReq({
+              formID: e.formID,
+              title: e.title,
+              fields: Array.isArray(e.fields) ? e.fields : [],
+              agentId: e.agentId,
+            });
+          } else if (e.type === 'human.wait') {
+            setHumanWait({
+              runId: e.runId,
+              conversationId: e.conversationId,
+              humanId: e.humanId,
+              name: e.name,
+              role: e.role,
+              color: e.color,
+              seconds: e.seconds,
+              deadline: Date.now() + e.seconds * 1000,
+            });
+            setWaitReply('');
+            notifyDesktop(`${e.name} · ${conv.title}`, '智能体在等你拍板');
+          } else if (e.type === 'human.resume') {
+            setHumanWait((cur) => (cur?.runId === e.runId ? null : cur));
+          } else if (e.type === 'message.error') {
+            clearStreaming(runConv);
+            markRunning(runConv, false);
+            showToast(`执行失败：${String(e.error ?? '未知错误')}`);
+          } else if (e.type === 'message.end') {
+            clearStreaming(runConv);
+            markRunning(runConv, false);
+            if (activeIdRef.current === runConv) {
+              setMessages((prev) => (prev.some((m) => m.id === e.savedId) ? prev : [
+                ...prev,
+                {
+                  id: e.savedId,
+                  conversationId: runConv,
+                  authorType: 'agent',
+                  authorId: e.agentId,
+                  role: 'assistant',
+                  text: e.text,
+                  parts: e.parts ?? [],
+                  modelId: null,
+                  status: 'done',
+                  createdAt: e.createdAt,
+                },
+              ]));
+            } else {
+              setUnread((prev) => ({ ...prev, [runConv]: (prev[runConv] ?? 0) + 1 }));
+            }
+            void refreshTasks();
+          } else if (e.type === 'task.confirm') {
+            notifyDesktop('S-BOT', '有任务等你确认');
+            void refreshTasks();
+            showToast('有任务等你确认');
+          } else if (e.type === 'task.bound') {
+            void refreshTasks();
+          } else if (e.type === 'execution.plan') {
+            if (activeIdRef.current === runConv) {
+              setMessages((prev) => (prev.some((m) => m.id === e.message.id) ? prev : [...prev, e.message]));
+            }
+            showToast('技术评审结束，可以开始实现');
+          }
+        },
+      ).catch((err) => {
+        showToast(`派发执行失败：${String((err as Error).message ?? err)}`);
+      }).finally(() => {
+        clearStreaming(runConv);
+        markRunning(runConv, false);
+        void refreshTasks();
+        void refreshConversations();
+      });
+      // 等消息落库后自动切到该智能体的执行会话
+      if (openSession) {
+        window.setTimeout(() => {
+          setActiveId(runConv);
+          setView('chat');
+          setDrawerOpen(false);
+        }, 400);
+      }
+      if (activeIdRef.current === runConv) {
+        // 本来就在这个智能体的会话里：先把任务消息显示出来
+        setMessages((prev) => [...prev, {
+          id: `local_task_${Date.now()}`,
+          conversationId: runConv,
+          authorType: 'user',
+          authorId: null,
+          role: 'user',
+          text,
+          parts: [],
+          modelId: null,
+          status: 'done',
+          createdAt: Date.now(),
+        } as Message]);
+      }
+      void runPromise;
     } catch (e) {
       showToast(`任务已创建，但派发给智能体失败：${String(e)}`);
     }
@@ -2885,6 +3091,10 @@ export default function App() {
           } else if (e.type === 'workflow.done') {
             setWorkflowRun(null);
             setWorkflowApproval(null);
+          } else if (e.type === 'message.error') {
+            clearStreaming(runConv);
+            markRunning(runConv, false);
+            showToast(`执行失败：${String(e.error ?? '未知错误')}`);
           } else if (e.type === 'message.end') {
             clearStreaming(runConv);
             const who = agents.find((a) => a.id === e.agentId)?.name ?? '智能体';
@@ -3458,6 +3668,20 @@ export default function App() {
               });
               return;
             }
+            // 某些环境（压缩包/旧文件管理器）拖文件夹时拿不到 webkitGetAsEntry：按本地路径判断是不是目录
+            if (view === 'chat' && active && e.dataTransfer.files?.length) {
+              const p = droppedPath(e);
+              if (p) {
+                e.preventDefault();
+                setDirDrop(false);
+                void statPath(p)
+                  .then((st) => {
+                    if (st.exists && st.isDir) void bindWorkspaceDir(active.id, st.path);
+                  })
+                  .catch(() => { /* 不是本地目录就忽略 */ });
+                return;
+              }
+            }
             if (view !== 'chat' || !active || active.type !== 'group' || !hasMemberDrag(e)) return;
             e.preventDefault();
             const payload = readMemberDrag(e);
@@ -3574,6 +3798,17 @@ export default function App() {
               <GitLabPage
                 onToast={showToast}
                 conversation={active ? { id: active.id, title: active.title } : null}
+                conversations={conversations.map((c) => ({ id: c.id, title: c.title }))}
+                workspaceDir={active?.workspaceDir ?? ''}
+                onPickCodeDir={active ? () => void pickFolderAndBind(active.id) : undefined}
+                onTaskCreated={(r) => {
+                  if (!r.assigneeId) return;
+                  const wsConv = r.conversationId ? conversations.find((c) => c.id === r.conversationId) : null;
+                  void dispatchTaskToAgent(r.assigneeId, r.task.title, r.task.description, {
+                    open: false,
+                    workspaceDir: wsConv?.workspaceDir ?? '',
+                  });
+                }}
                 tick={gitlabTick}
                 onUnread={(n) => setGitlabUnread(n)}
                 onOpenConversation={(cid) => {
@@ -4364,6 +4599,7 @@ export default function App() {
           onCancel={() => setTaskDialog(null)}
           onSave={(input) => void saveTask(input)}
           onHireDraft={createAgentFromDraft}
+          onOpenSession={(agentId) => { setTaskDialog(null); void openAgentDm(agentId); }}
         />
       )}
       {chatTasksOpen && active && (
@@ -4415,12 +4651,14 @@ export default function App() {
           agentName={agents.find((a) => a.id === formReq.agentId)?.name ?? '智能体'}
           onCancel={() => {
             setFormReq(null);
-            replyForm(formReq.formID, {}).catch(() => { /* 忽略 */ });
+            finishQuestionTools();
+            replyForm(formReq.formID, {}).catch((e) => showToast(String((e as Error).message ?? e)));
           }}
           onSubmit={(answer) => {
             const id = formReq.formID;
             setFormReq(null);
-            replyForm(id, answer).catch((e) => showToast(String(e)));
+            finishQuestionTools();
+            replyForm(id, answer).catch((e) => showToast(String((e as Error).message ?? e)));
           }}
         />
       )}

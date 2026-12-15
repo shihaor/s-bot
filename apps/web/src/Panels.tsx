@@ -549,6 +549,7 @@ export function TaskDialog({
   onCancel,
   onSave,
   onHireDraft,
+  onOpenSession,
 }: {
   task: Task | null;
   conversations: Conversation[];
@@ -558,6 +559,8 @@ export function TaskDialog({
   onSave: (input: { title: string; description: string; conversationId: string | null; priority: 'high' | 'mid' | 'low'; assigneeId: string | null }) => void;
   /** 对话式创建的草案 → 真正生成智能体 */
   onHireDraft?: (draft: AgentCoachDraft) => Promise<Agent | null>;
+  /** 打开该智能体的执行会话（私聊） */
+  onOpenSession?: (agentId: string) => void;
 }) {
   const groups = conversations.filter((c) => c.type === 'group');
   const [title, setTitle] = useState(task?.title ?? '');
@@ -623,6 +626,9 @@ export function TaskDialog({
         </div>
         <div className="sheet-foot">
           {error && <span className="foot-error">{error}</span>}
+          {task?.assigneeId && picked && onOpenSession && (
+            <button type="button" className="btn" onClick={() => onOpenSession(picked.id)}>打开执行会话</button>
+          )}
           <button className="btn" onClick={onCancel}>取消</button>
           <button
             className="btn primary"

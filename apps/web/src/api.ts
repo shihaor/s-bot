@@ -595,6 +595,12 @@ export async function fetchGitlabLink(conversationId: string): Promise<GlLink | 
   return r.data;
 }
 
+/** 所有会话绑定的 GitLab 仓库（新的在前） */
+export async function fetchGitlabLinks(): Promise<GlLink[]> {
+  const r = await getJson<{ data: GlLink[] }>('/api/gitlab/links');
+  return r.data ?? [];
+}
+
 export async function bindGitlabRepo(conversationId: string, projectPath: string, branch?: string): Promise<{ project: GlProject; link: GlLink }> {
   const res = await apiFetch('/api/gitlab/link', {
     method: 'POST',
@@ -929,7 +935,8 @@ export async function replyForm(formID: string, answer: Record<string, unknown>)
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ answer }),
   });
-  if (!res.ok) throw new Error('表单回复失败');
+  const body = (await res.json().catch(() => ({}))) as { error?: string };
+  if (!res.ok) throw new Error(body.error || '表单回复失败');
 }
 
 /* ---------- 待处理的提问 / 审批（重连后补拉） ---------- */

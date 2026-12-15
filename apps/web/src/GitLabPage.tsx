@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Agent, Task } from '@sbot/shared';
 import {
-  bindGitlabRepo, createGitlabMessageTask, fetchAgents, fetchGitlabBranches, fetchGitlabCommits, fetchGitlabLink, fetchGitlabMessages,
+  bindGitlabRepo, createGitlabMessageTask, fetchAgents, fetchGitlabBranches, fetchGitlabCommits, fetchGitlabLink, fetchGitlabLinks, fetchGitlabMessages,
   fetchGitlabMr, fetchGitlabMrs, fetchGitlabStatus, fetchTasks, linkTaskMr, postGitlabMrStatus,
-  readGitlabMessages, reviewGitlabMr, searchGitlabProjects, syncGitlab, syncGitlabReviews,
+  readGitlabMessages, reviewGitlabMr, searchGitlabProjects, syncGitlab, syncGitlabReviews, unbindGitlabRepo,
   type GlDiffFile, type GlLink, type GlMessage, type GlMr, type GlProject,
 } from './api';
 import { Markdown } from './markdown';
@@ -15,12 +15,24 @@ const timeText = (ts: number) => new Date(ts).toLocaleString('zh-CN', { hour12: 
 export function GitLabPage({
   onToast,
   conversation,
+  conversations = [],
+  workspaceDir = '',
+  onPickCodeDir,
+  onTaskCreated,
   tick = 0,
   onUnread,
   onOpenConversation,
 }: {
   onToast: (msg: string) => void;
   conversation: { id: string; title: string } | null;
+  /** 所有会话（用来显示仓库绑定在哪个会话） */
+  conversations?: Array<{ id: string; title: string }>;
+  /** 当前会话绑定的本地代码目录（可选） */
+  workspaceDir?: string;
+  /** 选择本地代码目录绑定到当前会话 */
+  onPickCodeDir?: () => void;
+  /** GitLab 审查通知生成任务后：让 App 负责派发执行 */
+  onTaskCreated?: (r: { task: Task; conversationId: string | null; assigneeId: string | null }) => void;
   tick?: number;
   onUnread?: (n: number) => void;
   onOpenConversation?: (conversationId: string) => void;
@@ -31,6 +43,9 @@ export function GitLabPage({
   const [activeMsg, setActiveMsg] = useState<string | null>(null);
 
   const [link, setLink] = useState<GlLink | null>(null);
+  const [allLinks, setAllLinks] = useState<GlLink[]>([]);
+  /** 当前在「分支与提交 / MR」里查看的仓库（默认当前会话绑定的仓库，也可切到其它已绑定仓库） */
+  const [viewProjectId, setViewProjectId] = useState('');
   const [search, setSearch] = useState('');
   const [projects, setProjects] = useState<GlProject[]>([]);
 
@@ -40,6 +55,8 @@ export function GitLabPage({
 
   const [mrs, setMrs] = useState<GlMr[]>([]);
   const [mr, setMr] = useState<{ mr: GlMr; files: GlDiffFile[] } | null>(null);
+  /** 当前打开的 MR 属于哪个项目（通知里可能点击的是别的已绑定仓库的 MR） */
+  const [mrProjectId, setMrProjectId] = useState('');
   const [report, setReport] = useState('');
   const [reportMeta, setReportMeta] = useState('');
   const [tasks, setTasks] = useState<Task[]>([]);
@@ -72,7 +89,11 @@ export function GitLabPage({
         setMessages(again);
         unreadRef.current?.(again.filter((m) => m.unread).length);
       }
-      if (conversation) setLink(await fetchGitlabLink(conversation.id).catch(() => null));
+      const lk = conversation ? await fetchGitlabLink(conversation.id).catch(() => null) : null;
+      setLink(lk);
+      const linksAll = await fetchGitlabLinks().catch(() => [] as GlLink[]);
+      setAllLinks(linksAll);
+      setViewProjectId((prev) => (lk ? lk.projectId : (linksAll.some((l) => l.projectId === prev) ? prev : (linksAll[0]?.projectId ?? ''))));
       const [ts, ag] = await Promise.all([
         fetchTasks().catch(() => [] as Task[]),
         fetchAgents().catch(() => [] as Agent[]),
@@ -98,26 +119,38 @@ export function GitLabPage({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tick]);
 
+  const viewProject = useMemo(
+    () => allLinks.find((l) => l.projectId === viewProjectId) ?? (link && link.projectId === viewProjectId ? link : null),
+    [allLinks, link, viewProjectId],
+  );
+
   useEffect(() => {
-    if (!link) {
+    if (!viewProject) {
       setBranches([]);
       setCommits([]);
       setMrs([]);
       return;
     }
+    let cancelled = false;
     void (async () => {
       try {
-        const bs = await fetchGitlabBranches(link.projectId);
+        const bs = await fetchGitlabBranches(viewProject.projectId);
+        if (cancelled) return;
         setBranches(bs);
-        const ref = link.branch || bs.find((b) => b.default)?.name || bs[0]?.name || '';
+        const ref = viewProject.branch || bs.find((b) => b.default)?.name || bs[0]?.name || '';
         setBranch(ref);
-        if (ref) setCommits(await fetchGitlabCommits(link.projectId, ref));
-        setMrs(await fetchGitlabMrs(link.projectId, 'opened'));
+        if (ref) {
+          const cs = await fetchGitlabCommits(viewProject.projectId, ref);
+          if (!cancelled) setCommits(cs);
+        }
+        const list = await fetchGitlabMrs(viewProject.projectId, 'opened');
+        if (!cancelled) setMrs(list);
       } catch (e) {
-        onToast(String((e as Error).message ?? e));
+        if (!cancelled) onToast(String((e as Error).message ?? e));
       }
     })();
-  }, [link, onToast]);
+    return () => { cancelled = true; };
+  }, [viewProject?.projectId, viewProject?.branch, onToast]);
 
   const unread = useMemo(() => messages.filter((m) => m.unread).length, [messages]);
   const active = messages.find((m) => m.id === activeMsg) ?? null;
@@ -147,8 +180,8 @@ export function GitLabPage({
 
   function openTaskDialog(m: GlMessage) {
     const meta = (m.meta ?? {}) as Record<string, unknown>;
-    const convId = (meta.taskConversationId as string)
-      || (link && link.projectId === m.projectId ? link.conversationId : conversation?.id ?? null);
+    const convId = (link && link.projectId === m.projectId ? link.conversationId : (meta.taskConversationId as string))
+      || (conversation?.id ?? null);
     const isBlock = String(m.result || '').toUpperCase() === 'BLOCK';
     const label = (m.title || '').replace(/^AI 审查\s*·\s*/, '');
     setTaskDialog({
@@ -186,7 +219,10 @@ export function GitLabPage({
         : x)));
       setTasks(await fetchTasks().catch(() => tasks));
       setTaskDialog(null);
-      onToast('已生成任务，可在任务列表或会话任务气泡里看到');
+      onTaskCreated?.(r);
+      onToast(r.assigneeId
+        ? '已生成任务并派发给智能体开始执行，可在任务列表或智能体私聊里查看'
+        : '已生成任务，可在任务列表或会话任务气泡里看到');
     } catch (e) {
       setTaskDialog({ ...d, busy: false });
       onToast(String((e as Error).message ?? e));
@@ -202,6 +238,9 @@ export function GitLabPage({
     try {
       const r = await bindGitlabRepo(conversation.id, p.id);
       setLink(r.link);
+      setMr(null);
+      setMrProjectId(r.link.projectId);
+      setReport('');
       onToast(`已绑定 ${p.path} 到「${conversation.title}」`);
       setTab('commits');
     } catch (e) {
@@ -221,15 +260,17 @@ export function GitLabPage({
     }
   }
 
-  async function openMr(item: GlMr) {
-    if (!link) {
+  async function openMr(item: GlMr, projectId?: string) {
+    const pid = projectId || viewProjectId || link?.projectId || '';
+    if (!pid) {
       onToast('先在「仓库绑定」里把仓库绑定到当前会话');
       return;
     }
     setBusy(`mr:${item.iid}`);
     setReport('');
     try {
-      setMr(await fetchGitlabMr(link.projectId, item.iid));
+      setMr(await fetchGitlabMr(pid, item.iid));
+      setMrProjectId(pid);
     } catch (e) {
       onToast(String((e as Error).message ?? e));
     } finally {
@@ -238,11 +279,12 @@ export function GitLabPage({
   }
 
   async function runReview() {
-    if (!link || !mr) return;
+    const pid = mrProjectId || link?.projectId || '';
+    if (!pid || !mr) return;
     setBusy('review');
     setReport('');
     try {
-      const r = await reviewGitlabMr({ projectId: link.projectId, iid: mr.mr.iid });
+      const r = await reviewGitlabMr({ projectId: pid, iid: mr.mr.iid });
       setReport(r.report);
       setReportMeta(`${r.model} · ${r.files} 个文件${r.posted ? ' · 已回写评论' : ''}`);
       onToast(r.posted ? '审查完成，已回写到 GitLab' : '审查完成');
@@ -255,11 +297,12 @@ export function GitLabPage({
   }
 
   async function sendStatus(state: 'success' | 'failed') {
-    if (!link || !mr) return;
+    const pid = mrProjectId || link?.projectId || '';
+    if (!pid || !mr) return;
     setBusy(`status:${state}`);
     try {
       await postGitlabMrStatus({
-        projectId: link.projectId,
+        projectId: pid,
         iid: mr.mr.iid,
         state,
         name: 'sbot-test',
@@ -349,13 +392,25 @@ export function GitLabPage({
                 <div className="gl-detail-head">
                   <h3>{active.title}</h3>
                   <div className="gl-detail-actions">
-                    {active.mrIid && link && active.projectId === link.projectId && (
+                    {active.mrIid && active.projectId && (
                       <button
                         className="btn"
                         onClick={() => {
                           setTab('mr');
-                          const found = mrs.find((m) => m.iid === active.mrIid);
+                          const found = link && link.projectId === active.projectId ? mrs.find((m) => m.iid === active.mrIid) : null;
                           if (found) void openMr(found);
+                          else void openMr({
+                            iid: active.mrIid!,
+                            title: active.title,
+                            state: 'opened',
+                            author: '',
+                            sourceBranch: String((active.meta as Record<string, unknown> | undefined)?.sourceBranch ?? ''),
+                            targetBranch: String((active.meta as Record<string, unknown> | undefined)?.targetBranch ?? ''),
+                            webUrl: active.url,
+                            updatedAt: '',
+                            sha: String((active.meta as Record<string, unknown> | undefined)?.sha ?? ''),
+                            draft: false,
+                          }, active.projectId);
                         }}
                       >
                         查看 MR 变更
@@ -390,13 +445,25 @@ export function GitLabPage({
                     ) : (
                       <button className="btn primary" onClick={() => openTaskDialog(active)}>生成任务</button>
                     )}
-                    {active.mrIid && link && active.projectId === link.projectId && (
+                    {active.mrIid && active.projectId && (
                       <button
                         className="btn"
                         onClick={() => {
                           setTab('mr');
-                          const found = mrs.find((m) => m.iid === active.mrIid);
+                          const found = link && link.projectId === active.projectId ? mrs.find((m) => m.iid === active.mrIid) : null;
                           if (found) void openMr(found);
+                          else void openMr({
+                            iid: active.mrIid!,
+                            title: active.title,
+                            state: 'opened',
+                            author: '',
+                            sourceBranch: String((active.meta as Record<string, unknown> | undefined)?.sourceBranch ?? ''),
+                            targetBranch: String((active.meta as Record<string, unknown> | undefined)?.targetBranch ?? ''),
+                            webUrl: active.url,
+                            updatedAt: '',
+                            sha: String((active.meta as Record<string, unknown> | undefined)?.sha ?? ''),
+                            draft: false,
+                          }, active.projectId);
                         }}
                       >
                         查看 MR 变更
@@ -420,7 +487,88 @@ export function GitLabPage({
             <div className="gl-link">
               <b>{link.projectPath}</b>
               <span>分支 {link.branch || '默认'}</span>
-              <button className="btn" onClick={() => { void bindGitlabRepo(conversation!.id, link.projectPath).catch(() => null); }} hidden></button>
+              <span style={{ marginLeft: 'auto' }}>绑定在「{conversation?.title ?? '当前会话'}」</span>
+              <button
+                className="btn"
+                onClick={async () => {
+                  if (!conversation) return;
+                  try {
+                    await unbindGitlabRepo(conversation.id);
+                    setLink(null);
+                    setMr(null);
+                    setMrProjectId('');
+                    setBranches([]);
+                    setCommits([]);
+                    setMrs([]);
+                    setViewProjectId('');
+                    setAllLinks((prev) => prev.filter((l) => l.conversationId !== conversation.id));
+                    onToast(`已解绑仓库 ${link.projectPath}`);
+                  } catch (e) {
+                    onToast(String((e as Error).message ?? e));
+                  }
+                }}
+              >
+                解绑
+              </button>
+            </div>
+          )}
+          {conversation && (
+            <div className="gl-link" style={{ background: 'transparent', borderColor: 'var(--border-soft)' }}>
+              <b>本地代码目录</b>
+              <span>{workspaceDir ? workspaceDir : '当前会话还没绑定本地代码目录'}</span>
+              {onPickCodeDir && (
+                <button className="btn" style={{ marginLeft: 'auto' }} onClick={onPickCodeDir}>
+                  {workspaceDir ? '换一个目录' : '选择本地目录'}
+                </button>
+              )}
+            </div>
+          )}
+          {allLinks.length > 0 && (
+            <div className="gl-projects">
+              <div className="sub" style={{ margin: '2px 0 2px' }}>所有已绑定仓库（{allLinks.length}）</div>
+              {allLinks.map((l) => (
+                <div key={l.conversationId} className={`gl-project ${l.projectId === viewProjectId ? 'on' : ''}`}>
+                  <div>
+                    <b>{l.projectPath}</b>
+                    <span>
+                      分支 {l.branch || '默认'} · 会话「{conversations.find((c) => c.id === l.conversationId)?.title ?? l.conversationId}」
+                    </span>
+                  </div>
+                  <div style={{ display: 'flex', gap: 6 }}>
+                    <button
+                      className="btn"
+                      onClick={() => {
+                        setViewProjectId(l.projectId);
+                        setMr(null);
+                        setReport('');
+                        setTab('mr');
+                      }}
+                    >
+                      查看 MR
+                    </button>
+                    <button
+                      className="btn"
+                      onClick={async () => {
+                        try {
+                          await unbindGitlabRepo(l.conversationId);
+                          setAllLinks((prev) => prev.filter((x) => x.conversationId !== l.conversationId));
+                          if (conversation?.id === l.conversationId) setLink(null);
+                          if (viewProjectId === l.projectId) {
+                            setViewProjectId('');
+                            setMr(null);
+                            setReport('');
+                          }
+                          onToast(`已解绑 ${l.projectPath}`);
+                        } catch (e) {
+                          onToast(String((e as Error).message ?? e));
+                        }
+                      }}
+                    >
+                      解绑
+                    </button>
+                  </div>
+                </div>
+              ))}
             </div>
           )}
           <div className="gl-search">
@@ -451,7 +599,18 @@ export function GitLabPage({
 
       {tab === 'commits' && (
         <div className="gl-commits">
-          {!link ? <div className="mt-empty">先绑定一个仓库</div> : (
+          {allLinks.length > 1 && (
+            <div className="gl-branch" style={{ marginBottom: 8 }}>
+              <select
+                className="input"
+                value={viewProjectId}
+                onChange={(e) => { setViewProjectId(e.target.value); setMr(null); setReport(''); }}
+              >
+                {allLinks.map((l) => <option key={l.conversationId} value={l.projectId}>{l.projectPath}</option>)}
+              </select>
+            </div>
+          )}
+          {!viewProject ? <div className="mt-empty">先绑定一个仓库</div> : (
             <>
               <div className="gl-branch">
                 <select className="input" value={branch} onChange={(e) => void pickBranch(e.target.value)}>
@@ -476,7 +635,17 @@ export function GitLabPage({
       {tab === 'mr' && (
         <div className="gl-split">
           <div className="gl-list">
-            {!link && <div className="mt-empty">先绑定一个仓库</div>}
+            {allLinks.length > 1 && (
+              <select
+                className="input"
+                style={{ marginBottom: 8 }}
+                value={viewProjectId}
+                onChange={(e) => { setViewProjectId(e.target.value); setMr(null); setReport(''); }}
+              >
+                {allLinks.map((l) => <option key={l.conversationId} value={l.projectId}>{l.projectPath}</option>)}
+              </select>
+            )}
+            {!viewProject && <div className="mt-empty">先绑定一个仓库</div>}
             {mrs.map((m) => (
               <button key={m.iid} className={`gl-item ${mr?.mr.iid === m.iid ? 'on' : ''}`} onClick={() => void openMr(m)}>
                 <span className="gl-kind">!{m.iid}</span>
@@ -486,7 +655,7 @@ export function GitLabPage({
                 </span>
               </button>
             ))}
-            {link && mrs.length === 0 && <div className="mt-empty">没有打开的 MR</div>}
+            {viewProject && mrs.length === 0 && <div className="mt-empty">没有打开的 MR</div>}
           </div>
           <div className="gl-detail">
             {!mr ? <div className="mt-empty">选一个 MR 查看变更</div> : (
@@ -519,7 +688,7 @@ export function GitLabPage({
                 {report && (
                   <div className="gl-report">
                     <div className="gl-report-head">审查报告 <span>{reportMeta}</span></div>
-                    <pre className="gl-body">{report}</pre>
+                    <div className="gl-markdown gl-review-md"><Markdown text={report} /></div>
                   </div>
                 )}
               </>

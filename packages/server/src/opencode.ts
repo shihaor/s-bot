@@ -1613,13 +1613,15 @@ export async function* runAgent(input: RunInput): AsyncGenerator<OpencodeEvent> 
               await client.permission.reply({ sessionID: sessionId, requestID, decision: 'always' });
             } catch { /* 请求可能已超时 */ }
           } else {
+            // 先登记等待再发事件：用户如果秒回审批，也能立刻命中
+            const decisionPromise = waitPermission(sessionId, requestID);
             yield {
               type: 'permission',
               requestID,
               action: String(raw.data.action),
               resources: Array.isArray(raw.data.resources) ? raw.data.resources.map(String) : [],
             };
-            const decision = await waitPermission(sessionId, requestID);
+            const decision = await decisionPromise;
             try {
               await client.permission.reply({ sessionID: sessionId, requestID, decision });
             } catch { /* 请求可能已超时 */ }
@@ -1651,16 +1653,33 @@ export async function* runAgent(input: RunInput): AsyncGenerator<OpencodeEvent> 
           const form = raw.data?.form;
           if (form?.id) {
             const formID = String(form.id);
+            // 先登记等待再发事件：界面弹出后用户可能很快选完提交，
+            // 如果这时 waitForm 还没登记，答案会被丢掉，执行就永远卡在“正在提问”
+            const answerPromise = waitForm(sessionId, formID, form);
             yield {
               type: 'form',
               formID,
               title: String(form.title ?? ''),
               fields: Array.isArray(form.fields) ? form.fields : [],
             };
-            const answer = await waitForm(sessionId, formID, form);
+            const answer = await answerPromise;
+            let replied = false;
             try {
               await client.session.form.reply({ sessionID: sessionId, formID, answer });
-            } catch { /* 表单可能已被处理 */ }
+              replied = true;
+            } catch (e1) {
+              try {
+                await new Promise((r) => setTimeout(r, 600));
+                await client.session.form.reply({ sessionID: sessionId, formID, answer });
+                replied = true;
+              } catch (e2) {
+                console.error('[sbot] 提交提问答案失败：', String((e2 as Error)?.message ?? e2 ?? e1));
+              }
+            }
+            if (!replied) {
+              yield { type: 'error', message: '提交提问答案失败，请重新发起或重试' };
+              return;
+            }
           }
           break;
         }

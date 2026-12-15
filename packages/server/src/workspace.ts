@@ -72,6 +72,16 @@ export function ensureGitBaseline(workTree: string): Promise<string> {
   return job;
 }
 
+/** 重新以当前目录状态作为改动基线（重新绑定同一目录时用，避免改动视图停留在很久以前的快照） */
+export async function refreshGitBaseline(workTree: string): Promise<string> {
+  const key = resolve(workTree);
+  const running = baselineJobs.get(key);
+  if (running) { try { await running; } catch { /* ignore */ } }
+  const repo = repoDirFor(key);
+  try { rmSync(repo, { recursive: true, force: true }); } catch { /* ignore */ }
+  return ensureGitBaseline(key);
+}
+
 async function createBaseline(workTree: string): Promise<string> {
   const repo = repoDirFor(workTree);
   try {

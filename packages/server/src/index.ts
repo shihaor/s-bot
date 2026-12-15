@@ -137,7 +137,7 @@ import { getLanIdentity, getLanPeers, registerPeer, setLanIdentity, setLanPaused
 import { reporterStatus, reportToCenter, startReporter } from './sbotCenter.js';
 import { browserToolkitInfo, ensureBrowserMcpStarted, openBrowserDir } from './browserMcp.js';
 import { browserKitInstallState, browserKitStatus, installBrowserKit } from './browserKit.js';
-import { ensureGitBaseline, listTree, originalFile, readWorkspaceFile, safeRel, workspaceChanges } from './workspace.js';
+import { ensureGitBaseline, listTree, originalFile, readWorkspaceFile, refreshGitBaseline, safeRel, workspaceChanges } from './workspace.js';
 import {
   diffToPrompt, extractReviewNote, getMr, getMrDiff, getProject, gitlabConfigured, listBranches, listCommits,
   listMrNotes, listMrs, postMrNote, searchProjects, setCommitStatus,
@@ -640,8 +640,9 @@ app.post('/api/forms/:formID', async (c) => {
   if (ok) {
     pendingForms.delete(c.req.param('formID'));
     broadcast('form.resolved', { formID: c.req.param('formID') });
+    return c.json({ ok: true });
   }
-  return c.json({ ok });
+  return c.json({ ok: false, error: '这个提问已失效或已回答，请等待智能体重新提问' }, 404);
 });
 
 /** 还没处理的提问 / 审批：前端启动或重连时补拉，避免弹窗丢失 */
@@ -6155,7 +6156,8 @@ app.post('/api/conversations/:id/workspace', async (c) => {
   setConversationWorkspaceDir(id, dir);
   // 换目录后必须重新开引擎会话，否则智能体还在旧目录里干活
   const reset = resetAgentSessions(id);
-  await ensureGitBaseline(dir);
+  // 重新绑定同一目录时也重建基线：改动视图从绑定这一刻开始算
+  await refreshGitBaseline(dir);
   broadcast('conversations', { action: 'update', conversationId: id });
   return c.json({ data: { dir, external: true, resetSessions: reset } }, 201);
 });

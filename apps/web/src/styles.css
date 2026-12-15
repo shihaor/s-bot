@@ -2085,3 +2085,9 @@ html { transition: background-color 0.16s ease, color 0.16s ease; }
 /* 消息转发到 Mattermost */
 .bubble-wrap .copy-btn.mm-fwd-btn { right: 48px; }
 .mm-forward-sheet { width: min(620px, 94vw); }
+
+/* GitLab MR 审查报告：Markdown 预览 */
+.gl-markdown.gl-review-md { border-top: 0; padding-top: 0; max-height: none; overflow: visible; }
+.gl-review-md h1 { font-size: 15px; }
+.gl-review-md h2 { font-size: 14px; margin-top: 14px; }
+.gl-review-md h3 { font-size: 13px; margin-top: 12px; }
