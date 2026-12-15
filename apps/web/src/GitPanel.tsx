@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   createGitlabMr, fetchGitBranches, fetchGitCachedDiff, fetchGitCommitDetail, fetchGitConflictFile, fetchGitFileDiff, fetchGitLog,
   fetchGitStatus, fetchGitlabBranches, fetchGitlabLinks, fetchGitlabStatus,
@@ -125,6 +126,7 @@ export function GitPanel({
   const [mrBusy, setMrBusy] = useState(false);
   const [mrError, setMrError] = useState('');
   const [mrResult, setMrResult] = useState<GitlabCreatedMr | null>(null);
+  const [pathCopied, setPathCopied] = useState(false);
 
   const refresh = useCallback(async (silent = false) => {
     try {
@@ -677,11 +679,13 @@ export function GitPanel({
 
   const staged = st ? st.files.filter((f) => f.staged) : [];
   const blocked = !!busy || running || !!st?.merging || !!conflictBusy;
+  /** 有任意 Git 操作进行中：禁用关闭面板/弹窗，防止中途关掉导致状态不同步 */
+  const operationBusy = !!busy || fetching || !!conflictBusy || !!branchBusy || mrBusy || hunkBusy !== null || fileDiffBusy || cachedBusy;
   const branchText = st?.branch || '';
   const dark = document.documentElement.dataset.theme !== 'light';
 
-  return (
-    <div className="overlay git-overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
+  return createPortal(
+    <div className="overlay git-overlay" onMouseDown={(e) => { if (e.target === e.currentTarget && !operationBusy) onClose(); }}>
       <div className="sheet git-sheet">
         <div className="sheet-head git-head">
           <div className="git-head-main">
@@ -716,11 +720,34 @@ export function GitPanel({
                 去 MR 页
               </button>
             )}
+            {st?.isGit && st.root && (
+              <>
+                <button
+                  className="btn"
+                  title={`在文件管理器中打开仓库目录：${st.root}`}
+                  onClick={() => { void revealFile(st.root).catch((e) => setError(String((e as Error).message ?? e))); }}
+                >
+                  在文件夹中打开
+                </button>
+                <button
+                  className="btn"
+                  title={`复制仓库路径：${st.root}`}
+                  onClick={() => {
+                    void navigator.clipboard.writeText(st.root).then(() => {
+                      setPathCopied(true);
+                      window.setTimeout(() => setPathCopied(false), 1500);
+                    }).catch(() => setError('复制路径失败'));
+                  }}
+                >
+                  {pathCopied ? '已复制路径' : '复制仓库路径'}
+                </button>
+              </>
+            )}
             <button className="btn" disabled={!!busy || running || fetching} title="执行 git fetch --prune 并刷新状态（已禁用交互式认证提示）" onClick={() => void doFetch(false)}>
               {fetching ? '获取远程中…' : '刷新并 Fetch'}
             </button>
             <button className="btn" disabled={!!busy || fetching} onClick={() => void refresh()}>刷新</button>
-            <button className="btn" onClick={onClose}>关闭</button>
+            <button className="btn" disabled={operationBusy} onClick={onClose}>关闭</button>
           </div>
         </div>
 
@@ -1054,7 +1081,13 @@ export function GitPanel({
                 </button>
               </div>
               <div className="git-actions">
-                <button className="btn" onClick={() => { setFileDiffTarget(null); setFileDiff(null); }}>关闭</button>
+                <button
+                  className="btn"
+                  disabled={fileDiffBusy || hunkBusy !== null || running}
+                  onClick={() => { setFileDiffTarget(null); setFileDiff(null); }}
+                >
+                  关闭
+                </button>
               </div>
             </div>
             <div className="git-diff-body">
@@ -1127,7 +1160,7 @@ export function GitPanel({
                 {copied ? '已复制' : '复制 diff'}
               </button>
               <span style={{ flex: 1 }} />
-              <button className="btn" onClick={() => setCachedOpen(false)}>关闭</button>
+              <button className="btn" disabled={cachedBusy} onClick={() => setCachedOpen(false)}>关闭</button>
             </div>
           </div>
         </div>
@@ -1192,7 +1225,7 @@ export function GitPanel({
             </div>
             <div className="sheet-foot">
               <span style={{ flex: 1 }} />
-              <button className="btn" onClick={() => setBranchesOpen(false)}>关闭</button>
+              <button className="btn" disabled={!!branchBusy} onClick={() => setBranchesOpen(false)}>关闭</button>
             </div>
           </div>
         </div>
@@ -1249,7 +1282,7 @@ export function GitPanel({
               )}
             </div>
             <div className="sheet-foot">
-              <button className="btn" onClick={() => setMrOpen(false)}>{mrResult ? '关闭' : '取消'}</button>
+              <button className="btn" disabled={mrBusy} onClick={() => setMrOpen(false)}>{mrResult ? '关闭' : '取消'}</button>
               <span style={{ flex: 1 }} />
               {mrResult ? (
                 onOpenGitLab && (
@@ -1270,6 +1303,7 @@ export function GitPanel({
           </div>
         </div>
       )}
-    </div>
+    </div>,
+    document.body,
   );
 }

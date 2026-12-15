@@ -2245,3 +2245,8 @@ html { transition: background-color 0.16s ease, color 0.16s ease; }
 .gl-markdown .md-file-ref { font-size: 11.5px; }
 .code-line-hl { background: rgba(91,140,255,0.18); }
 .git-mr-sheet { width: min(620px, 94vw); }
+
+/* Git 面板头部按钮自适应 + 弹窗挂到 body 后布局 */
+.git-head-main { flex: 1; min-width: 0; }
+.git-head-actions { flex-wrap: wrap; justify-content: flex-end; }
+.git-remote { max-width: 100%; }

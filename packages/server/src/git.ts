@@ -142,12 +142,12 @@ export interface GitStatus {
 
 async function resolveRoot(dir: string): Promise<{ root: string; ok: boolean; error?: string }> {
   if (!dir || !existsSync(dir) || !statSync(dir).isDirectory()) return { root: '', ok: false, error: '目录不存在' };
-  const r = await runGit(dir, ['rev-parse', '--is-inside-work-tree']);
-  if (!r.ok || r.out.split(/\r?\n/)[0]?.trim() !== 'true') {
+  const r = await runGit(dir, ['rev-parse', '--is-inside-work-tree', '--show-toplevel']);
+  const lines = r.out.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+  if (!r.ok || lines[0] !== 'true') {
     return { root: '', ok: false, error: '不是 Git 仓库' };
   }
-  const top = await runGit(dir, ['rev-parse', '--show-toplevel']);
-  const root = top.ok ? (top.out.split(/\r?\n/)[0] || '').trim() : dir;
+  const root = lines[1] || dir;
   const bound = resolve(dir);
   const realRoot = resolve(root || dir);
   const same = process.platform === 'win32'
@@ -211,40 +211,41 @@ export async function gitStatus(dir: string): Promise<GitStatus> {
   const { root, ok, error } = await resolveRoot(dir);
   if (!ok) return { ...empty, error: error ?? '不是 Git 仓库' };
 
-  const branchRef = await runGit(root, ['symbolic-ref', '--short', '-q', 'HEAD']);
+  // 并行跑互不依赖的 git 命令，减少 Windows 下多次 spawn 的等待时间
+  const [branchRef, shaRes, up, remotes, st, mergeHead, stashList] = await Promise.all([
+    runGit(root, ['symbolic-ref', '--short', '-q', 'HEAD']),
+    runGit(root, ['rev-parse', '--short', 'HEAD']),
+    runGit(root, ['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}']),
+    runGit(root, ['remote']),
+    runGit(root, ['status', '--porcelain', '-uall']),
+    runGit(root, ['rev-parse', '-q', '--verify', 'MERGE_HEAD']),
+    runGit(root, ['stash', 'list', '--format=%gd']),
+  ]);
   let branch = branchRef.out.split(/\r?\n/)[0]?.trim() ?? '';
   let detached = false;
   if (!branch) {
     detached = true;
-    const sha = await runGit(root, ['rev-parse', '--short', 'HEAD']);
-    branch = sha.ok ? `(detached ${sha.out.split(/\r?\n/)[0]?.trim()})` : '(无提交)';
+    branch = shaRes.ok ? `(detached ${shaRes.out.split(/\r?\n/)[0]?.trim()})` : '(无提交)';
   }
-  const up = await runGit(root, ['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}']);
   const upstream = up.ok ? (up.out.split(/\r?\n/)[0]?.trim() ?? '') : '';
-  let ahead = 0;
-  let behind = 0;
-  if (upstream) {
-    const cnt = await runGit(root, ['rev-list', '--left-right', '--count', 'HEAD...@{u}']);
-    if (cnt.ok) {
-      const [a, b] = cnt.out.trim().split(/\s+/);
-      ahead = Number(a) || 0;
-      behind = Number(b) || 0;
-    }
-  }
   let remoteName = '';
   let remoteUrl = '';
-  const remotes = await runGit(root, ['remote']);
   const names = remotes.out.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
-  if (names.length) {
-    remoteName = names.includes('origin') ? 'origin' : names[0]!;
-    const url = await runGit(root, ['remote', 'get-url', remoteName]);
-    remoteUrl = url.ok ? (url.out.split(/\r?\n/)[0]?.trim() ?? '') : '';
+  if (names.length) remoteName = names.includes('origin') ? 'origin' : names[0]!;
+  const [cnt, url] = await Promise.all([
+    upstream ? runGit(root, ['rev-list', '--left-right', '--count', 'HEAD...@{u}']) : Promise.resolve({ ok: false, out: '', code: 1 }),
+    remoteName ? runGit(root, ['remote', 'get-url', remoteName]) : Promise.resolve({ ok: false, out: '', code: 1 }),
+  ]);
+  let ahead = 0;
+  let behind = 0;
+  if (cnt.ok) {
+    const [a, b] = cnt.out.trim().split(/\s+/);
+    ahead = Number(a) || 0;
+    behind = Number(b) || 0;
   }
-  const st = await runGit(root, ['status', '--porcelain', '-uall']);
+  if (url.ok) remoteUrl = url.out.split(/\r?\n/)[0]?.trim() ?? '';
   const files = st.ok ? parsePorcelain(st.out) : [];
-  const mergeHead = await runGit(root, ['rev-parse', '-q', '--verify', 'MERGE_HEAD']);
   const conflicts = files.filter((f) => f.status === 'conflict').map((f) => f.path);
-  const stashList = await runGit(root, ['stash', 'list', '--format=%gd']);
   const stashCount = stashList.ok ? stashList.out.split(/\r?\n/).filter((l) => l.trim()).length : 0;
   return {
     isGit: true,
@@ -840,12 +841,12 @@ export interface GitBranch {
 export async function gitBranches(dir: string): Promise<{ isGit: boolean; branches: GitBranch[]; error?: string }> {
   const { root, ok, error } = await resolveRoot(dir);
   if (!ok) return { isGit: false, branches: [], error: error ?? '不是 Git 仓库' };
-  const r = await runGit(root, ['branch', '--format=%(HEAD)%00%(refname:short)%00%(upstream:short)']);
+  const r = await runGit(root, ['for-each-ref', '--sort=refname', '--format=%(HEAD)%00%(refname:short)%00%(upstream:short)', 'refs/heads']);
   if (!r.ok) return { isGit: true, branches: [], error: r.out || '读取分支失败' };
   const branches: GitBranch[] = r.out.split(/\r?\n/).map((line) => {
     const [head, name, upstream] = line.split('\x00');
     return { name: (name ?? '').trim(), current: (head ?? '').trim() === '*', upstream: (upstream ?? '').trim() };
-  }).filter((b) => b.name);
+  }).filter((b) => b.name && !/^\(|^HEAD$/.test(b.name));
   return { isGit: true, branches };
 }
 
