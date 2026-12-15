@@ -7,14 +7,18 @@ import type { ReactNode } from 'react';
  */
 
 const INLINE_RE = /(\*\*[^*]+\*\*|\*[^*\n]+\*|`[^`]+`|~~[^~\n]+~~|\[[^\]]+\]\([^)\s]+\)|\[\d+\])/g;
-const FILE_REF_SOURCE = '([A-Za-z0-9_\\u4e00-\\u9fa5][A-Za-z0-9_\\u4e00-\\u9fa5./\\\\-]*\\.[A-Za-z0-9]{1,12}):(\\d+)(?:-(\\d+))?';
+const FILE_REF_SOURCE = '([A-Za-z0-9_\\u4e00-\\u9fa5][A-Za-z0-9_\\u4e00-\\u9fa5./\\\\-]*\\.[A-Za-z0-9]{1,12})(?::(\\d+)(?:-(\\d+))?|#L(\\d+)(?:-L(\\d+))?| \\((?:line|L)\\s*(\\d+)\\))';
 type FileRefHandler = (file: string, line: number) => void;
+
+function fileRefLine(m: RegExpMatchArray): number {
+  return Number(m[2] ?? m[4] ?? m[6] ?? 0) || 1;
+}
 
 function fullFileRef(text: string): { file: string; line: number } | null {
   const re = new RegExp(`^${FILE_REF_SOURCE}$`);
   const m = text.match(re);
   if (!m) return null;
-  return { file: m[1]!, line: Number(m[2]) || 1 };
+  return { file: m[1]!, line: fileRefLine(m) };
 }
 
 function renderPlainWithFileRefs(text: string, keyBase: string, onFileRef?: FileRefHandler): ReactNode[] {
@@ -32,7 +36,7 @@ function renderPlainWithFileRefs(text: string, keyBase: string, onFileRef?: File
     // 跳过 URL 主机:端口（http://host:8080/...）这类误匹配
     if (before.endsWith('://') || next === '/') continue;
     const file = m[1]!;
-    const line = Number(m[2]) || 1;
+    const line = fileRefLine(m);
     out.push(
       <button
         key={`${keyBase}-f${n++}`}

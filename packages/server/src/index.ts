@@ -139,12 +139,12 @@ import { browserToolkitInfo, ensureBrowserMcpStarted, openBrowserDir } from './b
 import { browserKitInstallState, browserKitStatus, installBrowserKit } from './browserKit.js';
 import { ensureGitBaseline, listTree, originalFile, readWorkspaceFile, refreshGitBaseline, safeRel, workspaceChanges } from './workspace.js';
 import {
-  gitBranches, gitCachedDiff, gitCommit, gitCommitDetail, gitConflictFile, gitCreateBranch, gitDiscardFile, gitFetch,
+  cancelGitNetwork, gitBranches, gitCachedDiff, gitCommit, gitCommitDetail, gitConflictFile, gitCreateBranch, gitDiscardFile, gitFetch,
   gitFileDiff, gitLog, gitMarkResolved, gitMergeAbort, gitMergeContinue, gitPull, gitPush, gitResolveConflict,
-  gitStage, gitStageHunks, gitStashPop, gitStashSave, gitStatus, gitSwitchBranch, gitUndoLastCommit,
+  gitStage, gitStageHunks, gitStashDrop, gitStashFinish, gitStashList, gitStashPop, gitStashSave, gitStatus, gitSwitchBranch, gitUndoLastCommit,
 } from './git.js';
 import {
-  diffToPrompt, createMr, extractReviewNote, getMr, getMrDiff, getProject, gitlabConfigured, listBranches, listCommits,
+  diffToPrompt, createMr, extractReviewNote, getMr, getMrDiff, getProject, gitlabConfigured, listBranches, listCommits, listProjectMembers,
   listMrNotes, listMrs, postMrNote, searchProjects, setCommitStatus,
 } from './gitlab.js';
 import { manifestFromAgent, manifestToPrompt, manifestToYaml, parseManifest, type AgentManifest } from './agentSchema.js';
@@ -680,6 +680,8 @@ app.patch('/api/settings', async (c) => {
     mattermostToken: typeof b?.mattermostToken === 'string' ? b.mattermostToken.trim() : undefined,
     mattermostChannelId: typeof b?.mattermostChannelId === 'string' ? b.mattermostChannelId.trim() : undefined,
     mattermostChannelName: typeof b?.mattermostChannelName === 'string' ? b.mattermostChannelName.trim() : undefined,
+    gitCredentialUsername: typeof b?.gitCredentialUsername === 'string' ? b.gitCredentialUsername.trim() : undefined,
+    gitCredentialToken: typeof b?.gitCredentialToken === 'string' ? b.gitCredentialToken.trim() : undefined,
     sbotCenterUrl: typeof b?.sbotCenterUrl === 'string' ? b.sbotCenterUrl.trim() : undefined,
     sbotSharedSkills: Array.isArray(b?.sbotSharedSkills) ? b.sbotSharedSkills.map(String) : undefined,
     browserEnabled: typeof b?.browserEnabled === 'boolean' ? b.browserEnabled : undefined,
@@ -5872,6 +5874,17 @@ app.get('/api/gitlab/mr', async (c) => {
 });
 
 /** MR 自动审查：模型读 diff 出报告，可选择回写评论 */
+/** 项目成员列表（创建 MR 指派用） */
+app.get('/api/gitlab/members', async (c) => {
+  const projectId = String(c.req.query('projectId') ?? '').trim();
+  if (!projectId) return c.json({ error: 'projectId required' }, 400);
+  try {
+    return c.json({ data: await listProjectMembers(projectId) });
+  } catch (e) {
+    return c.json({ error: String((e as Error).message ?? e) }, 502);
+  }
+});
+
 /** 从源分支创建 Merge Request */
 app.post('/api/gitlab/mr/create', async (c) => {
   const b = await c.req.json().catch(() => ({} as any));
@@ -5883,8 +5896,13 @@ app.post('/api/gitlab/mr/create', async (c) => {
   if (!projectId || !sourceBranch || !targetBranch) return c.json({ error: 'projectId / sourceBranch / targetBranch required' }, 400);
   if (!title) return c.json({ error: '请填写 MR 标题' }, 400);
   if (sourceBranch === targetBranch) return c.json({ error: '源分支和目标分支不能相同' }, 400);
+  const assigneeId = Number(b?.assigneeId) || null;
+  const labels = Array.isArray(b?.labels)
+    ? b.labels.map((s: unknown) => String(s).trim()).filter(Boolean)
+    : String(b?.labels ?? '').split(/[,，]/).map((s) => s.trim()).filter(Boolean);
+  const removeSourceBranch = b?.removeSourceBranch === true;
   try {
-    const mr = await createMr(projectId, { sourceBranch, targetBranch, title, description });
+    const mr = await createMr(projectId, { sourceBranch, targetBranch, title, description, assigneeId, labels, removeSourceBranch });
     broadcast('gitlab', { action: 'mr', iid: mr.iid });
     return c.json({ data: mr }, 201);
   } catch (e) {
@@ -6393,7 +6411,38 @@ app.post('/api/git/:conversationId/stash/pop', async (c) => {
   if (!dir) return c.json({ error: 'conversation not found' }, 404);
   const busy = gitBusyGuard(c.req.param('conversationId'));
   if (busy) return c.json({ data: busy });
-  return c.json({ data: await gitStashPop(dir) });
+  const b = await c.req.json().catch(() => ({} as any));
+  return c.json({ data: await gitStashPop(dir, typeof b?.ref === 'string' ? b.ref : undefined) });
+});
+
+app.get('/api/git/:conversationId/stash/list', async (c) => {
+  const dir = gitWorkspaceDir(c.req.param('conversationId'));
+  if (!dir) return c.json({ error: 'conversation not found' }, 404);
+  return c.json({ data: await gitStashList(dir) });
+});
+
+app.post('/api/git/:conversationId/stash/drop', async (c) => {
+  const dir = gitWorkspaceDir(c.req.param('conversationId'));
+  if (!dir) return c.json({ error: 'conversation not found' }, 404);
+  const busy = gitBusyGuard(c.req.param('conversationId'));
+  if (busy) return c.json({ data: busy });
+  const b = await c.req.json().catch(() => ({} as any));
+  return c.json({ data: await gitStashDrop(dir, String(b?.ref ?? '')) });
+});
+
+app.post('/api/git/:conversationId/stash/finish', async (c) => {
+  const dir = gitWorkspaceDir(c.req.param('conversationId'));
+  if (!dir) return c.json({ error: 'conversation not found' }, 404);
+  const busy = gitBusyGuard(c.req.param('conversationId'));
+  if (busy) return c.json({ data: busy });
+  const b = await c.req.json().catch(() => ({} as any));
+  return c.json({ data: await gitStashFinish(dir, typeof b?.ref === 'string' ? b.ref : undefined) });
+});
+
+app.post('/api/git/:conversationId/cancel', async (c) => {
+  const dir = gitWorkspaceDir(c.req.param('conversationId'));
+  if (!dir) return c.json({ error: 'conversation not found' }, 404);
+  return c.json({ data: { ok: true, cancelled: cancelGitNetwork(dir) } });
 });
 
 app.get('/api/git/:conversationId/branches', async (c) => {

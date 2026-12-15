@@ -1214,6 +1214,9 @@ export interface AppSettings {
   /** 默认转发频道（Mattermost channel id / 名称，方便下次直接发送） */
   mattermostChannelId: string;
   mattermostChannelName: string;
+  /** 本地 Git HTTPS 凭据（可选：替代系统凭据管理器，通过 GIT_ASKPASS 提供给 git） */
+  gitCredentialUsername: string;
+  gitCredentialToken: string;
   /** 技术组件中心地址（S-BOT 终端上报用，形如 http://10.201.2.38:8090/item） */
   sbotCenterUrl: string;
   /** 共享到技术组件中心的技能 id 列表 */
@@ -1299,6 +1302,8 @@ export function getSettings(): AppSettings {
     mattermostToken: map.mattermost_token ?? process.env.MATTERMOST_TOKEN ?? '',
     mattermostChannelId: map.mattermost_channel_id ?? '',
     mattermostChannelName: map.mattermost_channel_name ?? '',
+    gitCredentialUsername: map.git_credential_username ?? '',
+    gitCredentialToken: map.git_credential_token ?? '',
     sbotCenterUrl: map.sbot_center_url ?? '',
     sbotSharedSkills: sharedSkills,
     browserEnabled: map.browser_enabled === undefined
@@ -1330,6 +1335,8 @@ export function saveSettings(next: Partial<AppSettings>): void {
   if (next.mattermostToken !== undefined) stmt.run('mattermost_token', next.mattermostToken);
   if (next.mattermostChannelId !== undefined) stmt.run('mattermost_channel_id', next.mattermostChannelId);
   if (next.mattermostChannelName !== undefined) stmt.run('mattermost_channel_name', next.mattermostChannelName);
+  if (next.gitCredentialUsername !== undefined) stmt.run('git_credential_username', next.gitCredentialUsername);
+  if (next.gitCredentialToken !== undefined) stmt.run('git_credential_token', next.gitCredentialToken);
   if (next.sbotCenterUrl !== undefined) stmt.run('sbot_center_url', next.sbotCenterUrl);
   if (next.sbotSharedSkills !== undefined) stmt.run('sbot_shared_skills', JSON.stringify(next.sbotSharedSkills));
   if (next.browserEnabled !== undefined) stmt.run('browser_enabled', next.browserEnabled ? '1' : '0');

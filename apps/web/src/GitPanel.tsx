@@ -1,13 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
-  createGitlabMr, fetchGitBranches, fetchGitCachedDiff, fetchGitCommitDetail, fetchGitConflictFile, fetchGitFileDiff, fetchGitLog,
-  fetchGitStatus, fetchGitlabBranches, fetchGitlabLinks, fetchGitlabStatus,
+  cancelGitOperation, createGitlabMr, fetchGitBranches, fetchGitCachedDiff, fetchGitCommitDetail, fetchGitConflictFile, fetchGitFileDiff,
+  fetchGitLog, fetchGitStashList, fetchGitStatus, fetchGitlabBranches, fetchGitlabLinks, fetchGitlabMembers, fetchGitlabStatus,
   gitCommitChanges, gitCreateBranch, gitDiscardFile, gitFetchRepo, gitMarkConflictResolved, gitMergeAbort, gitMergeContinue,
-  gitPullRepo, gitPushRepo, gitResolveConflict, gitStageFile, gitStageHunks, gitStashPop, gitStashSave, gitSwitchBranch, gitUndoLastCommit,
+  gitPullRepo, gitPushRepo, gitResolveConflict, gitStageFile, gitStageHunks, gitStashDrop, gitStashFinish, gitStashPopRef, gitStashSave,
+  gitSwitchBranch, gitUndoLastCommit,
   openLocalFile, parseGitRemotePath, revealFile,
   type GitActionResult, type GitBranch, type GitCommitDetail, type GitCommitSummary, type GitConflictContent, type GitFileDiff,
-  type GitFileStatus, type GitStatus, type GitlabCreatedMr, type GlLink,
+  type GitFileStatus, type GitStatus, type GitlabCreatedMr, type GitlabMember, type GlLink,
 } from './api';
 import monaco, { languageOf, monacoTheme } from './monacoSetup';
 
@@ -122,26 +123,31 @@ export function GitPanel({
   /** 一键创建 MR 弹窗 */
   const [mrOpen, setMrOpen] = useState(false);
   const [mrTargets, setMrTargets] = useState<Array<{ name: string; default: boolean }>>([]);
-  const [mrForm, setMrForm] = useState({ target: '', title: '', description: '' });
+  const [mrMembers, setMrMembers] = useState<GitlabMember[]>([]);
+  const [mrForm, setMrForm] = useState({ target: '', title: '', description: '', assigneeId: '', labels: '', removeSourceBranch: false });
   const [mrBusy, setMrBusy] = useState(false);
   const [mrError, setMrError] = useState('');
   const [mrResult, setMrResult] = useState<GitlabCreatedMr | null>(null);
   const [pathCopied, setPathCopied] = useState(false);
+  /** Stash 列表弹窗 */
+  const [stashOpen, setStashOpen] = useState(false);
+  const [stashEntries, setStashEntries] = useState<Array<{ ref: string; message: string }>>([]);
+  const [stashBusy, setStashBusy] = useState<string | null>(null);
+  /** stash pop 产生冲突时记录对应 ref，解决后用于“提交并清理 stash” */
+  const [stashConflictRef, setStashConflictRef] = useState<string | null>(null);
 
   const refresh = useCallback(async (silent = false) => {
     try {
-      const [s, l] = await Promise.all([
+      const [s, l, ls, gl] = await Promise.all([
         fetchGitStatus(conversationId),
         fetchGitLog(conversationId, 30).catch(() => ({ isGit: false, commits: [] as GitCommitSummary[] })),
+        fetchGitlabLinks().catch(() => [] as GlLink[]),
+        fetchGitlabStatus().catch(() => null),
       ]);
       setSt(s);
       setConflictFiles(s.conflicts ?? []);
       setLog((l as { commits?: GitCommitSummary[] }).commits ?? []);
       setError(s.isGit ? '' : (s.error ?? '当前目录不是 Git 仓库'));
-      const [ls, gl] = await Promise.all([
-        fetchGitlabLinks().catch(() => [] as GlLink[]),
-        fetchGitlabStatus().catch(() => null),
-      ]);
       setLinks(ls);
       setGlConfigured(!!gl?.configured);
     } catch (e) {
@@ -290,7 +296,7 @@ export function GitPanel({
       : entry.status === 'added' && entry.staged
         ? `git reset HEAD -- ${file} && git clean -f -- ${file}`
         : `${entry.staged ? `git reset HEAD -- ${file} && ` : ''}git checkout -- ${file}`;
-    if (!window.confirm(`将执行：${cmd}\n\n确定丢弃该文件的改动？此操作不可撤销。`)) return;
+    if (!window.confirm(`将执行：${cmd}\n\n确定丢弃该文件的改动？丢弃前会自动备份原文件，备份路径会显示在输出里。`)) return;
     setBusy(`discard:${file}`);
     setError('');
     try {
@@ -331,7 +337,10 @@ export function GitPanel({
       const r = await gitStashSave(conversationId);
       applyResult('git stash push -u', r);
       await refresh(true);
-      if (r.ok) onChanged();
+      if (r.ok) {
+        onChanged();
+        if (stashOpen) await loadStashes();
+      }
     } catch (e) {
       setError(String((e as Error).message ?? e));
     } finally {
@@ -339,25 +348,102 @@ export function GitPanel({
     }
   }
 
-  async function doStashPop() {
-    if (blocked) return;
-    if (!window.confirm(`将执行：git stash pop\n\n恢复最近一次暂存${st?.stashCount ? `（还有 ${st.stashCount} 条 stash）` : ''}。确定继续？`)) return;
-    setBusy('stash-pop');
+  async function loadStashes() {
+    const r = await fetchGitStashList(conversationId);
+    setStashEntries(r.stashes ?? []);
+    if (r.error) setError(r.error);
+  }
+
+  async function openStashModal() {
+    setStashOpen(true);
+    setStashBusy('load');
     setError('');
     try {
-      const r = await gitStashPop(conversationId);
-      applyResult('git stash pop', r);
+      await loadStashes();
+    } catch (e) {
+      setError(String((e as Error).message ?? e));
+    } finally {
+      setStashBusy(null);
+    }
+  }
+
+  async function doStashPop(ref?: string) {
+    if (blocked) return;
+    const target = ref || 'stash@{0}';
+    if (!window.confirm(`将执行：git stash pop ${target}\n\n恢复这条暂存记录到工作区（冲突时需要解决）？`)) return;
+    setBusy('stash-pop');
+    setStashBusy(`pop:${target}`);
+    setError('');
+    try {
+      const r = await gitStashPopRef(conversationId, ref);
+      applyResult(`git stash pop ${target}`, r);
       await refresh(true);
       if (r.code === 'conflict' || (r.conflicts && r.conflicts.length > 0)) {
+        setStashConflictRef(target);
         setConflictFiles(r.conflicts ?? r.status?.conflicts ?? []);
         setConflictDone([]);
         setConflictOpen(true);
       }
-      if (r.ok) onChanged();
+      if (r.ok) {
+        onChanged();
+        await loadStashes();
+      }
     } catch (e) {
       setError(String((e as Error).message ?? e));
     } finally {
       setBusy(null);
+      setStashBusy(null);
+    }
+  }
+
+  async function doStashDrop(ref: string) {
+    if (blocked) return;
+    if (!window.confirm(`将执行：git stash drop ${ref}\n\n永久删除这条暂存记录？确定继续？`)) return;
+    setStashBusy(`drop:${ref}`);
+    setError('');
+    try {
+      const r = await gitStashDrop(conversationId, ref);
+      applyResult(`git stash drop ${ref}`, r);
+      await refresh(true);
+      await loadStashes();
+      if (r.ok) onChanged();
+    } catch (e) {
+      setError(String((e as Error).message ?? e));
+    } finally {
+      setStashBusy(null);
+    }
+  }
+
+  async function doStashFinish() {
+    if (conflictBusy) return;
+    if (!window.confirm('将解决冲突后的改动提交，并删除产生冲突的 stash 记录。\n\n将执行：git commit -m "Apply stash: ..." && git stash drop <ref>\n\n确定继续？')) return;
+    setConflictBusy('continue');
+    setError('');
+    try {
+      const r = await gitStashFinish(conversationId, stashConflictRef ?? undefined);
+      applyResult('git commit -m "Apply stash: ..." && git stash drop', r);
+      await refresh(true);
+      if (r.ok) {
+        setConflictOpen(false);
+        setConflictDone([]);
+        setStashConflictRef(null);
+        setConflictFiles([]);
+        if (stashOpen) await loadStashes();
+        onChanged();
+      }
+    } catch (e) {
+      setError(String((e as Error).message ?? e));
+    } finally {
+      setConflictBusy(null);
+    }
+  }
+
+  async function doCancel() {
+    try {
+      const r = await cancelGitOperation(conversationId);
+      setOutput((prev) => `${prev ? `${prev}\n` : ''}$ 取消网络操作${r.cancelled ? `（已终止 ${r.cancelled} 个 git 进程）` : '（当前没有进行中的进程）'}`);
+    } catch (e) {
+      setError(String((e as Error).message ?? e));
     }
   }
 
@@ -368,17 +454,21 @@ export function GitPanel({
     setMrError('');
     setMrBusy(true);
     try {
-      const bs = await fetchGitlabBranches(matchLink.projectId).catch(() => [] as Array<{ name: string; default: boolean; commit: string }>);
+      const [bs, ms] = await Promise.all([
+        fetchGitlabBranches(matchLink.projectId).catch(() => [] as Array<{ name: string; default: boolean; commit: string }>),
+        fetchGitlabMembers(matchLink.projectId).catch(() => [] as GitlabMember[]),
+      ]);
       setMrTargets(bs.map((b) => ({ name: b.name, default: !!b.default })));
+      setMrMembers(ms);
       const target = bs.find((b) => b.name === matchLink.branch)?.name
         || bs.find((b) => b.default)?.name
         || matchLink.branch
         || bs[0]?.name
         || '';
-      setMrForm({ target, title: `Merge ${st.branch} into ${target || 'main'}`, description: '' });
+      setMrForm({ target, title: `Merge ${st.branch} into ${target || 'main'}`, description: '', assigneeId: '', labels: '', removeSourceBranch: false });
     } catch (e) {
       setMrError(String((e as Error).message ?? e));
-      setMrForm({ target: matchLink.branch || '', title: `Merge ${st.branch} into ${matchLink.branch || 'main'}`, description: '' });
+      setMrForm({ target: matchLink.branch || '', title: `Merge ${st.branch} into ${matchLink.branch || 'main'}`, description: '', assigneeId: '', labels: '', removeSourceBranch: false });
     } finally {
       setMrBusy(false);
     }
@@ -403,6 +493,9 @@ export function GitPanel({
         targetBranch: target,
         title,
         description: mrForm.description,
+        assigneeId: mrForm.assigneeId ? Number(mrForm.assigneeId) : null,
+        labels: mrForm.labels.split(/[,，]/).map((s) => s.trim()).filter(Boolean),
+        removeSourceBranch: mrForm.removeSourceBranch,
       });
       setMrResult(mr);
       applyResult(`GitLab 创建 MR !${mr.iid}`, { ok: true, output: `${mr.title}\n${mr.webUrl}` });
@@ -680,7 +773,7 @@ export function GitPanel({
   const staged = st ? st.files.filter((f) => f.staged) : [];
   const blocked = !!busy || running || !!st?.merging || !!conflictBusy;
   /** 有任意 Git 操作进行中：禁用关闭面板/弹窗，防止中途关掉导致状态不同步 */
-  const operationBusy = !!busy || fetching || !!conflictBusy || !!branchBusy || mrBusy || hunkBusy !== null || fileDiffBusy || cachedBusy;
+  const operationBusy = !!busy || fetching || !!conflictBusy || !!branchBusy || mrBusy || hunkBusy !== null || fileDiffBusy || cachedBusy || !!stashBusy;
   const branchText = st?.branch || '';
   const dark = document.documentElement.dataset.theme !== 'light';
 
@@ -771,9 +864,14 @@ export function GitPanel({
               <button className="btn" disabled={blocked || st.dirty === 0} title="git stash push -u：把当前改动暂存起来" onClick={() => void doStash()}>
                 {busy === 'stash' ? '暂存中…' : '暂存 Stash'}
               </button>
-              <button className="btn" disabled={blocked || st.stashCount === 0} title={st.stashCount > 0 ? `git stash pop（共 ${st.stashCount} 条 stash）` : '没有可恢复的 stash'} onClick={() => void doStashPop()}>
-                {busy === 'stash-pop' ? '恢复中…' : `恢复 Pop${st.stashCount > 0 ? ` (${st.stashCount})` : ''}`}
+              <button className="btn" disabled={!!busy || running} title="查看 / 恢复 / 删除 stash 列表" onClick={() => void openStashModal()}>
+                Stash 列表{st.stashCount > 0 ? ` (${st.stashCount})` : ''}
               </button>
+              {(busy === 'pull' || busy === 'push' || busy === 'fetch' || fetching) && (
+                <button className="btn" title="终止正在进行的 git fetch / pull / push 进程" onClick={() => void doCancel()}>
+                  取消
+                </button>
+              )}
               <button className="btn" disabled={!!busy || running} title="查看 / 切换 / 新建本地分支" onClick={() => void openBranches()}>
                 分支…
               </button>
@@ -795,20 +893,24 @@ export function GitPanel({
           <div className="git-conflict-banner">
             <span>
               {st.conflicts.length > 0
-                ? `正在合并中：还有 ${st.conflicts.length} 个冲突文件待解决`
-                : '合并冲突已全部解决，请完成合并提交'}
+                ? `还有 ${st.conflicts.length} 个冲突文件待解决${st.mergeInProgress ? '（合并中）' : '（来自 stash pop）'}`
+                : st.mergeInProgress
+                  ? '合并冲突已全部解决，请完成合并提交'
+                  : 'stash 冲突已全部解决，可提交改动'}
             </span>
             <div className="git-conflict-banner-actions">
               {st.conflicts.length > 0 ? (
                 <button className="btn primary" onClick={() => { setConflictFiles(st.conflicts); setConflictOpen(true); }}>
                   处理冲突
                 </button>
-              ) : (
+              ) : st.mergeInProgress ? (
                 <button className="btn primary" disabled={!!conflictBusy} onClick={() => void finishMerge()}>
                   {conflictBusy === 'continue' ? '合并中…' : '完成合并'}
                 </button>
+              ) : null}
+              {st.mergeInProgress && (
+                <button className="btn" disabled={!!conflictBusy} onClick={() => void abortMerge()}>终止合并</button>
               )}
-              <button className="btn" disabled={!!conflictBusy} onClick={() => void abortMerge()}>终止合并</button>
             </div>
           </div>
         )}
@@ -970,7 +1072,13 @@ export function GitPanel({
             </div>
             <div className="sheet-body git-conflict-body">
               {conflictFiles.length === 0 ? (
-                <div className="git-conflict-done">所有冲突已解决，可以点「完成合并并提交」。</div>
+                <div className="git-conflict-done">
+                  {st?.mergeInProgress
+                    ? '所有冲突已解决，可以点「完成合并并提交」。'
+                    : stashConflictRef
+                      ? `所有冲突已解决，可以点「提交并清理 Stash」把改动提交并删除 ${stashConflictRef}。`
+                      : '所有冲突已解决。'}
+                </div>
               ) : (
                 <div className="git-conflict-layout">
                   <div className="git-conflict-list">
@@ -1048,17 +1156,33 @@ export function GitPanel({
               {error && <div className="git-conflict-error">错误：{error}</div>}
             </div>
             <div className="sheet-foot">
-              <button className="btn" disabled={!!conflictBusy} onClick={() => void abortMerge()}>
-                {conflictBusy === 'abort' ? '终止中…' : '终止合并'}
-              </button>
+              {st?.mergeInProgress ? (
+                <button className="btn" disabled={!!conflictBusy} onClick={() => void abortMerge()}>
+                  {conflictBusy === 'abort' ? '终止中…' : '终止合并'}
+                </button>
+              ) : (
+                <button className="btn" disabled={!!conflictBusy} onClick={() => setConflictOpen(false)}>关闭</button>
+              )}
               <span style={{ flex: 1 }} />
-              <button
-                className="btn primary"
-                disabled={!!conflictBusy || conflictFiles.length > 0 || !st?.merging}
-                onClick={() => void finishMerge()}
-              >
-                {conflictBusy === 'continue' ? '合并中…' : '完成合并并提交'}
-              </button>
+              {st?.mergeInProgress && (
+                <button
+                  className="btn primary"
+                  disabled={!!conflictBusy || conflictFiles.length > 0}
+                  onClick={() => void finishMerge()}
+                >
+                  {conflictBusy === 'continue' ? '合并中…' : '完成合并并提交'}
+                </button>
+              )}
+              {!st?.mergeInProgress && stashConflictRef && (
+                <button
+                  className="btn primary"
+                  disabled={!!conflictBusy || conflictFiles.length > 0 || !(st?.staged)}
+                  title={`提交解决冲突后的改动并删除 ${stashConflictRef}`}
+                  onClick={() => void doStashFinish()}
+                >
+                  {conflictBusy === 'continue' ? '处理中…' : '提交并清理 Stash'}
+                </button>
+              )}
             </div>
           </div>
         </div>
@@ -1231,6 +1355,68 @@ export function GitPanel({
         </div>
       )}
 
+      {stashOpen && (
+        <div className="overlay git-sub-overlay" onMouseDown={(e) => { e.stopPropagation(); }}>
+          <div className="sheet git-branch-sheet">
+            <div className="sheet-head">
+              <h3>Stash 列表</h3>
+              <p>查看、恢复或删除暂存的改动；恢复（git stash pop）产生冲突时会进入冲突处理，解决后可提交并清理对应记录。</p>
+            </div>
+            <div className="sheet-body">
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8, gap: 8 }}>
+                <span className="sub" style={{ margin: 0 }}>
+                  共 {stashEntries.length} 条{st ? ` · 当前工作区 ${st.dirty} 个改动` : ''}
+                </span>
+                <button
+                  className="btn"
+                  disabled={!!stashBusy || !!busy || running || (st?.dirty ?? 0) === 0}
+                  onClick={() => void doStash()}
+                >
+                  暂存当前改动
+                </button>
+              </div>
+              {stashBusy === 'load' ? (
+                <div className="git-empty">正在读取 stash…</div>
+              ) : stashEntries.length === 0 ? (
+                <div className="git-empty">没有 stash 记录。</div>
+              ) : (
+                <div className="git-branch-list">
+                  {stashEntries.map((s) => (
+                    <div key={s.ref} className="git-branch-row">
+                      <div className="p" style={{ flexDirection: 'column', alignItems: 'flex-start', gap: 2, whiteSpace: 'normal' }}>
+                        <b style={{ fontSize: 11 }}>{s.ref}</b>
+                        <span className="sub">{s.message}</span>
+                      </div>
+                      <div style={{ display: 'flex', gap: 6, flex: '0 0 auto' }}>
+                        <button
+                          className="btn"
+                          disabled={!!stashBusy || !!busy || running || !!st?.merging}
+                          onClick={() => void doStashPop(s.ref)}
+                        >
+                          {stashBusy === `pop:${s.ref}` ? '恢复中…' : '恢复'}
+                        </button>
+                        <button
+                          className="btn"
+                          disabled={!!stashBusy || !!busy || running}
+                          onClick={() => void doStashDrop(s.ref)}
+                        >
+                          {stashBusy === `drop:${s.ref}` ? '删除中…' : '删除'}
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+              {error && <div className="git-conflict-error">错误：{error}</div>}
+            </div>
+            <div className="sheet-foot">
+              <span style={{ flex: 1 }} />
+              <button className="btn" disabled={!!stashBusy || !!busy} onClick={() => setStashOpen(false)}>关闭</button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {mrOpen && matchLink && st?.isGit && (
         <div className="overlay git-sub-overlay" onMouseDown={(e) => { e.stopPropagation(); }}>
           <div className="sheet git-mr-sheet">
@@ -1262,6 +1448,34 @@ export function GitPanel({
               <label className="field">
                 <span>标题</span>
                 <input className="input" value={mrForm.title} onChange={(e) => setMrForm({ ...mrForm, title: e.target.value })} placeholder="MR 标题" />
+              </label>
+              <div className="two">
+                <label className="field">
+                  <span>指派给（可选）</span>
+                  <select className="input" value={mrForm.assigneeId} onChange={(e) => setMrForm({ ...mrForm, assigneeId: e.target.value })}>
+                    <option value="">不指派</option>
+                    {mrMembers.map((m) => (
+                      <option key={m.id} value={m.id}>{m.name} (@{m.username})</option>
+                    ))}
+                  </select>
+                </label>
+                <label className="field">
+                  <span>标签（逗号分隔，可选）</span>
+                  <input
+                    className="input"
+                    value={mrForm.labels}
+                    onChange={(e) => setMrForm({ ...mrForm, labels: e.target.value })}
+                    placeholder="例如 review-needed, hotfix"
+                  />
+                </label>
+              </div>
+              <label className="field" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <input
+                  type="checkbox"
+                  checked={mrForm.removeSourceBranch}
+                  onChange={(e) => setMrForm({ ...mrForm, removeSourceBranch: e.target.checked })}
+                />
+                <span style={{ margin: 0 }}>合并后删除源分支</span>
               </label>
               <label className="field">
                 <span>描述（可选）</span>

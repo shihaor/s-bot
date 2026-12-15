@@ -2928,6 +2928,39 @@ export default function App() {
     }
   }
 
+  async function locateInConversation(
+    conv: { id: string; title: string; workspaceDir?: string },
+    r: { file: string; line: number; projectPath?: string },
+  ) {
+    if (!conv.workspaceDir) return;
+    const normRoot = conv.workspaceDir.replace(/\\/g, '/').replace(/\/+$/, '');
+    const relClean = String(r.file ?? '').replace(/\\/g, '/').replace(/^\.?\//, '').trim();
+    let found = '';
+    if (relClean) {
+      const st = await statPath(`${normRoot}/${relClean}`).catch(() => null);
+      if (st?.exists && st.isFile) found = relClean;
+    }
+    if (!found) {
+      try {
+        const tree = await fetchWorkspaceTree(conv.id);
+        const hits = tree.entries
+          .filter((e) => e.type === 'file' && (e.path === relClean || e.path.endsWith(`/${relClean}`) || relClean.endsWith(`/${e.path}`)))
+          .sort((a, b) => a.path.length - b.path.length);
+        found = hits[0]?.path ?? '';
+      } catch { /* ignore */ }
+    }
+    if (!found) {
+      showToast(`本地代码目录里找不到 ${r.file}，请确认会话「${conv.title}」绑定的是 ${r.projectPath || '对应仓库'} 的本地目录`);
+      return;
+    }
+    setActiveId(conv.id);
+    setView('chat');
+    setDrawerOpen(false);
+    setDockTab('code');
+    setOutlineOpen(true);
+    setOpenHint({ convId: conv.id, path: `${normRoot}/${found}`, line: r.line || 1 });
+  }
+
   /** GitLab 审查报告里点击「文件:行号」→ 跳到本地代码面板对应文件与行 */
   async function openCodeLocation(r: { conversationId: string | null; file: string; line: number; projectPath?: string }) {
     const cid = r.conversationId ?? active?.id ?? null;
@@ -2941,35 +2974,28 @@ export default function App() {
       return;
     }
     if (!conv.workspaceDir) {
-      showToast(`会话「${conv.title}」还没有绑定本地代码目录；请先把 ${r.projectPath || '对应仓库'} 的本地目录拖进该会话，或在 GitLab 仓库绑定里选择本地目录`);
-      return;
-    }
-    const normRoot = conv.workspaceDir.replace(/\\/g, '/').replace(/\/+$/, '');
-    const relClean = String(r.file ?? '').replace(/\\/g, '/').replace(/^\.?\//, '').trim();
-    let found = '';
-    if (relClean) {
-      const st = await statPath(`${normRoot}/${relClean}`).catch(() => null);
-      if (st?.exists && st.isFile) found = relClean;
-    }
-    if (!found) {
+      // 没有绑定本地目录：提供一键选择目录并继续跳转
+      const yes = window.confirm(
+        `会话「${conv.title}」还没有绑定本地代码目录。\n\n是否现在选择 ${r.projectPath || '对应仓库'} 的本地目录？绑定后会直接打开 ${r.file}:${r.line}`,
+      );
+      if (!yes) {
+        showToast(`会话「${conv.title}」还没有绑定本地代码目录；也可以把目录拖进该会话或到 GitLab 仓库绑定里选择本地目录`);
+        return;
+      }
+      let dir = '';
       try {
-        const tree = await fetchWorkspaceTree(cid);
-        const hits = tree.entries
-          .filter((e) => e.type === 'file' && (e.path === relClean || e.path.endsWith(`/${relClean}`) || relClean.endsWith(`/${e.path}`)))
-          .sort((a, b) => a.path.length - b.path.length);
-        found = hits[0]?.path ?? '';
-      } catch { /* ignore */ }
-    }
-    if (!found) {
-      showToast(`本地代码目录里找不到 ${r.file}，请确认会话「${conv.title}」绑定的是 ${r.projectPath || '对应仓库'} 的本地目录`);
+        dir = await pickFolder();
+      } catch (e) {
+        showToast(String((e as Error).message ?? e));
+        return;
+      }
+      if (!dir) return;
+      const bound = await bindWorkspaceDir(cid, dir);
+      if (!bound) return;
+      await locateInConversation({ id: conv.id, title: conv.title, workspaceDir: bound.dir }, r);
       return;
     }
-    setActiveId(cid);
-    setView('chat');
-    setDrawerOpen(false);
-    setDockTab('code');
-    setOutlineOpen(true);
-    setOpenHint({ convId: cid, path: `${normRoot}/${found}`, line: r.line || 1 });
+    await locateInConversation(conv, r);
   }
 
   /**

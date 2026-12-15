@@ -171,7 +171,6 @@ export function CodePanel({
       setTruncated(t.truncated);
       setRoot(t.dir);
       setError(null);
-      void loadGit();
       // 没选文件时自动挑一个改动过的文件
       const first = t.changes.files.find((f) => f.status !== 'deleted')?.path
         ?? t.entries.find((e) => e.type === 'file')?.path
@@ -183,7 +182,7 @@ export function CodePanel({
       treeBusy.current = false;
       setLoading(false);
     }
-  }, [conversationId, loadGit]);
+  }, [conversationId]);
 
   const loadFile = useCallback(async (p: string) => {
     try {
@@ -210,7 +209,22 @@ export function CodePanel({
     lastFollowMtime.current = 0;
     lastRevealed.current = null;
     void loadTree();
-  }, [conversationId, loadTree]);
+    void loadGit();
+  }, [conversationId, loadTree, loadGit]);
+
+  // Git 状态单独降频刷新（15 秒）并在窗口聚焦时刷新；不跟随文件树 3 秒轮询，避免频繁 spawn git
+  useEffect(() => {
+    const tick = () => {
+      if (document.hidden) return;
+      void loadGit();
+    };
+    const timer = window.setInterval(tick, 15000);
+    window.addEventListener('focus', tick);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener('focus', tick);
+    };
+  }, [loadGit]);
 
   // 复制编辑器里的代码 → 记住文件名和行号，粘贴到输入框时转成引用
   useEffect(() => {

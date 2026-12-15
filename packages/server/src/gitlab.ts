@@ -202,16 +202,28 @@ export async function postMrNote(projectId: string, iid: number, body: string): 
 /** 从源分支向目标分支创建 Merge Request */
 export async function createMr(
   projectId: string,
-  input: { sourceBranch: string; targetBranch: string; title: string; description?: string },
+  input: {
+    sourceBranch: string;
+    targetBranch: string;
+    title: string;
+    description?: string;
+    assigneeId?: number | null;
+    labels?: string[];
+    removeSourceBranch?: boolean;
+  },
 ): Promise<{ iid: number; title: string; webUrl: string; sourceBranch: string; targetBranch: string }> {
+  const payload: Record<string, unknown> = {
+    source_branch: input.sourceBranch,
+    target_branch: input.targetBranch,
+    title: input.title,
+    description: input.description ?? '',
+  };
+  if (input.assigneeId) payload.assignee_id = input.assigneeId;
+  if (input.labels && input.labels.length) payload.labels = input.labels.join(',');
+  if (input.removeSourceBranch) payload.remove_source_branch = true;
   const r = await gl(`/projects/${encodeURIComponent(projectId)}/merge_requests`, {
     method: 'POST',
-    body: JSON.stringify({
-      source_branch: input.sourceBranch,
-      target_branch: input.targetBranch,
-      title: input.title,
-      description: input.description ?? '',
-    }),
+    body: JSON.stringify(payload),
   });
   return {
     iid: Number(r?.iid ?? 0),
@@ -220,6 +232,22 @@ export async function createMr(
     sourceBranch: String(r?.source_branch ?? input.sourceBranch),
     targetBranch: String(r?.target_branch ?? input.targetBranch),
   };
+}
+
+export interface GlMember {
+  id: number;
+  name: string;
+  username: string;
+}
+
+/** 项目成员（创建 MR 时可指派） */
+export async function listProjectMembers(projectId: string): Promise<GlMember[]> {
+  const list = await gl(`/projects/${encodeURIComponent(projectId)}/members/all?per_page=100`);
+  return (Array.isArray(list) ? list : []).map((u: any) => ({
+    id: Number(u?.id ?? 0),
+    name: String(u?.name ?? u?.username ?? ''),
+    username: String(u?.username ?? ''),
+  })).filter((u: GlMember) => u.id > 0);
 }
 
 export async function setCommitStatus(

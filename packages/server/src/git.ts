@@ -1,39 +1,88 @@
-import { execFile } from 'node:child_process';
-import { existsSync, readFileSync, statSync } from 'node:fs';
-import { isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { execFile, type ChildProcess } from 'node:child_process';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { getSettings } from './repo.js';
 
 /**
- * 会话代码目录的本地 Git 能力（第一阶段）：
- * 识别仓库、状态/分支/remote/ahead-behind、提交历史、暂存与提交、pull / push。
+ * 会话代码目录的本地 Git 能力：
+ * 识别仓库、状态/分支/remote/ahead-behind、提交历史、暂存与按块暂存、pull / push、
+ * 冲突处理、丢弃/撤销/stash、分支管理、Git 凭据（HTTPS askpass）与网络操作取消。
  * 所有命令都以仓库根目录执行，不提供 force push / reset --hard 等危险操作。
  */
 
-interface GitResult { ok: boolean; code: number; out: string }
+interface GitResult { ok: boolean; code: number; out: string; cancelled?: boolean }
 
-function runGit(cwd: string, args: string[], timeout = 20000, input?: string): Promise<GitResult> {
+const dataDir = resolve(process.env.SBOT_DATA_DIR ?? dirname(process.env.SBOT_DB ?? './data/sbot.db'));
+/** 正在执行的网络类 git 进程：按仓库根路径登记，支持取消 */
+const netJobs = new Map<string, Set<ChildProcess>>();
+function netKey(cwd: string): string {
+  return resolve(cwd).toLowerCase();
+}
+
+/** 若设置里填了 Git 凭据（HTTPS），生成 askpass 辅助脚本并返回环境变量 */
+function gitAuth(): { args: string[]; env: Record<string, string> } {
+  const s = getSettings();
+  const token = String(s.gitCredentialToken ?? '').trim();
+  const username = String(s.gitCredentialUsername ?? '').trim() || 'oauth2';
+  if (!token) return { args: [], env: {} };
+  try {
+    const dir = join(dataDir, 'git');
+    mkdirSync(dir, { recursive: true });
+    const file = join(dir, process.platform === 'win32' ? 'askpass.cmd' : 'askpass.sh');
+    if (process.platform === 'win32') {
+      const content = [
+        '@echo off',
+        'echo %~1 | findstr /i "Username" >nul',
+        'if %errorlevel%==0 (echo %SBOT_GIT_USERNAME%) else (echo %SBOT_GIT_TOKEN%)',
+        '',
+      ].join('\r\n');
+      writeFileSync(file, content, 'latin1');
+    } else {
+      const content = '#!/bin/sh\ncase "$1" in *Username*|*username*) printf \'%s\\n\' "$SBOT_GIT_USERNAME" ;; *) printf \'%s\\n\' "$SBOT_GIT_TOKEN" ;; esac\n';
+      writeFileSync(file, content, { encoding: 'utf8', mode: 0o755 });
+    }
+    return {
+      args: ['-c', 'credential.helper='],
+      env: { GIT_ASKPASS: file, SBOT_GIT_USERNAME: username, SBOT_GIT_TOKEN: token },
+    };
+  } catch {
+    return { args: [], env: {} };
+  }
+}
+
+function runGit(cwd: string, args: string[], timeout = 20000, input?: string, track = false): Promise<GitResult> {
   return new Promise((res) => {
     try {
+      const key = track ? netKey(cwd) : '';
+      const auth = track ? gitAuth() : { args: [], env: {} };
       const child = execFile(
         'git',
-        ['-c', 'core.quotepath=false', ...args],
+        ['-c', 'core.quotepath=false', ...auth.args, ...args],
         {
           cwd,
           windowsHide: true,
           timeout,
           maxBuffer: 8 * 1024 * 1024,
           encoding: 'utf8',
-          env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
+          env: { ...process.env, GIT_TERMINAL_PROMPT: '0', ...auth.env },
         },
         (err, stdout, stderr) => {
+          if (key) netJobs.get(key)?.delete(child);
           const code = err && typeof (err as { code?: unknown }).code === 'number'
             ? Number((err as { code?: number }).code)
             : (err ? 1 : 0);
+          const cancelled = !!(err && ((err as { killed?: boolean }).killed || (err as { signal?: string }).signal === 'SIGTERM'));
           // 不要 trim 开头的空格：git status --porcelain 的 ' M file' 首列空格有含义；
           // 只去掉末尾换行，保留 patch/文本内容里的行尾空格
           const out = `${String(stdout || '')}${stderr ? String(stderr) : ''}`.replace(/[\r\n]+$/, '');
-          res({ ok: !err, code, out });
+          res({ ok: !err, code, out, cancelled });
         },
       );
+      if (key) {
+        let set = netJobs.get(key);
+        if (!set) { set = new Set(); netJobs.set(key, set); }
+        set.add(child);
+      }
       if (input !== undefined && child.stdin) {
         child.stdin.end(input, 'utf8');
       }
@@ -43,14 +92,28 @@ function runGit(cwd: string, args: string[], timeout = 20000, input?: string): P
   });
 }
 
+/** 取消当前仓库正在进行的 fetch / pull / push 等网络 git 进程 */
+export function cancelGitNetwork(dir: string): number {
+  const set = netJobs.get(netKey(dir));
+  if (!set) return 0;
+  let n = 0;
+  for (const child of [...set]) {
+    try { child.kill(); n++; } catch { /* ignore */ }
+  }
+  netJobs.delete(netKey(dir));
+  return n;
+}
+
 /** 把常见的 git 网络/认证错误翻译成可读提示（原始输出仍保留在 output 里） */
 function friendlyGitError(out: string, fallback: string): string {
   const s = String(out ?? '');
+  const usingApp = !!String(getSettings().gitCredentialToken ?? '').trim();
+  const where = usingApp ? '请到 设置 → Git 凭据（HTTPS）检查用户名和 Token' : '请在本机配置 Git 凭据管理器 / SSH key，或在 设置 → Git 凭据（HTTPS） 里填写 Token';
   if (/could not read Username|terminal prompts disabled|askpass|no such device or address/i.test(s)) {
-    return '需要登录远程仓库：本机没有可用的 Git 凭据（已禁用交互式输入）。请先在系统里配置 Git 凭据管理器或 SSH key，再重试。';
+    return `需要登录远程仓库：没有可用的 Git 凭据（已禁用交互式输入）。${where}。`;
   }
   if (/Authentication failed|401|Unauthorized|Invalid username or password|HTTP Basic: Access denied|access token.*(expired|invalid)/i.test(s)) {
-    return '远程认证失败：用户名/密码或 Token 无效或已过期，请更新本机 Git 凭据后重试。';
+    return `远程认证失败：用户名/密码或 Token 无效或已过期，${where}。`;
   }
   if (/Permission denied|403|Forbidden|not allowed to push|protected branch/i.test(s)) {
     return '远程权限不足：当前账号没有拉取/推送权限，或分支受保护。';
@@ -130,8 +193,10 @@ export interface GitStatus {
   behind: number;
   dirty: number;
   staged: number;
-  /** 是否正在进行合并（merge 未完成） */
+  /** 是否正在进行合并（merge / stash pop 冲突未解决） */
   merging: boolean;
+  /** 是否真的有 MERGE_HEAD（git pull 合并进行中，可 git merge --abort） */
+  mergeInProgress: boolean;
   /** 尚未解决的冲突文件 */
   conflicts: string[];
   /** stash 条目数 */
@@ -206,7 +271,7 @@ function safeRepoPath(root: string, file: string): string | null {
 export async function gitStatus(dir: string): Promise<GitStatus> {
   const empty: GitStatus = {
     isGit: false, root: '', branch: '', detached: false, upstream: '', remoteName: '', remoteUrl: '',
-    ahead: 0, behind: 0, dirty: 0, staged: 0, merging: false, conflicts: [], stashCount: 0, files: [],
+    ahead: 0, behind: 0, dirty: 0, staged: 0, merging: false, mergeInProgress: false, conflicts: [], stashCount: 0, files: [],
   };
   const { root, ok, error } = await resolveRoot(dir);
   if (!ok) return { ...empty, error: error ?? '不是 Git 仓库' };
@@ -260,6 +325,7 @@ export async function gitStatus(dir: string): Promise<GitStatus> {
     dirty: files.length,
     staged: files.filter((f) => f.staged).length,
     merging: mergeHead.ok || conflicts.length > 0,
+    mergeInProgress: mergeHead.ok,
     conflicts,
     stashCount,
     files,
@@ -439,8 +505,9 @@ export async function gitPull(dir: string): Promise<GitActionResult> {
   if (!pre.upstream) return { ok: false, output: '', code: 'no-upstream', error: '当前分支没有设置上游分支，无法拉取', status: pre };
   if (pre.dirty > 0) return { ok: false, output: '', code: 'dirty', error: '工作区还有未提交的改动，请先提交后再拉取', status: pre };
   // 先 fetch 一次，让 ahead/behind 基于最新远程状态
-  const fetched = await runGit(root, ['fetch', '--prune'], 30000);
+  const fetched = await runGit(root, ['fetch', '--prune'], 30000, undefined, true);
   const st = await gitStatus(root);
+  if (fetched.cancelled) return { ok: false, output: fetched.out, code: 'cancelled', error: '操作已取消', status: st };
   if (!fetched.ok) {
     return {
       ok: false,
@@ -452,8 +519,9 @@ export async function gitPull(dir: string): Promise<GitActionResult> {
   }
   // 本地和远程分叉：执行 merge 拉取；有冲突时返回冲突清单交给界面弹窗处理
   if (st.ahead > 0 && st.behind > 0) {
-    const r = await runGit(root, ['pull', '--no-rebase', '--no-edit'], 60000);
+    const r = await runGit(root, ['pull', '--no-rebase', '--no-edit'], 60000, undefined, true);
     const status = await gitStatus(root);
+    if (r.cancelled) return { ok: false, output: r.out, code: 'cancelled', error: '操作已取消', status };
     if (status.conflicts.length > 0 || status.merging) {
       return {
         ok: false,
@@ -469,8 +537,9 @@ export async function gitPull(dir: string): Promise<GitActionResult> {
     if (!r.ok) return { ok: false, output: r.out, error: friendlyGitError(r.out, '拉取失败'), status };
     return { ok: true, output: r.out || '已合并远程提交', status };
   }
-  const r = await runGit(root, ['pull', '--ff-only'], 60000);
+  const r = await runGit(root, ['pull', '--ff-only'], 60000, undefined, true);
   const status = await gitStatus(root);
+  if (r.cancelled) return { ok: false, output: r.out, code: 'cancelled', error: '操作已取消', status };
   if (!r.ok) {
     return { ok: false, output: r.out, error: friendlyGitError(r.out, '拉取失败'), status };
   }
@@ -622,8 +691,9 @@ export async function gitMergeAbort(dir: string): Promise<GitActionResult> {
 export async function gitFetch(dir: string): Promise<GitActionResult> {
   const { root, ok, error } = await resolveRoot(dir);
   if (!ok) return { ok: false, output: '', error: error ?? '不是 Git 仓库' };
-  const r = await runGit(root, ['fetch', '--prune'], 30000);
+  const r = await runGit(root, ['fetch', '--prune'], 30000, undefined, true);
   const status = await gitStatus(root);
+  if (r.cancelled) return { ok: false, output: r.out, code: 'cancelled', error: '操作已取消', status };
   if (!r.ok) {
     return { ok: false, output: r.out, code: 'fetch-failed', error: friendlyGitError(r.out, 'git fetch 失败'), status };
   }
@@ -752,6 +822,18 @@ export async function gitDiscardFile(dir: string, file: string): Promise<GitActi
   if (before.merging) return { ok: false, output: '', code: 'merging', error: '合并/冲突进行中，不能直接丢弃文件；请使用冲突处理或终止合并', status: before };
   const entry = before.files.find((f) => f.path === rel);
   if (!entry) return { ok: false, output: '', error: '这个文件当前没有改动', status: before };
+  // 丢弃前把原文件备份到数据目录，误丢弃时可以从输出里的路径找回
+  let backup = '';
+  const absFile = join(root, rel);
+  try {
+    if (existsSync(absFile) && statSync(absFile).isFile()) {
+      const bdir = join(dataDir, 'git-backups');
+      mkdirSync(bdir, { recursive: true });
+      const bfile = join(bdir, `${Date.now()}_${rel.replace(/[\\/]/g, '__')}`);
+      copyFileSync(absFile, bfile);
+      backup = bfile;
+    }
+  } catch { /* 备份失败不阻塞丢弃，但会在输出里说明 */ }
   const outs: string[] = [];
   if (entry.untracked) {
     const r = await runGit(root, ['clean', '-f', '--', rel]);
@@ -777,7 +859,12 @@ export async function gitDiscardFile(dir: string, file: string): Promise<GitActi
     if (co.out) outs.push(co.out);
   }
   const status = await gitStatus(root);
-  return { ok: true, output: outs.filter(Boolean).join('\n') || `已丢弃改动：${rel}`, status };
+  const baseOut = outs.filter(Boolean).join('\n') || `已丢弃改动：${rel}`;
+  return {
+    ok: true,
+    output: backup ? `${baseOut}\n原文件已备份到：${backup}` : `${baseOut}\n（原文件不存在或备份失败，没有生成备份）`,
+    status,
+  };
 }
 
 export async function gitUndoLastCommit(dir: string): Promise<GitActionResult> {
@@ -807,14 +894,34 @@ export async function gitStashSave(dir: string, message?: string): Promise<GitAc
   return { ok: true, output: r.out || `已暂存改动：${msg}`, status };
 }
 
-export async function gitStashPop(dir: string): Promise<GitActionResult> {
+export async function gitStashList(dir: string): Promise<{ isGit: boolean; stashes: Array<{ ref: string; message: string }>; error?: string }> {
+  const { root, ok, error } = await resolveRoot(dir);
+  if (!ok) return { isGit: false, stashes: [], error: error ?? '不是 Git 仓库' };
+  const r = await runGit(root, ['stash', 'list', '--format=%gd%x1f%gs']);
+  if (!r.ok) return { isGit: true, stashes: [], error: r.out || '读取 stash 列表失败' };
+  const stashes = r.out.split(/\r?\n/).map((line) => {
+    const [ref, message] = line.split('\x1f');
+    return { ref: (ref ?? '').trim(), message: (message ?? '').trim() };
+  }).filter((s) => s.ref.startsWith('stash@{'));
+  return { isGit: true, stashes };
+}
+
+function stashRefOk(ref: string): boolean {
+  return /^stash@\{\d+\}$/.test(ref);
+}
+
+export async function gitStashPop(dir: string, ref?: string): Promise<GitActionResult> {
   const { root, ok, error } = await resolveRoot(dir);
   if (!ok) return { ok: false, output: '', error: error ?? '不是 Git 仓库' };
   const st = await gitStatus(root);
   if (st.merging) return { ok: false, output: '', error: '合并/冲突进行中，不能恢复 stash', status: st };
   const list = await runGit(root, ['stash', 'list']);
   if (!list.ok || !list.out.trim()) return { ok: false, output: list.out, error: '没有可恢复的 stash', status: st };
-  const r = await runGit(root, ['stash', 'pop'], 30000);
+  const target = String(ref ?? '').trim() || 'stash@{0}';
+  if (!stashRefOk(target)) return { ok: false, output: '', error: 'stash 编号不合法', status: st };
+  const exists = (await gitStashList(root)).stashes.some((s) => s.ref === target);
+  if (!exists) return { ok: false, output: '', error: `找不到 stash：${target}`, status: st };
+  const r = await runGit(root, ['stash', 'pop', target], 30000);
   const status = await gitStatus(root);
   if (status.conflicts.length > 0) {
     return {
@@ -822,12 +929,49 @@ export async function gitStashPop(dir: string): Promise<GitActionResult> {
       output: r.out,
       code: 'conflict',
       conflicts: status.conflicts,
-      error: `恢复 stash 产生 ${status.conflicts.length} 个冲突文件，请先解决冲突`,
+      error: `恢复 stash 产生 ${status.conflicts.length} 个冲突文件，请先解决冲突（解决并提交后会自动清理 ${target}）`,
       status,
     };
   }
   if (!r.ok) return { ok: false, output: r.out, error: friendlyGitError(r.out, '恢复 stash 失败'), status };
-  return { ok: true, output: r.out || '已恢复最近的 stash', status };
+  return { ok: true, output: r.out || `已恢复 ${target}`, status };
+}
+
+export async function gitStashDrop(dir: string, ref: string): Promise<GitActionResult> {
+  const { root, ok, error } = await resolveRoot(dir);
+  if (!ok) return { ok: false, output: '', error: error ?? '不是 Git 仓库' };
+  const target = String(ref ?? '').trim();
+  if (!stashRefOk(target)) return { ok: false, output: '', error: 'stash 编号不合法' };
+  const exists = (await gitStashList(root)).stashes.some((s) => s.ref === target);
+  if (!exists) return { ok: false, output: '', error: `找不到 stash：${target}` };
+  const r = await runGit(root, ['stash', 'drop', target], 30000);
+  const status = await gitStatus(root);
+  if (!r.ok) return { ok: false, output: r.out, error: r.out || '删除 stash 失败', status };
+  return { ok: true, output: r.out || `已删除 ${target}`, status };
+}
+
+/** stash pop 产生冲突后：冲突全部解决并已暂存，提交并删除对应 stash 记录 */
+export async function gitStashFinish(dir: string, ref?: string): Promise<GitActionResult> {
+  const { root, ok, error } = await resolveRoot(dir);
+  if (!ok) return { ok: false, output: '', error: error ?? '不是 Git 仓库' };
+  const st = await gitStatus(root);
+  if (st.conflicts.length > 0) return { ok: false, output: '', error: `还有 ${st.conflicts.length} 个冲突文件没有解决`, conflicts: st.conflicts, status: st };
+  if (st.staged === 0) return { ok: false, output: '', error: '没有已解决并暂存的改动，无法提交', status: st };
+  const list = await gitStashList(root);
+  const target = String(ref ?? '').trim() || list.stashes[0]?.ref || '';
+  const entry = list.stashes.find((s) => s.ref === target);
+  if (!entry) return { ok: false, output: '', error: target ? `找不到 stash：${target}` : '没有 stash 记录', status: st };
+  const extra = await identityArgs(root);
+  const msg = `Apply stash: ${entry.message || target}`;
+  const r = await runGit(root, [...extra, 'commit', '-m', msg], 60000);
+  if (!r.ok) {
+    const status = await gitStatus(root);
+    return { ok: false, output: r.out, error: friendlyGitError(r.out, '提交冲突解决结果失败'), status };
+  }
+  const drop = await runGit(root, ['stash', 'drop', target], 30000);
+  const status = await gitStatus(root);
+  const outs = [r.out, drop.ok ? (drop.out || `已删除 ${target}`) : `提交成功，但删除 ${target} 失败：${drop.out}`].filter(Boolean).join('\n');
+  return { ok: true, output: outs, status };
 }
 
 /* ---------- 分支管理 ---------- */
@@ -908,8 +1052,9 @@ export async function gitPush(dir: string, setUpstream = false): Promise<GitActi
         status: st,
       };
     }
-    const r = await runGit(root, ['push', '-u', target, st.branch], 90000);
+    const r = await runGit(root, ['push', '-u', target, st.branch], 90000, undefined, true);
     const status = await gitStatus(root);
+    if (r.cancelled) return { ok: false, output: r.out, code: 'cancelled', error: '操作已取消', status };
     if (!r.ok) return { ok: false, output: r.out, error: friendlyGitError(r.out, '推送失败'), status };
     return { ok: true, output: r.out || `已推送并设置上游：${target}/${st.branch}`, status };
   }
@@ -917,8 +1062,9 @@ export async function gitPush(dir: string, setUpstream = false): Promise<GitActi
     return { ok: false, output: '', code: 'behind', error: '远程分支有新提交，请先拉取（pull）再推送', status: st };
   }
   // 推送前先 fetch 一次，确认远程没有新提交（避免被远程拒绝或误判）
-  const fetched = await runGit(root, ['fetch', '--prune'], 30000);
+  const fetched = await runGit(root, ['fetch', '--prune'], 30000, undefined, true);
   const fresh = await gitStatus(root);
+  if (fetched.cancelled) return { ok: false, output: fetched.out, code: 'cancelled', error: '操作已取消', status: fresh };
   if (!fetched.ok) {
     return {
       ok: false,
@@ -934,8 +1080,9 @@ export async function gitPush(dir: string, setUpstream = false): Promise<GitActi
   if (fresh.ahead === 0) {
     return { ok: true, output: `没有需要推送的提交（${fresh.branch} 已与 ${fresh.upstream} 同步）`, status: fresh };
   }
-  const r = await runGit(root, ['push'], 90000);
+  const r = await runGit(root, ['push'], 90000, undefined, true);
   const status = await gitStatus(root);
+  if (r.cancelled) return { ok: false, output: r.out, code: 'cancelled', error: '操作已取消', status };
   if (!r.ok) return { ok: false, output: r.out, error: friendlyGitError(r.out, '推送失败'), status };
   return { ok: true, output: r.out || `已推送 ${fresh.ahead} 个提交到 ${fresh.upstream}`, status };
 }

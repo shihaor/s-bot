@@ -631,6 +631,18 @@ export interface GitlabCreatedMr {
   targetBranch: string;
 }
 
+export interface GitlabMember {
+  id: number;
+  name: string;
+  username: string;
+}
+
+/** 项目成员（创建 MR 可指派） */
+export async function fetchGitlabMembers(projectId: string): Promise<GitlabMember[]> {
+  const r = await getJson<{ data: GitlabMember[] }>(`/api/gitlab/members?projectId=${encodeURIComponent(projectId)}`);
+  return r.data ?? [];
+}
+
 /** 从源分支创建 Merge Request */
 export async function createGitlabMr(input: {
   projectId: string;
@@ -638,6 +650,9 @@ export async function createGitlabMr(input: {
   targetBranch: string;
   title: string;
   description?: string;
+  assigneeId?: number | null;
+  labels?: string[];
+  removeSourceBranch?: boolean;
 }): Promise<GitlabCreatedMr> {
   const res = await apiFetch('/api/gitlab/mr/create', {
     method: 'POST',
@@ -1447,6 +1462,8 @@ export interface AppSettingsData {
   mattermostToken: string;
   mattermostChannelId: string;
   mattermostChannelName: string;
+  gitCredentialUsername: string;
+  gitCredentialToken: string;
   sbotCenterUrl: string;
   sbotSharedSkills: string[];
   browserEnabled: boolean;
@@ -1604,6 +1621,7 @@ export interface GitStatus {
   dirty: number;
   staged: number;
   merging: boolean;
+  mergeInProgress: boolean;
   conflicts: string[];
   stashCount: number;
   files: GitFileStatus[];
@@ -1818,6 +1836,31 @@ export function gitSwitchBranch(conversationId: string, name: string): Promise<G
 
 export function gitCreateBranch(conversationId: string, name: string): Promise<GitActionResult> {
   return gitPost<GitActionResult>(conversationId, 'branch/create', { name });
+}
+
+export async function fetchGitStashList(conversationId: string): Promise<{ isGit: boolean; stashes: Array<{ ref: string; message: string }>; error?: string }> {
+  const r = await getJson<{ data: { isGit: boolean; stashes: Array<{ ref: string; message: string }>; error?: string } }>(
+    `/api/git/${encodeURIComponent(conversationId)}/stash/list`,
+  );
+  return r.data;
+}
+
+export function gitStashPopRef(conversationId: string, ref?: string): Promise<GitActionResult> {
+  return gitPost<GitActionResult>(conversationId, 'stash/pop', ref ? { ref } : {});
+}
+
+export function gitStashDrop(conversationId: string, ref: string): Promise<GitActionResult> {
+  return gitPost<GitActionResult>(conversationId, 'stash/drop', { ref });
+}
+
+export function gitStashFinish(conversationId: string, ref?: string): Promise<GitActionResult> {
+  return gitPost<GitActionResult>(conversationId, 'stash/finish', ref ? { ref } : {});
+}
+
+export async function cancelGitOperation(conversationId: string): Promise<{ ok: boolean; cancelled: number }> {
+  const res = await apiFetch(`/api/git/${encodeURIComponent(conversationId)}/cancel`, { method: 'POST' });
+  const body = (await res.json().catch(() => ({}))) as { data?: { ok: boolean; cancelled: number } };
+  return body.data ?? { ok: true, cancelled: 0 };
 }
 
 /** 弹系统文件夹选择框（桌面端），返回绝对路径；取消返回空串 */export async function pickFolder(): Promise<string> {

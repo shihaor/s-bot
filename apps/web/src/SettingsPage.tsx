@@ -170,6 +170,9 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onConfirm 
   const [glToken, setGlToken] = useState('');
   const [glBusy, setGlBusy] = useState(false);
   const [glStatus, setGlStatus] = useState<string>('');
+  const [gitUser, setGitUser] = useState('');
+  const [gitToken, setGitToken] = useState('');
+  const [gitCredBusy, setGitCredBusy] = useState(false);
   /* ---- 浏览器操作（Playwright MCP） ---- */
   const [browserEnabled, setBrowserEnabled] = useState(false);
   const [browserCmd, setBrowserCmd] = useState('');
@@ -317,6 +320,8 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onConfirm 
       setSbotUrl(s.sbotCenterUrl ?? '');
       setGlUrl(s.gitlabBaseUrl ?? '');
       setGlToken(s.gitlabToken ?? '');
+      setGitUser(s.gitCredentialUsername ?? '');
+      setGitToken(s.gitCredentialToken ?? '');
       setBrowserEnabled(s.browserEnabled === true);
       setBrowserCmd(s.browserMcpCommand ?? '');
       setBrowserDir(s.browserMcpDir ?? '');
@@ -1301,6 +1306,59 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onConfirm 
           </button>
           {glStatus && <span className="sub" style={{ margin: 0 }}>{glStatus}</span>}
         </div>
+      </div>
+
+      <div className="set-card">
+        <div className="card-head">
+          <div>
+            <h3>Git 凭据（HTTPS）</h3>
+            <p className="sub" style={{ marginBottom: 0 }}>
+              可选：代码面板 Git 推送 / 拉取走 HTTPS 时使用这里的用户名和 Token/密码（通过 GIT_ASKPASS 提供给 git，不会写进命令参数或日志）。
+              留空则使用系统 Git 凭据管理器 / SSH key。
+            </p>
+          </div>
+        </div>
+        <div className="two" style={{ marginTop: 12 }}>
+          <label className="field"><span>用户名</span>
+            <input
+              className="input"
+              value={gitUser}
+              onChange={(e) => setGitUser(e.target.value)}
+              placeholder="oauth2（GitLab 默认）"
+            />
+          </label>
+          <label className="field"><span>Token / 密码</span>
+            <input
+              className="input"
+              type="password"
+              value={gitToken}
+              onChange={(e) => setGitToken(e.target.value)}
+              placeholder="留空则不用应用内凭据"
+            />
+          </label>
+        </div>
+        <div className="settings-actions">
+          <button
+            className="btn primary"
+            disabled={gitCredBusy}
+            onClick={async () => {
+              setGitCredBusy(true);
+              try {
+                await patchSettings({ gitCredentialUsername: gitUser.trim(), gitCredentialToken: gitToken.trim() });
+                onToast(gitToken.trim() ? 'Git 凭据已保存' : '已清除应用内 Git 凭据，将使用系统凭据');
+              } catch (e) {
+                onToast(String((e as Error).message ?? e));
+              } finally {
+                setGitCredBusy(false);
+              }
+            }}
+          >
+            {gitCredBusy ? '保存中…' : '保存 Git 凭据'}
+          </button>
+        </div>
+        <p className="sub" style={{ margin: '10px 0 0' }}>
+          凭据保存在本机数据库；GitLab 用户名一般填 <code>oauth2</code>，Token 用有 write_repository 权限的 Personal/Project Access Token 即可。
+        </p>
       </div>
 
       <div className="set-card">
