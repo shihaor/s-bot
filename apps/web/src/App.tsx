@@ -3901,6 +3901,7 @@ export default function App() {
                         onPickFolder={() => void pickFolderAndBind(active.id)}
                         onOpenExternal={(p) => void openExternalPath(active.id, p)}
                         hintPath={openHint?.convId === active.id ? openHint.path : undefined}
+                        onOpenGitLab={() => { setView('gitlab'); setDrawerOpen(false); }}
                       />
                     </Suspense>
                   )}

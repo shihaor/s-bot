@@ -1,0 +1,392 @@
+import { execFile } from 'node:child_process';
+import { existsSync, statSync } from 'node:fs';
+import { isAbsolute, relative, resolve, sep } from 'node:path';
+
+/**
+ * 会话代码目录的本地 Git 能力（第一阶段）：
+ * 识别仓库、状态/分支/remote/ahead-behind、提交历史、暂存与提交、pull / push。
+ * 所有命令都以仓库根目录执行，不提供 force push / reset --hard 等危险操作。
+ */
+
+interface GitResult { ok: boolean; code: number; out: string }
+
+function runGit(cwd: string, args: string[], timeout = 20000): Promise<GitResult> {
+  return new Promise((res) => {
+    try {
+      execFile(
+        'git',
+        ['-c', 'core.quotepath=false', ...args],
+        {
+          cwd,
+          windowsHide: true,
+          timeout,
+          maxBuffer: 8 * 1024 * 1024,
+          encoding: 'utf8',
+          env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
+        },
+        (err, stdout, stderr) => {
+          const code = err && typeof (err as { code?: unknown }).code === 'number'
+            ? Number((err as { code?: number }).code)
+            : (err ? 1 : 0);
+          // 不要 trim 开头的空格：git status --porcelain 的 ' M file' 首列空格有含义
+          const out = `${String(stdout || '')}${stderr ? String(stderr) : ''}`.replace(/\s+$/, '');
+          res({ ok: !err, code, out });
+        },
+      );
+    } catch (e) {
+      res({ ok: false, code: -1, out: String(e) });
+    }
+  });
+}
+
+export interface GitFileStatus {
+  path: string;
+  /** porcelain 的 X（暂存区状态）和 Y（工作区状态） */
+  index: string;
+  worktree: string;
+  staged: boolean;
+  untracked: boolean;
+  status: 'added' | 'modified' | 'deleted' | 'renamed' | 'untracked' | 'conflict';
+}
+
+export interface GitStatus {
+  isGit: boolean;
+  root: string;
+  branch: string;
+  detached: boolean;
+  upstream: string;
+  remoteName: string;
+  remoteUrl: string;
+  ahead: number;
+  behind: number;
+  dirty: number;
+  staged: number;
+  files: GitFileStatus[];
+  error?: string;
+}
+
+async function resolveRoot(dir: string): Promise<{ root: string; ok: boolean; error?: string }> {
+  if (!dir || !existsSync(dir) || !statSync(dir).isDirectory()) return { root: '', ok: false, error: '目录不存在' };
+  const r = await runGit(dir, ['rev-parse', '--is-inside-work-tree']);
+  if (!r.ok || r.out.split(/\r?\n/)[0]?.trim() !== 'true') {
+    return { root: '', ok: false, error: '不是 Git 仓库' };
+  }
+  const top = await runGit(dir, ['rev-parse', '--show-toplevel']);
+  const root = top.ok ? (top.out.split(/\r?\n/)[0] || '').trim() : dir;
+  return { root: root || dir, ok: true };
+}
+
+function mapPorcelain(code: string, untracked: boolean): GitFileStatus['status'] {
+  if (untracked) return 'untracked';
+  if (code.includes('U') || code === 'AA' || code === 'DD') return 'conflict';
+  if (code.includes('A')) return 'added';
+  if (code.includes('D')) return 'deleted';
+  if (code.includes('R')) return 'renamed';
+  return 'modified';
+}
+
+function parsePorcelain(out: string): GitFileStatus[] {
+  const files: GitFileStatus[] = [];
+  for (const raw of out.split(/\r?\n/)) {
+    if (!raw || raw.length < 4) continue;
+    const index = raw[0] ?? ' ';
+    const worktree = raw[1] ?? ' ';
+    let path = raw.slice(3).trim();
+    if (!path) continue;
+    if (path.includes(' -> ')) path = path.split(' -> ').pop()!.trim();
+    path = path.replace(/^"|"$/g, '');
+    const untracked = index === '?' && worktree === '?';
+    files.push({
+      path,
+      index,
+      worktree,
+      staged: !untracked && index !== ' ' && index !== '?',
+      untracked,
+      status: mapPorcelain(`${index}${worktree}`, untracked),
+    });
+  }
+  return files;
+}
+
+/** 相对路径必须落在仓库内 */
+function safeRepoPath(root: string, file: string): string | null {
+  const clean = String(file ?? '').replace(/\\/g, '/').replace(/^\/+/, '').trim();
+  if (!clean || clean.split('/').some((s) => s === '..' || s === '')) return null;
+  if (isAbsolute(clean) || /^[a-zA-Z]:/.test(clean)) return null;
+  const abs = resolve(root, clean);
+  const rel = relative(resolve(root), abs);
+  if (!rel || rel.startsWith('..') || rel.includes(`..${sep}`)) return null;
+  return clean;
+}
+
+export async function gitStatus(dir: string): Promise<GitStatus> {
+  const empty: GitStatus = {
+    isGit: false, root: '', branch: '', detached: false, upstream: '', remoteName: '', remoteUrl: '',
+    ahead: 0, behind: 0, dirty: 0, staged: 0, files: [],
+  };
+  const { root, ok, error } = await resolveRoot(dir);
+  if (!ok) return { ...empty, error: error ?? '不是 Git 仓库' };
+
+  const branchRef = await runGit(root, ['symbolic-ref', '--short', '-q', 'HEAD']);
+  let branch = branchRef.out.split(/\r?\n/)[0]?.trim() ?? '';
+  let detached = false;
+  if (!branch) {
+    detached = true;
+    const sha = await runGit(root, ['rev-parse', '--short', 'HEAD']);
+    branch = sha.ok ? `(detached ${sha.out.split(/\r?\n/)[0]?.trim()})` : '(无提交)';
+  }
+  const up = await runGit(root, ['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}']);
+  const upstream = up.ok ? (up.out.split(/\r?\n/)[0]?.trim() ?? '') : '';
+  let ahead = 0;
+  let behind = 0;
+  if (upstream) {
+    const cnt = await runGit(root, ['rev-list', '--left-right', '--count', 'HEAD...@{u}']);
+    if (cnt.ok) {
+      const [a, b] = cnt.out.trim().split(/\s+/);
+      ahead = Number(a) || 0;
+      behind = Number(b) || 0;
+    }
+  }
+  let remoteName = '';
+  let remoteUrl = '';
+  const remotes = await runGit(root, ['remote']);
+  const names = remotes.out.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+  if (names.length) {
+    remoteName = names.includes('origin') ? 'origin' : names[0]!;
+    const url = await runGit(root, ['remote', 'get-url', remoteName]);
+    remoteUrl = url.ok ? (url.out.split(/\r?\n/)[0]?.trim() ?? '') : '';
+  }
+  const st = await runGit(root, ['status', '--porcelain', '-uall']);
+  const files = st.ok ? parsePorcelain(st.out) : [];
+  return {
+    isGit: true,
+    root,
+    branch,
+    detached,
+    upstream,
+    remoteName,
+    remoteUrl,
+    ahead,
+    behind,
+    dirty: files.length,
+    staged: files.filter((f) => f.staged).length,
+    files,
+  };
+}
+
+export interface GitCommitSummary {
+  hash: string;
+  short: string;
+  author: string;
+  email: string;
+  date: number;
+  subject: string;
+  refs: string;
+}
+
+export async function gitLog(dir: string, limit = 30): Promise<{ isGit: boolean; commits: GitCommitSummary[]; error?: string }> {
+  const { root, ok, error } = await resolveRoot(dir);
+  if (!ok) return { isGit: false, commits: [], error: error ?? '不是 Git 仓库' };
+  const n = Math.min(100, Math.max(1, Math.floor(limit) || 30));
+  const r = await runGit(root, [
+    'log', `-n`, String(n), '--date=unix',
+    '--pretty=format:%H%x1f%h%x1f%an%x1f%ae%x1f%at%x1f%s%x1f%D%x1e',
+  ]);
+  if (!r.ok) {
+    // 空仓库（还没有任何提交）不算错误
+    return { isGit: true, commits: [] };
+  }
+  const commits = r.out.split('\x1e').map((chunk) => chunk.trim()).filter(Boolean).map((chunk) => {
+    const p = chunk.split('\x1f');
+    return {
+      hash: p[0] ?? '',
+      short: p[1] ?? '',
+      author: p[2] ?? '',
+      email: p[3] ?? '',
+      date: (Number(p[4]) || 0) * 1000,
+      subject: p[5] ?? '',
+      refs: p[6] ?? '',
+    };
+  }).filter((c) => c.hash);
+  return { isGit: true, commits };
+}
+
+export interface GitCommitFile {
+  path: string;
+  status: string;
+  additions: number;
+  deletions: number;
+  binary: boolean;
+}
+
+export interface GitCommitDetail {
+  isGit: boolean;
+  commit?: GitCommitSummary & { body: string };
+  files: GitCommitFile[];
+  diff: string;
+  truncated: boolean;
+  error?: string;
+}
+
+export async function gitCommitDetail(dir: string, hash: string): Promise<GitCommitDetail> {
+  const empty: GitCommitDetail = { isGit: false, files: [], diff: '', truncated: false };
+  if (!/^[0-9a-f]{4,40}$/i.test(hash)) return { ...empty, error: '提交编号不合法' };
+  const { root, ok, error } = await resolveRoot(dir);
+  if (!ok) return { ...empty, error: error ?? '不是 Git 仓库' };
+  const meta = await runGit(root, ['show', '-s', '--date=unix', '--format=%H%x1f%h%x1f%an%x1f%ae%x1f%at%x1f%s%x1f%b', hash]);
+  if (!meta.ok) return { ...empty, isGit: true, error: meta.out || '找不到这次提交' };
+  const p = meta.out.split('\x1f');
+  const commit = {
+    hash: p[0] ?? hash,
+    short: p[1] ?? hash.slice(0, 7),
+    author: p[2] ?? '',
+    email: p[3] ?? '',
+    date: (Number(p[4]) || 0) * 1000,
+    subject: p[5] ?? '',
+    refs: '',
+    body: (p[6] ?? '').trim(),
+  };
+  const files: GitCommitFile[] = [];
+  const numstat = await runGit(root, ['show', '--numstat', '--format=', hash]);
+  if (numstat.ok) {
+    for (const line of numstat.out.split(/\r?\n/)) {
+      if (!line.trim()) continue;
+      const [a, d, ...rest] = line.split('\t');
+      const path = rest.join('\t').trim();
+      if (!path) continue;
+      const binary = a === '-' || d === '-';
+      const existing = files.find((f) => f.path === path);
+      if (existing) continue;
+      files.push({
+        path,
+        status: 'modified',
+        additions: binary ? 0 : Number(a) || 0,
+        deletions: binary ? 0 : Number(d) || 0,
+        binary,
+      });
+    }
+  }
+  const names = await runGit(root, ['show', '--name-status', '--format=', hash]);
+  if (names.ok) {
+    for (const line of names.out.split(/\r?\n/)) {
+      if (!line.trim()) continue;
+      const [code, ...rest] = line.split('\t');
+      const path = (rest.length > 1 ? rest[rest.length - 1] : rest[0] ?? '').trim();
+      if (!path) continue;
+      const f = files.find((x) => x.path === path);
+      if (f) f.status = code ?? 'M';
+    }
+  }
+  const MAX = 300_000;
+  const diffRes = await runGit(root, ['show', '--format=', '--patch', '--no-color', hash], 30000);
+  const truncated = diffRes.out.length > MAX;
+  return {
+    isGit: true,
+    commit,
+    files,
+    diff: truncated ? `${diffRes.out.slice(0, MAX)}\n…（diff 过长，已截断）` : diffRes.out,
+    truncated,
+  };
+}
+
+export interface GitActionResult {
+  ok: boolean;
+  output: string;
+  error?: string;
+  code?: string;
+  status?: GitStatus;
+}
+
+export async function gitStage(dir: string, file: string, stage: boolean): Promise<GitActionResult> {
+  const { root, ok, error } = await resolveRoot(dir);
+  if (!ok) return { ok: false, output: '', error: error ?? '不是 Git 仓库' };
+  const rel = safeRepoPath(root, file);
+  if (!rel) return { ok: false, output: '', error: '文件路径不合法' };
+  let r = await runGit(root, stage ? ['add', '--', rel] : ['reset', '-q', 'HEAD', '--', rel]);
+  // 还没有任何提交时 `reset HEAD` 不存在：用 rm --cached 取消暂存
+  if (!stage && !r.ok) {
+    r = await runGit(root, ['rm', '--cached', '-q', '--force', '--', rel]);
+  }
+  const status = await gitStatus(root);
+  if (!r.ok) return { ok: false, output: r.out, error: r.out || '暂存操作失败', status };
+  return { ok: true, output: r.out || (stage ? `已暂存：${rel}` : `已取消暂存：${rel}`), status };
+}
+
+export async function gitCommit(dir: string, message: string): Promise<GitActionResult> {
+  const msg = String(message ?? '').trim();
+  if (!msg) return { ok: false, output: '', error: '请填写提交说明' };
+  const { root, ok, error } = await resolveRoot(dir);
+  if (!ok) return { ok: false, output: '', error: error ?? '不是 Git 仓库' };
+  const before = await gitStatus(root);
+  if (before.staged === 0) return { ok: false, output: '', error: '没有已暂存的文件，请先勾选要提交的改动', status: before };
+  const extra: string[] = [];
+  const name = await runGit(root, ['config', 'user.name']);
+  const email = await runGit(root, ['config', 'user.email']);
+  if (!name.ok || !name.out.trim()) extra.push('-c', 'user.name=S-BOT');
+  if (!email.ok || !email.out.trim()) extra.push('-c', 'user.email=sbot@local');
+  const r = await runGit(root, [...extra, 'commit', '-m', msg], 60000);
+  const status = await gitStatus(root);
+  if (!r.ok) return { ok: false, output: r.out, error: r.out || '提交失败', status };
+  return { ok: true, output: r.out, status };
+}
+
+export async function gitPull(dir: string): Promise<GitActionResult> {
+  const { root, ok, error } = await resolveRoot(dir);
+  if (!ok) return { ok: false, output: '', error: error ?? '不是 Git 仓库' };
+  const pre = await gitStatus(root);
+  if (!pre.upstream) return { ok: false, output: '', code: 'no-upstream', error: '当前分支没有设置上游分支，无法拉取', status: pre };
+  if (pre.dirty > 0) return { ok: false, output: '', code: 'dirty', error: '工作区还有未提交的改动，请先提交后再拉取', status: pre };
+  // 先 fetch 一次，让 ahead/behind 基于最新远程状态
+  await runGit(root, ['fetch', '--prune'], 30000);
+  const st = await gitStatus(root);
+  const r = await runGit(root, ['pull', '--ff-only'], 60000);
+  const status = await gitStatus(root);
+  if (!r.ok) {
+    const hint = /Not possible to fast-forward|diverging/i.test(r.out)
+      ? '本地和远程分支已分叉，不能快进合并；请先手动处理分支（当前只支持 fast-forward 拉取）'
+      : '';
+    return { ok: false, output: r.out, error: hint || r.out || '拉取失败', code: hint ? 'diverged' : undefined, status };
+  }
+  return { ok: true, output: r.out || '已是最新，没有新的提交', status };
+}
+
+export async function gitPush(dir: string, setUpstream = false): Promise<GitActionResult> {
+  const { root, ok, error } = await resolveRoot(dir);
+  if (!ok) return { ok: false, output: '', error: error ?? '不是 Git 仓库' };
+  const st = await gitStatus(root);
+  if (st.dirty > 0) return { ok: false, output: '', code: 'dirty', error: '工作区还有未提交的改动，请先提交后再推送', status: st };
+  if (st.detached) return { ok: false, output: '', code: 'detached', error: '当前处于分离 HEAD 状态，请先切换到分支再推送', status: st };
+  if (!st.remoteName) return { ok: false, output: '', code: 'no-remote', error: '仓库没有配置远程仓库（remote）', status: st };
+  if (!st.upstream) {
+    const target = st.remoteName;
+    if (!setUpstream) {
+      return {
+        ok: false,
+        output: '',
+        code: 'no-upstream',
+        error: `当前分支「${st.branch}」还没有上游分支；确认后会执行：git push -u ${target} ${st.branch}`,
+        status: st,
+      };
+    }
+    const r = await runGit(root, ['push', '-u', target, st.branch], 90000);
+    const status = await gitStatus(root);
+    if (!r.ok) return { ok: false, output: r.out, error: r.out || '推送失败', status };
+    return { ok: true, output: r.out || `已推送并设置上游：${target}/${st.branch}`, status };
+  }
+  if (st.behind > 0) {
+    return { ok: false, output: '', code: 'behind', error: '远程分支有新提交，请先拉取（pull）再推送', status: st };
+  }
+  // 推送前先 fetch 一次，确认远程没有新提交（避免被远程拒绝或误判）
+  await runGit(root, ['fetch', '--prune'], 30000);
+  const fresh = await gitStatus(root);
+  if (fresh.behind > 0) {
+    return { ok: false, output: '', code: 'behind', error: '远程分支有新提交，请先拉取（pull）再推送', status: fresh };
+  }
+  if (fresh.ahead === 0) {
+    return { ok: true, output: `没有需要推送的提交（${fresh.branch} 已与 ${fresh.upstream} 同步）`, status: fresh };
+  }
+  const r = await runGit(root, ['push'], 90000);
+  const status = await gitStatus(root);
+  if (!r.ok) return { ok: false, output: r.out, error: r.out || '推送失败', status };
+  return { ok: true, output: r.out || `已推送 ${fresh.ahead} 个提交到 ${fresh.upstream}`, status };
+}

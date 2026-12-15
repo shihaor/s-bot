@@ -1543,6 +1543,112 @@ export async function unbindConversationWorkspace(conversationId: string): Promi
   return body.data;
 }
 
+/* ---------- 本地 Git（代码目录） ---------- */
+
+export interface GitFileStatus {
+  path: string;
+  index: string;
+  worktree: string;
+  staged: boolean;
+  untracked: boolean;
+  status: 'added' | 'modified' | 'deleted' | 'renamed' | 'untracked' | 'conflict';
+}
+
+export interface GitStatus {
+  isGit: boolean;
+  root: string;
+  branch: string;
+  detached: boolean;
+  upstream: string;
+  remoteName: string;
+  remoteUrl: string;
+  ahead: number;
+  behind: number;
+  dirty: number;
+  staged: number;
+  files: GitFileStatus[];
+  error?: string;
+}
+
+export interface GitCommitSummary {
+  hash: string;
+  short: string;
+  author: string;
+  email: string;
+  date: number;
+  subject: string;
+  refs: string;
+}
+
+export interface GitCommitFile {
+  path: string;
+  status: string;
+  additions: number;
+  deletions: number;
+  binary: boolean;
+}
+
+export interface GitCommitDetail {
+  isGit: boolean;
+  commit?: GitCommitSummary & { body: string };
+  files: GitCommitFile[];
+  diff: string;
+  truncated: boolean;
+  error?: string;
+}
+
+export interface GitActionResult {
+  ok: boolean;
+  output: string;
+  error?: string;
+  code?: string;
+  status?: GitStatus;
+}
+
+export async function fetchGitStatus(conversationId: string): Promise<GitStatus> {
+  const r = await getJson<{ data: GitStatus }>(`/api/git/${encodeURIComponent(conversationId)}/status`);
+  return r.data;
+}
+
+export async function fetchGitLog(conversationId: string, limit = 30): Promise<{ isGit: boolean; commits: GitCommitSummary[]; error?: string }> {
+  const r = await getJson<{ data: { isGit: boolean; commits: GitCommitSummary[]; error?: string } }>(
+    `/api/git/${encodeURIComponent(conversationId)}/log?limit=${limit}`,
+  );
+  return r.data;
+}
+
+export async function fetchGitCommitDetail(conversationId: string, hash: string): Promise<GitCommitDetail> {
+  const r = await getJson<{ data: GitCommitDetail }>(`/api/git/${encodeURIComponent(conversationId)}/commit/${encodeURIComponent(hash)}`);
+  return r.data;
+}
+
+async function gitPost<T>(conversationId: string, action: string, body: Record<string, unknown> = {}): Promise<T> {
+  const res = await apiFetch(`/api/git/${encodeURIComponent(conversationId)}/${action}`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  const data = (await res.json().catch(() => ({}))) as { data?: T; error?: string };
+  if (!res.ok || !data.data) throw new Error(data.error || 'Git 操作失败');
+  return data.data;
+}
+
+export function gitStageFile(conversationId: string, file: string, stage: boolean): Promise<GitActionResult> {
+  return gitPost<GitActionResult>(conversationId, 'stage', { file, stage });
+}
+
+export function gitCommitChanges(conversationId: string, message: string): Promise<GitActionResult> {
+  return gitPost<GitActionResult>(conversationId, 'commit', { message });
+}
+
+export function gitPullRepo(conversationId: string): Promise<GitActionResult> {
+  return gitPost<GitActionResult>(conversationId, 'pull');
+}
+
+export function gitPushRepo(conversationId: string, setUpstream = false): Promise<GitActionResult> {
+  return gitPost<GitActionResult>(conversationId, 'push', { setUpstream });
+}
+
 /** 弹系统文件夹选择框（桌面端），返回绝对路径；取消返回空串 */export async function pickFolder(): Promise<string> {
   const res = await apiFetch('/api/dialog/pick-folder', { method: 'POST' });
   const body = (await res.json().catch(() => ({}))) as { data?: { path?: string }; error?: string };

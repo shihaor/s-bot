@@ -138,6 +138,7 @@ import { reporterStatus, reportToCenter, startReporter } from './sbotCenter.js';
 import { browserToolkitInfo, ensureBrowserMcpStarted, openBrowserDir } from './browserMcp.js';
 import { browserKitInstallState, browserKitStatus, installBrowserKit } from './browserKit.js';
 import { ensureGitBaseline, listTree, originalFile, readWorkspaceFile, refreshGitBaseline, safeRel, workspaceChanges } from './workspace.js';
+import { gitCommit, gitCommitDetail, gitLog, gitPull, gitPush, gitStage, gitStatus } from './git.js';
 import {
   diffToPrompt, extractReviewNote, getMr, getMrDiff, getProject, gitlabConfigured, listBranches, listCommits,
   listMrNotes, listMrs, postMrNote, searchProjects, setCommitStatus,
@@ -6177,6 +6178,61 @@ function pickWorkspaceDir(conversationId: string): { root: string; dir: string }
   const root = workspaceDirFor(conversationId);
   return { root, dir: root };
 }
+
+/** ---------- 本地 Git（代码目录） ---------- */
+
+function gitWorkspaceDir(conversationId: string): string | null {
+  if (!getConversation(conversationId)) return null;
+  return workspaceDirFor(conversationId);
+}
+
+app.get('/api/git/:conversationId/status', async (c) => {
+  const dir = gitWorkspaceDir(c.req.param('conversationId'));
+  if (!dir) return c.json({ error: 'conversation not found' }, 404);
+  return c.json({ data: await gitStatus(dir) });
+});
+
+app.get('/api/git/:conversationId/log', async (c) => {
+  const dir = gitWorkspaceDir(c.req.param('conversationId'));
+  if (!dir) return c.json({ error: 'conversation not found' }, 404);
+  const limit = Number(c.req.query('limit')) || 30;
+  return c.json({ data: await gitLog(dir, limit) });
+});
+
+app.get('/api/git/:conversationId/commit/:hash', async (c) => {
+  const dir = gitWorkspaceDir(c.req.param('conversationId'));
+  if (!dir) return c.json({ error: 'conversation not found' }, 404);
+  return c.json({ data: await gitCommitDetail(dir, c.req.param('hash')) });
+});
+
+app.post('/api/git/:conversationId/stage', async (c) => {
+  const dir = gitWorkspaceDir(c.req.param('conversationId'));
+  if (!dir) return c.json({ error: 'conversation not found' }, 404);
+  const b = await c.req.json().catch(() => ({} as any));
+  const file = String(b?.file ?? b?.path ?? '');
+  if (!file) return c.json({ error: 'file required' }, 400);
+  return c.json({ data: await gitStage(dir, file, b?.stage !== false) });
+});
+
+app.post('/api/git/:conversationId/commit', async (c) => {
+  const dir = gitWorkspaceDir(c.req.param('conversationId'));
+  if (!dir) return c.json({ error: 'conversation not found' }, 404);
+  const b = await c.req.json().catch(() => ({} as any));
+  return c.json({ data: await gitCommit(dir, String(b?.message ?? '')) });
+});
+
+app.post('/api/git/:conversationId/pull', async (c) => {
+  const dir = gitWorkspaceDir(c.req.param('conversationId'));
+  if (!dir) return c.json({ error: 'conversation not found' }, 404);
+  return c.json({ data: await gitPull(dir) });
+});
+
+app.post('/api/git/:conversationId/push', async (c) => {
+  const dir = gitWorkspaceDir(c.req.param('conversationId'));
+  if (!dir) return c.json({ error: 'conversation not found' }, 404);
+  const b = await c.req.json().catch(() => ({} as any));
+  return c.json({ data: await gitPush(dir, b?.setUpstream === true) });
+});
 
 app.get('/api/workspace/:conversationId/changes', async (c) => {
   const { root, dir } = pickWorkspaceDir(c.req.param('conversationId'));

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Message } from '@sbot/shared';
-import { fetchWorkspaceFile, fetchWorkspaceTree, revealFile, type WorkspaceChanges, type WorkspaceEntry, type WorkspaceFile } from './api';
+import { fetchGitStatus, fetchWorkspaceFile, fetchWorkspaceTree, revealFile, type GitStatus, type WorkspaceChanges, type WorkspaceEntry, type WorkspaceFile } from './api';
+import { GitPanel } from './GitPanel';
 import { setFileDrag } from './drag';
 import monaco, { languageOf, monacoTheme } from './monacoSetup';
 import { rememberCopied } from './clip';
@@ -94,6 +95,7 @@ export function CodePanel({
   onOpenExternal,
   hintPath,
   onRefLines,
+  onOpenGitLab,
 }: {
   conversationId: string;
   messages: Message[];
@@ -106,6 +108,8 @@ export function CodePanel({
   hintPath?: string;
   /** 把选中的代码行引用到输入框 */
   onRefLines?: (ref: { path: string; name: string; start: number; end: number; text: string }) => void;
+  /** 去 GitLab 消息页（本地 remote 匹配到已绑定仓库时） */
+  onOpenGitLab?: () => void;
 }) {
   const [entries, setEntries] = useState<WorkspaceEntry[]>([]);
   const [changes, setChanges] = useState<WorkspaceChanges | null>(null);
@@ -125,6 +129,8 @@ export function CodePanel({
   const [gotoText, setGotoText] = useState('');
   const [menu, setMenu] = useState<{ x: number; y: number; path: string; size?: number } | null>(null);
   const [selLines, setSelLines] = useState<{ start: number; end: number } | null>(null);
+  const [gitStatus, setGitStatus] = useState<GitStatus | null>(null);
+  const [gitOpen, setGitOpen] = useState(false);
 
   const hostRef = useRef<HTMLDivElement | null>(null);
   const editorRef = useRef<monaco.editor.IStandaloneCodeEditor | monaco.editor.IStandaloneDiffEditor | null>(null);
@@ -143,6 +149,14 @@ export function CodePanel({
   }, [changes]);
 
   /* ---------- 数据 ---------- */
+  const loadGit = useCallback(async () => {
+    try {
+      setGitStatus(await fetchGitStatus(conversationId));
+    } catch {
+      setGitStatus(null);
+    }
+  }, [conversationId]);
+
   const loadTree = useCallback(async () => {
     if (treeBusy.current) return;
     treeBusy.current = true;
@@ -153,6 +167,7 @@ export function CodePanel({
       setTruncated(t.truncated);
       setRoot(t.dir);
       setError(null);
+      void loadGit();
       // 没选文件时自动挑一个改动过的文件
       const first = t.changes.files.find((f) => f.status !== 'deleted')?.path
         ?? t.entries.find((e) => e.type === 'file')?.path
@@ -164,7 +179,7 @@ export function CodePanel({
       treeBusy.current = false;
       setLoading(false);
     }
-  }, [conversationId]);
+  }, [conversationId, loadGit]);
 
   const loadFile = useCallback(async (p: string) => {
     try {
@@ -183,6 +198,8 @@ export function CodePanel({
     setPath(null);
     setFile(null);
     setError(null);
+    setGitStatus(null);
+    setGitOpen(false);
     setPrefix('');
     setGotoText('');
     lastFollowed.current = null;
@@ -597,6 +614,18 @@ export function CodePanel({
           {changedCount > 0 && <><b className="add">+{changes?.added ?? 0}</b> <b className="del">−{changes?.removed ?? 0}</b></>}
           {changedCount > 0 ? ` · ${changedCount} 文件` : ''}
         </span>
+        {gitStatus?.isGit && (
+          <button
+            className={`cp-git-badge ${gitStatus.dirty > 0 ? 'dirty' : ''}`}
+            title={`${gitStatus.branch}${gitStatus.upstream ? ` → ${gitStatus.upstream}` : ''} · ↑${gitStatus.ahead} ↓${gitStatus.behind} · ${gitStatus.dirty} 个未提交改动\n点击打开 Git 面板`}
+            onClick={() => setGitOpen(true)}
+          >
+            ⎇ {gitStatus.branch}
+            {gitStatus.ahead > 0 ? ` ↑${gitStatus.ahead}` : ''}
+            {gitStatus.behind > 0 ? ` ↓${gitStatus.behind}` : ''}
+            {gitStatus.dirty > 0 ? ` · ${gitStatus.dirty}` : ''}
+          </button>
+        )}
         <button className="cp-toggle" onClick={() => setStepsOpen((v) => !v)}>
           {stepsOpen ? '收起' : '步骤'}
         </button>
@@ -768,6 +797,16 @@ export function CodePanel({
             </button>
           )}
         </div>
+      )}
+
+      {gitOpen && (
+        <GitPanel
+          conversationId={conversationId}
+          running={running}
+          onClose={() => { setGitOpen(false); void loadGit(); }}
+          onChanged={() => { void loadTree(); void loadGit(); }}
+          onOpenGitLab={onOpenGitLab}
+        />
       )}
     </div>
   );
