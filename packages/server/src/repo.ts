@@ -166,6 +166,107 @@ export function listMessages(conversationId: string, limit = 200): Message[] {
   return rows.map(mapMessage);
 }
 
+/* ---------- 全局搜索（会话标题 + 消息正文） ---------- */
+
+export interface GlobalSearchMessage {
+  id: string;
+  conversationId: string;
+  conversationTitle: string;
+  authorType: string;
+  authorName: string | null;
+  authorColor: string | null;
+  authorInitial: string | null;
+  role: string;
+  snippet: string;
+  createdAt: number;
+}
+
+export interface GlobalSearchConversation {
+  id: string;
+  title: string;
+  type: string;
+  updatedAt: number;
+  snippet: string;
+}
+
+export interface GlobalSearchResult {
+  conversations: GlobalSearchConversation[];
+  messages: GlobalSearchMessage[];
+}
+
+function searchSnippet(text: string, query: string, radius = 70): string {
+  const flat = String(text ?? '').replace(/\s+/g, ' ').trim();
+  if (!flat) return '';
+  const idx = flat.toLowerCase().indexOf(query.toLowerCase());
+  if (idx < 0) return flat.slice(0, radius * 2);
+  const start = Math.max(0, idx - radius);
+  const end = Math.min(flat.length, idx + query.length + radius);
+  return `${start > 0 ? '…' : ''}${flat.slice(start, end)}${end < flat.length ? '…' : ''}`;
+}
+
+export function searchAll(query: string, opts?: { conversationId?: string | null; limit?: number }): GlobalSearchResult {
+  const q = String(query ?? '').trim();
+  if (!q) return { conversations: [], messages: [] };
+  const like = `%${q.replace(/[\\%_]/g, '\\$&')}%`;
+  const limit = Math.min(100, Math.max(1, opts?.limit ?? 40));
+  const scopeConv = String(opts?.conversationId ?? '').trim();
+
+  const msgRows = (scopeConv
+    ? db.prepare(
+        `SELECT m.*, c.title AS conversation_title
+         FROM messages m JOIN conversations c ON c.id = m.conversation_id
+         WHERE m.conversation_id = ? AND m.text LIKE ? ESCAPE '\\'
+         ORDER BY m.created_at DESC LIMIT ?`,
+      ).all(scopeConv, like, limit)
+    : db.prepare(
+        `SELECT m.*, c.title AS conversation_title
+         FROM messages m JOIN conversations c ON c.id = m.conversation_id
+         WHERE m.text LIKE ? ESCAPE '\\'
+         ORDER BY m.created_at DESC LIMIT ?`,
+      ).all(like, limit)) as any[];
+
+  const messages: GlobalSearchMessage[] = msgRows.map((r) => ({
+    id: String(r.id),
+    conversationId: String(r.conversation_id),
+    conversationTitle: String(r.conversation_title ?? ''),
+    authorType: String(r.author_type ?? ''),
+    authorName: r.author_name ? String(r.author_name) : null,
+    authorColor: r.author_color ? String(r.author_color) : null,
+    authorInitial: r.author_initial ? String(r.author_initial) : null,
+    role: String(r.role ?? ''),
+    snippet: searchSnippet(String(r.text ?? ''), q),
+    createdAt: Number(r.created_at ?? 0),
+  }));
+
+  let conversations: GlobalSearchConversation[] = [];
+  if (!scopeConv) {
+    const convRows = db.prepare(
+      `SELECT c.id, c.title, c.type, c.updated_at FROM conversations c
+       WHERE c.title LIKE ? ESCAPE '\\'
+          OR EXISTS (SELECT 1 FROM messages m WHERE m.conversation_id = c.id AND m.text LIKE ? ESCAPE '\\')
+       ORDER BY c.updated_at DESC LIMIT 20`,
+    ).all(like, like) as any[];
+    conversations = convRows.map((r) => {
+      const title = String(r.title ?? '');
+      let snippet = '';
+      if (!title.toLowerCase().includes(q.toLowerCase())) {
+        const hit = db.prepare(
+          `SELECT text FROM messages WHERE conversation_id = ? AND text LIKE ? ESCAPE '\\' ORDER BY created_at DESC LIMIT 1`,
+        ).get(String(r.id), like) as { text?: string } | undefined;
+        snippet = searchSnippet(String(hit?.text ?? ''), q);
+      }
+      return {
+        id: String(r.id),
+        title,
+        type: String(r.type ?? ''),
+        updatedAt: Number(r.updated_at ?? 0),
+        snippet,
+      };
+    });
+  }
+  return { conversations, messages };
+}
+
 /** 智能体的跨会话记忆：取它在私聊（或最近一个其它会话）里的最近发言 */
 export function agentCrossMemory(agentId: string, excludeConvId: string, limit = 6): Message[] {
   const dm = db

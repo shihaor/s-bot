@@ -40,8 +40,45 @@ export async function fetchConversations(): Promise<Conversation[]> {
   return r.data;
 }
 
-export async function fetchMessages(conversationId: string): Promise<Message[]> {
-  const r = await getJson<{ data: Message[] }>(`/api/conversations/${conversationId}/messages`);
+export async function fetchMessages(conversationId: string, limit?: number): Promise<Message[]> {
+  const q = limit ? `?limit=${encodeURIComponent(String(limit))}` : '';
+  const r = await getJson<{ data: Message[] }>(`/api/conversations/${conversationId}/messages${q}`);
+  return r.data;
+}
+
+/* ---------- 全局搜索 ---------- */
+
+export interface GlobalSearchMessage {
+  id: string;
+  conversationId: string;
+  conversationTitle: string;
+  authorType: string;
+  authorName: string | null;
+  authorColor: string | null;
+  authorInitial: string | null;
+  role: string;
+  snippet: string;
+  createdAt: number;
+}
+
+export interface GlobalSearchConversation {
+  id: string;
+  title: string;
+  type: string;
+  updatedAt: number;
+  snippet: string;
+}
+
+export interface GlobalSearchResult {
+  query: string;
+  conversations: GlobalSearchConversation[];
+  messages: GlobalSearchMessage[];
+}
+
+export async function searchAll(query: string, conversationId?: string | null): Promise<GlobalSearchResult> {
+  const params = new URLSearchParams({ q: query });
+  if (conversationId) params.set('conversationId', conversationId);
+  const r = await getJson<{ data: GlobalSearchResult }>(`/api/search?${params.toString()}`);
   return r.data;
 }
 

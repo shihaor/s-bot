@@ -1,8 +1,8 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import type { Agent, Conversation, GroupWorkflow, Message, ModelInfo, Task } from '@sbot/shared';
-import type { AgentCoachDraft } from './api';
+import type { Agent, Conversation, GroupWorkflow, HandoffPackage, Message, ModelInfo, Task } from '@sbot/shared';
+import type { AgentCoachDraft, GlobalSearchResult } from './api';
 import AgentCoach from './AgentCoach';
-import { previewGroupWorkflow } from './api';
+import { exportConversation as exportConversationApi, previewGroupWorkflow, searchAll } from './api';
 import WorkflowEditor from './WorkflowEditor';
 import WorkflowCoach from './WorkflowCoach';
 import { Markdown } from './markdown';
@@ -181,6 +181,308 @@ export function SearchPanel({
           })}
         </div>
         <div className="search-foot">{q ? `${results.length} 条结果` : '最近消息'} · ↑ 点击跳转</div>
+      </div>
+    </div>
+  );
+}
+
+function HighlightText({ text, q }: { text: string; q: string }) {
+  const needle = q.trim();
+  if (!needle) return <>{text}</>;
+  const low = text.toLowerCase();
+  const n = needle.toLowerCase();
+  const parts: React.ReactNode[] = [];
+  let from = 0;
+  let idx = low.indexOf(n, from);
+  let guard = 0;
+  while (idx >= 0 && guard < 40) {
+    if (idx > from) parts.push(text.slice(from, idx));
+    parts.push(<mark key={`${idx}-${guard}`}>{text.slice(idx, idx + needle.length)}</mark>);
+    from = idx + needle.length;
+    idx = low.indexOf(n, from);
+    guard++;
+  }
+  if (from < text.length) parts.push(text.slice(from));
+  return <>{parts}</>;
+}
+
+/** 全局搜索：跨会话搜标题与消息正文 */
+export function GlobalSearchDialog({
+  conversations,
+  initialConversationId,
+  onOpenResult,
+  onClose,
+}: {
+  conversations: Conversation[];
+  initialConversationId?: string | null;
+  onOpenResult: (conversationId: string, messageId?: string) => void;
+  onClose: () => void;
+}) {
+  const [q, setQ] = useState('');
+  const [scope, setScope] = useState<'all' | 'current'>('all');
+  const [result, setResult] = useState<GlobalSearchResult>({ query: '', conversations: [], messages: [] });
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose]);
+
+  useEffect(() => {
+    const query = q.trim();
+    if (!query) {
+      setResult({ query: '', conversations: [], messages: [] });
+      setLoading(false);
+      setError('');
+      return;
+    }
+    let cancelled = false;
+    setLoading(true);
+    setError('');
+    const timer = window.setTimeout(() => {
+      void searchAll(query, scope === 'current' ? initialConversationId ?? null : null)
+        .then((r) => { if (!cancelled) setResult(r); })
+        .catch((e) => { if (!cancelled) setError(String((e as Error)?.message ?? e)); })
+        .finally(() => { if (!cancelled) setLoading(false); });
+    }, 180);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [q, scope, initialConversationId]);
+
+  const recent = useMemo(() => conversations.slice(0, 12), [conversations]);
+  const empty = !loading && q.trim() && result.conversations.length === 0 && result.messages.length === 0;
+
+  return (
+    <div className="overlay top" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
+      <div className="search-panel">
+        <div className="search-head">
+          <span className="ico">⌕</span>
+          <input autoFocus placeholder="搜索会话标题和全部消息…" value={q} onChange={(e) => setQ(e.target.value)} />
+          <kbd>Esc</kbd>
+        </div>
+        <div className="search-scope">
+          <button className={scope === 'all' ? 'on' : ''} onClick={() => setScope('all')}>全部会话</button>
+          <button
+            className={scope === 'current' ? 'on' : ''}
+            disabled={!initialConversationId}
+            onClick={() => setScope('current')}
+          >
+            当前会话
+          </button>
+          <span className="search-scope-tip">
+            {loading ? '搜索中…' : q.trim() ? `${result.conversations.length} 个会话 · ${result.messages.length} 条消息` : '全局搜索 · Ctrl+K 打开'}
+          </span>
+        </div>
+        <div className="search-results">
+          {error && <div className="search-empty">{error}</div>}
+          {empty && <div className="search-empty">没有找到匹配的会话或消息</div>}
+          {!q.trim() && (
+            <>
+              <div className="search-section">最近会话</div>
+              {recent.map((c) => (
+                <button key={c.id} className="search-row" onClick={() => onOpenResult(c.id)}>
+                  <span className="who">{c.title}</span>
+                  <span className="text">{c.members.map((m) => m.name).join('、').slice(0, 80)}</span>
+                </button>
+              ))}
+            </>
+          )}
+          {scope === 'all' && result.conversations.length > 0 && (
+            <div className="search-section">会话</div>
+          )}
+          {scope === 'all' && result.conversations.map((c) => (
+            <button key={`c:${c.id}`} className="search-row" onClick={() => onOpenResult(c.id)}>
+              <span className="who"><HighlightText text={c.title} q={q} /></span>
+              <span className="text">
+                {c.snippet ? <HighlightText text={c.snippet} q={q} /> : `${c.type === 'group' ? '群聊' : '私聊'} · ${new Date(c.updatedAt).toLocaleString()}`}
+              </span>
+            </button>
+          ))}
+          {result.messages.length > 0 && <div className="search-section">消息</div>}
+          {result.messages.map((m) => (
+            <button key={`m:${m.id}`} className="search-row global-msg" onClick={() => onOpenResult(m.conversationId, m.id)}>
+              <span className="who" style={{ color: m.authorColor ?? undefined }}>
+                {m.conversationTitle && <em>{m.conversationTitle}</em>}
+                {m.authorName || (m.authorType === 'user' ? '用户' : m.authorType === 'human' ? '同事' : '系统')}
+              </span>
+              <span className="text"><HighlightText text={m.snippet} q={q} /></span>
+            </button>
+          ))}
+        </div>
+        <div className="search-foot">↑↓ 选择 · Enter 打开 · 点击跳转到会话和对应消息</div>
+      </div>
+    </div>
+  );
+}
+
+function escapeHtml(s: string): string {
+  return s.replace(/[&<>"]/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[ch] ?? ch));
+}
+
+function buildShareMarkdown(pkg: HandoffPackage): string {
+  const lines: string[] = [];
+  lines.push(`# ${pkg.conversation.title}`);
+  lines.push('');
+  lines.push(`> 导出时间：${new Date(pkg.exportedAt).toLocaleString()}`);
+  if (pkg.conversation.members?.length) {
+    lines.push(`> 成员：${pkg.conversation.members.map((m) => `${m.name}${m.role ? `（${m.role}）` : ''}`).join('、')}`);
+  }
+  lines.push('');
+  for (const m of pkg.messages) {
+    const who = m.authorName || (m.authorType === 'user' ? '用户' : m.authorType === 'human' ? '同事' : '系统');
+    lines.push(`### ${who} · ${new Date(m.createdAt).toLocaleString()}`);
+    lines.push('');
+    if (m.text) lines.push(m.text);
+    for (const raw of m.parts ?? []) {
+      const p = raw as Record<string, unknown>;
+      const type = String(p?.type ?? '');
+      if (type === 'file-ref') lines.push(`> 引用文件：${String(p.name ?? p.path ?? '')}`);
+      else if (type === 'file-lines') {
+        lines.push(`> 引用代码：${String(p.name ?? p.path ?? '')} 第 ${String(p.start ?? 0)}-${String(p.end ?? 0)} 行`);
+        if (typeof p.text === 'string' && p.text.trim()) {
+          lines.push('', '```', p.text, '```');
+        }
+      } else if (type === 'image') lines.push(`> 图片：${String(p.name ?? '')}`);
+      else if (type === 'file') lines.push(`> 附件：${String(p.name ?? '')}`);
+    }
+    lines.push('', '---', '');
+  }
+  if (pkg.tasks?.length) {
+    lines.push('## 任务', '');
+    for (const t of pkg.tasks) {
+      lines.push(`- [${t.status === 'done' ? 'x' : ' '}] ${t.title}${t.description ? `：${t.description}` : ''}`);
+    }
+  }
+  return lines.join('\n');
+}
+
+function buildShareHtml(title: string, markdown: string): string {
+  const blocks: string[] = [];
+  const lines = markdown.split(/\r?\n/);
+  let inCode = false;
+  let code: string[] = [];
+  for (const line of lines) {
+    if (line.trim().startsWith('```')) {
+      if (inCode) {
+        blocks.push(`<pre><code>${escapeHtml(code.join('\n'))}</code></pre>`);
+        code = [];
+        inCode = false;
+      } else {
+        inCode = true;
+      }
+      continue;
+    }
+    if (inCode) { code.push(line); continue; }
+    if (/^### /.test(line)) blocks.push(`<h3>${escapeHtml(line.slice(4))}</h3>`);
+    else if (/^## /.test(line)) blocks.push(`<h2>${escapeHtml(line.slice(3))}</h2>`);
+    else if (/^# /.test(line)) blocks.push(`<h1>${escapeHtml(line.slice(2))}</h1>`);
+    else if (/^> /.test(line)) blocks.push(`<blockquote>${escapeHtml(line.slice(2))}</blockquote>`);
+    else if (/^---+$/.test(line.trim())) blocks.push('<hr>');
+    else if (/^- \[[ x]\] /.test(line)) blocks.push(`<div class="task">${escapeHtml(line)}</div>`);
+    else if (line.trim()) blocks.push(`<p>${escapeHtml(line)}</p>`);
+  }
+  if (inCode && code.length) blocks.push(`<pre><code>${escapeHtml(code.join('\n'))}</code></pre>`);
+  return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>${escapeHtml(title)}</title><style>
+body{max-width:860px;margin:32px auto;padding:0 20px;color:#1f2328;background:#fff;font:14px/1.75 system-ui,-apple-system,'Microsoft YaHei',sans-serif}
+h1{font-size:24px;border-bottom:1px solid #e5e7eb;padding-bottom:10px}h2{font-size:18px;margin-top:28px}h3{font-size:14px;color:#4b5563;margin-top:22px}
+blockquote{margin:8px 0;padding:4px 12px;border-left:3px solid #d1d5db;color:#6b7280}pre{background:#f6f8fa;padding:12px;border-radius:8px;overflow:auto}
+hr{border:0;border-top:1px solid #e5e7eb;margin:18px 0}p{margin:8px 0;white-space:pre-wrap}.task{padding:2px 0}
+</style></head><body>${blocks.join('\n')}</body></html>`;
+}
+
+/** 导出 / 分享会话：Markdown / HTML / 转发到 Mattermost */
+export function ShareDialog({
+  conversation,
+  onClose,
+  onToast,
+  onForward,
+}: {
+  conversation: Conversation;
+  onClose: () => void;
+  onToast: (m: string) => void;
+  onForward: (text: string, source: string) => void;
+}) {
+  const [pkg, setPkg] = useState<HandoffPackage | null>(null);
+  const [error, setError] = useState('');
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    let cancelled = false;
+    setLoading(true);
+    void exportConversationApi(conversation.id)
+      .then((r) => { if (!cancelled) setPkg(r); })
+      .catch((e) => { if (!cancelled) setError(String((e as Error)?.message ?? e)); })
+      .finally(() => { if (!cancelled) setLoading(false); });
+    return () => { cancelled = true; };
+  }, [conversation.id]);
+
+  const markdown = useMemo(() => (pkg ? buildShareMarkdown(pkg) : ''), [pkg]);
+
+  function safeName(ext: string): string {
+    const d = new Date();
+    const stamp = `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}`;
+    return `${conversation.title.replace(/[\\/:*?"<>|]/g, '_')}-${stamp}.${ext}`;
+  }
+
+  function download(name: string, content: string, mime: string) {
+    const blob = new Blob([content], { type: mime });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = name;
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+
+  return (
+    <div className="overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
+      <div className="sheet share-sheet">
+        <div className="sheet-head">
+          <h3>导出 / 分享会话</h3>
+          <p>{conversation.title} · 支持复制 Markdown、下载 Markdown / HTML、或转发到 Mattermost</p>
+        </div>
+        <div className="sheet-body">
+          {loading ? (
+            <div className="share-empty">正在整理会话内容…</div>
+          ) : error ? (
+            <div className="share-empty" style={{ color: 'var(--warn)' }}>{error}</div>
+          ) : (
+            <pre className="share-preview">{markdown}</pre>
+          )}
+        </div>
+        <div className="sheet-foot">
+          <span className="foot-note">{pkg ? `${pkg.messages.length} 条消息` : ''}</span>
+          <button
+            className="btn"
+            disabled={!markdown}
+            onClick={() => {
+              void navigator.clipboard.writeText(markdown)
+                .then(() => onToast('已复制 Markdown 到剪贴板'))
+                .catch(() => onToast('复制失败，请手动选中复制'));
+            }}
+          >
+            复制 Markdown
+          </button>
+          <button className="btn" disabled={!markdown} onClick={() => download(safeName('md'), markdown, 'text/markdown;charset=utf-8')}>
+            下载 Markdown
+          </button>
+          <button
+            className="btn"
+            disabled={!markdown}
+            onClick={() => download(safeName('html'), buildShareHtml(conversation.title, markdown), 'text/html;charset=utf-8')}
+          >
+            下载 HTML
+          </button>
+          <button className="btn primary" disabled={!markdown} onClick={() => onForward(markdown, conversation.title)}>
+            转发到 Mattermost
+          </button>
+          <button className="btn" onClick={onClose}>关闭</button>
+        </div>
       </div>
     </div>
   );

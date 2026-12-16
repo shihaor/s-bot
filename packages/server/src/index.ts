@@ -56,6 +56,7 @@ import {
   listHumans,
   touchHumanSeen,
   listMessages,
+  searchAll,
   listServers,
   listModels,
   listTasks,
@@ -4192,6 +4193,16 @@ app.get('/api/conversations/:id/messages', (c) => {
   const id = c.req.param('id');
   if (!getConversation(id)) return c.json({ error: 'conversation not found' }, 404);
   return c.json({ data: listMessages(id, Number(c.req.query('limit') ?? 200)) });
+});
+
+/** 全局搜索：会话标题 + 所有消息正文（可按会话筛选） */
+app.get('/api/search', (c) => {
+  const q = String(c.req.query('q') ?? '').trim();
+  const conversationId = String(c.req.query('conversationId') ?? '').trim() || null;
+  const limit = Number(c.req.query('limit') ?? 40);
+  if (!q) return c.json({ data: { query: '', conversations: [], messages: [] } });
+  const r = searchAll(q, { conversationId, limit: Number.isFinite(limit) ? limit : 40 });
+  return c.json({ data: { query: q, ...r } });
 });
 
 /* ---------- 开场白 ---------- */

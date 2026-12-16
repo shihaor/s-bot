@@ -27,6 +27,11 @@ import {
   fetchGitStatus,
   fetchGitlabLinks,
   fetchWorkspaceTree,
+  fetchWorkspaceDir,
+  fetchWorkspaceSearch,
+  fetchWorkspaceFile,
+  type WorkspaceEntry,
+  searchAll as searchAllApi,
   parseGitRemotePath,
   fetchLanPeers,
   fetchMessages,
@@ -116,7 +121,8 @@ import {
   NewGroupDialog,
   PermissionDialog,
   RenameDialog,
-  SearchPanel,
+  GlobalSearchDialog,
+  ShareDialog,
   TaskDialog,
   UpdateDialog,
   WorkflowApprovalDialog,
@@ -745,6 +751,29 @@ function loadLocalProfile(): LocalProfile {
   return { name: '未知', role: '同事', color: '#5B8CFF', initial: '未', status: 'online' };
 }
 
+/** 解析 @ 后面的文件 token：支持 `file.ts`、`file.ts:10`、`file.ts:10-25` */
+function parseMentionToken(raw: string): { q: string; start: number | null; end: number | null } {
+  const hit = raw.match(/^(.*?)(?::(\d+)(?:-(\d+))?)?$/);
+  const q = (hit?.[1] ?? raw).trim();
+  const start = hit?.[2] ? Math.max(1, Number(hit[2])) : null;
+  let end = hit?.[3] ? Math.max(1, Number(hit[3])) : start;
+  if (start !== null && end !== null && end < start) end = start;
+  return { q, start, end };
+}
+
+function joinWorkspacePath(root: string, rel: string): string {
+  const sep = root.includes('\\') ? '\\' : '/';
+  return `${root.replace(/[\\/]+$/, '')}${sep}${rel.split('/').join(sep)}`;
+}
+
+const SLASH_COMMANDS: Array<{ name: string; label: string; desc: string }> = [
+  { name: 'stop', label: '停止当前回复', desc: '停止正在执行的这一轮（等同点停止按钮）' },
+  { name: 'flush', label: '立即发送全部待发送', desc: '把待发送队列里的消息全部立刻发出去' },
+  { name: 'clear', label: '清空输入框', desc: '清空输入文字、附件和引用' },
+  { name: 'code', label: '打开代码面板', desc: '打开右侧「代码」页签' },
+  { name: 'help', label: '打开使用手册', desc: '查看 S-BOT 功能与快捷操作说明' },
+];
+
 export default function App() {
   const [agents, setAgents] = useState<Agent[]>([]);
   const [humans, setHumans] = useState<HumanInfo[]>([]);
@@ -880,6 +909,22 @@ export default function App() {
   const [openHint, setOpenHint] = useState<{ convId: string; path: string; line?: number } | null>(null);
   const [mention, setMention] = useState<string | null>(null);
   const [mentionIndex, setMentionIndex] = useState(0);
+  /** @ 文件搜索候选（当前会话绑定工作区） */
+  const [mentionFiles, setMentionFiles] = useState<WorkspaceEntry[]>([]);
+  const [mentionFilesLoading, setMentionFilesLoading] = useState(false);
+  const mentionFileSeq = useRef(0);
+  const workspaceRootRef = useRef<Record<string, string>>({});
+  /** / 命令菜单 */
+  const [slash, setSlash] = useState<string | null>(null);
+  const [slashIndex, setSlashIndex] = useState(0);
+  /** 队列项编辑 / 拖动排序状态 */
+  const [queueEdit, setQueueEdit] = useState<{ convId: string; id: string; text: string } | null>(null);
+  const [queueDrag, setQueueDrag] = useState<{ convId: string; id: string } | null>(null);
+  /** 全局搜索跳转到某条消息时，等消息加载完再滚动定位 */
+  const [pendingJump, setPendingJump] = useState<string | null>(null);
+  const pendingJumpFetched = useRef<string | null>(null);
+  /** 导出 / 分享会话弹窗 */
+  const [shareTarget, setShareTarget] = useState<Conversation | null>(null);
   const [dragOver, setDragOver] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const fileRef = useRef<HTMLInputElement | null>(null);
@@ -1493,11 +1538,13 @@ export default function App() {
     let cancelled = false;
     (async () => {
       try {
-        const list = await fetchMessages(activeId);
+        const list = await fetchMessages(activeId, pendingJump ? 2000 : undefined);
         if (!cancelled) setMessages(list);
-        requestAnimationFrame(() => {
-          if (scrollRef.current) scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
-        });
+        if (!pendingJump) {
+          requestAnimationFrame(() => {
+            if (scrollRef.current) scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
+          });
+        }
       } catch (e) {
         if (!cancelled) setError(String(e));
       }
@@ -1506,6 +1553,31 @@ export default function App() {
       cancelled = true;
     };
   }, [activeId]);
+
+  // 全局搜索跳到某条消息：等该会话消息加载完成后滚动并高亮（必要时补拉更大范围的消息）
+  useEffect(() => {
+    if (!pendingJump) {
+      pendingJumpFetched.current = null;
+      return;
+    }
+    if (messages.some((m) => m.id === pendingJump)) {
+      pendingJumpFetched.current = null;
+      const id = pendingJump;
+      const timer = window.setTimeout(() => {
+        jumpToMessage(id);
+        setPendingJump(null);
+      }, 180);
+      return () => window.clearTimeout(timer);
+    }
+    if (!activeId) return;
+    if (pendingJumpFetched.current === `${activeId}:${pendingJump}`) return;
+    pendingJumpFetched.current = `${activeId}:${pendingJump}`;
+    let cancelled = false;
+    void fetchMessages(activeId, 2000)
+      .then((list) => { if (!cancelled) setMessages(list); })
+      .catch(() => { /* ignore */ });
+    return () => { cancelled = true; };
+  }, [pendingJump, messages, activeId]);
 
   // 切页面 / 刷新回来时，SSE 的流式状态可能已经丢了：用服务端的“实时快照”把正在执行的步骤补回来
   useEffect(() => {
@@ -2600,6 +2672,14 @@ export default function App() {
     window.setTimeout(() => el.classList.remove('flash'), 1600);
   }
 
+  /** 全局搜索结果：切到对应会话，等消息加载后定位到指定消息 */
+  function openGlobalResult(conversationId: string, messageId?: string) {
+    setSearchOpen(false);
+    setView('chat');
+    setActiveId(conversationId);
+    setPendingJump(messageId ?? null);
+  }
+
   async function addMemberToActive(agentId: string) {
     if (!active) return;
     try {
@@ -2765,6 +2845,7 @@ export default function App() {
       items.push({ label: '群聊设置', onClick: () => { setActiveId(c.id); setView('chat'); setDrawerOpen(true); } });
     }
     items.push({ label: '导出聊天记录', onClick: () => void exportConversation(c) });
+    items.push({ label: '导出 / 分享…', onClick: () => setShareTarget(c) });
     items.push({
       label: c.type === 'group' ? '解散群聊' : '删除会话',
       danger: true,
@@ -2906,6 +2987,8 @@ export default function App() {
     });
   }
 
+  const mentionParsed = useMemo(() => parseMentionToken(mention ?? ''), [mention]);
+
   function insertAtSign() {
     const el = inputRef.current;
     const pos = el?.selectionStart ?? input.length;
@@ -2913,19 +2996,166 @@ export default function App() {
     setInput(next);
     if (activeId) draftsRef.current[activeId] = next;
     setMention('');
+    setMentionIndex(0);
+    setSlash(null);
     requestAnimationFrame(() => {
       el?.focus();
       el?.setSelectionRange(pos + 1, pos + 1);
     });
   }
 
+  function insertSlash() {
+    const el = inputRef.current;
+    const pos = el?.selectionStart ?? input.length;
+    const before = input.slice(0, pos);
+    const prefix = before && !/\s$/.test(before) ? ' ' : '';
+    const next = `${before}${prefix}/${input.slice(pos)}`;
+    setInput(next);
+    if (activeId) draftsRef.current[activeId] = next;
+    setMention(null);
+    setSlash('');
+    setSlashIndex(0);
+    requestAnimationFrame(() => {
+      const node = inputRef.current;
+      if (!node) return;
+      node.focus();
+      const caret = before.length + prefix.length + 1;
+      node.setSelectionRange(caret, caret);
+    });
+  }
+
   const mentionCandidates = useMemo(() => {
     if (mention === null || !active) return [];
-    const q = mention.toLowerCase();
+    const q = mentionParsed.q.toLowerCase();
     return active.members
       .filter((m) => m.memberType === 'agent')
-      .filter((m) => !q || m.name.toLowerCase().includes(q) || m.role.includes(q));
-  }, [mention, active]);
+      .filter((m) => !q || m.name.toLowerCase().includes(q) || m.role.toLowerCase().includes(q));
+  }, [mention, mentionParsed.q, active]);
+
+  const slashCandidates = useMemo(() => {
+    if (slash === null) return [];
+    const q = slash.toLowerCase();
+    return SLASH_COMMANDS.filter((c) => !q || c.name.startsWith(q) || c.label.toLowerCase().includes(q));
+  }, [slash]);
+
+  // 输入框 @文件名 时按需搜索当前会话工作区里的文件
+  useEffect(() => {
+    if (mention === null || !activeId || !mentionParsed.q) {
+      setMentionFiles([]);
+      setMentionFilesLoading(false);
+      return;
+    }
+    const convId = activeId;
+    const seq = ++mentionFileSeq.current;
+    setMentionFilesLoading(true);
+    const timer = window.setTimeout(() => {
+      void fetchWorkspaceSearch(convId, mentionParsed.q)
+        .then((r) => {
+          if (seq === mentionFileSeq.current) setMentionFiles(r.entries.filter((e) => e.type === 'file').slice(0, 8));
+        })
+        .catch(() => { if (seq === mentionFileSeq.current) setMentionFiles([]); })
+        .finally(() => { if (seq === mentionFileSeq.current) setMentionFilesLoading(false); });
+    }, 180);
+    return () => window.clearTimeout(timer);
+  }, [mention, mentionParsed.q, activeId]);
+
+  // 绑定目录变化后清掉工作区根目录缓存
+  useEffect(() => { workspaceRootRef.current = {}; }, [wsVersion]);
+
+  // Ctrl/Cmd + K 打开全局搜索
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setSearchOpen(true);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
+  async function ensureWorkspaceRoot(convId: string): Promise<string> {
+    const cached = workspaceRootRef.current[convId];
+    if (cached) return cached;
+    const r = await fetchWorkspaceDir(convId, '');
+    workspaceRootRef.current[convId] = r.dir;
+    return r.dir;
+  }
+
+  /** 选中 @文件：普通文件加入文件引用；带 :行号 的加入代码片段引用 */
+  async function selectMentionFile(entry: WorkspaceEntry, parsed: { start: number | null; end: number | null }) {
+    const convId = activeId;
+    if (!convId) return;
+    setInput((prev) => {
+      const next = prev.replace(/@([^\s@]*)$/, '');
+      draftsRef.current[convId] = next;
+      return next;
+    });
+    setMention(null);
+    setMentionFiles([]);
+    requestAnimationFrame(() => inputRef.current?.focus());
+    try {
+      if (parsed.start !== null) {
+        const end = parsed.end ?? parsed.start;
+        const file = await fetchWorkspaceFile(convId, entry.path);
+        if (file.binary) { showToast(`${entry.name} 是二进制文件，无法引用代码片段`); return; }
+        if (file.truncated) { showToast(`${entry.name} 内容太大被截断，请改用文件引用`); return; }
+        const lines = file.text.split(/\r?\n/);
+        const s = Math.max(1, Math.min(parsed.start, lines.length || 1));
+        const e = Math.max(s, Math.min(end, lines.length || 1));
+        addLineRef({
+          path: entry.path,
+          name: entry.name,
+          start: s,
+          end: e,
+          text: lines.slice(s - 1, e).join('\n'),
+        });
+        showToast(`已引用 ${entry.name} 第 ${s}${e > s ? `-${e}` : ''} 行`);
+      } else {
+        const root = await ensureWorkspaceRoot(convId);
+        addFileRef(joinWorkspacePath(root, entry.path), entry.name, entry.size);
+        showToast(`已引用文件 ${entry.name}`);
+      }
+    } catch (e) {
+      showToast(String((e as Error)?.message ?? e));
+    }
+  }
+
+  /** 执行 / 命令（先移除输入框里的 /token，再执行动作） */
+  function runSlashCommand(name: string) {
+    const convId = activeId;
+    const el = inputRef.current;
+    const pos = el?.selectionStart ?? input.length;
+    const before = input.slice(0, pos).replace(/(^|\s)\/([^\s/]*)$/, '$1');
+    const next = before + input.slice(pos);
+    setInput(next);
+    if (convId) draftsRef.current[convId] = next;
+    setSlash(null);
+    setSlashIndex(0);
+    requestAnimationFrame(() => {
+      const node = inputRef.current;
+      if (!node) return;
+      node.focus();
+      node.setSelectionRange(before.length, before.length);
+    });
+    if (name === 'stop') {
+      handleStop();
+      showToast('已停止当前回复');
+    } else if (name === 'flush') {
+      if (convId) void sendAllQueuedNow(convId);
+    } else if (name === 'clear') {
+      setInput('');
+      if (convId) delete draftsRef.current[convId];
+      setAttachments([]);
+      setFileRefs([]);
+      setLineRefs([]);
+    } else if (name === 'code') {
+      setOutlineOpen(true);
+      setDockTab('code');
+    } else if (name === 'help') {
+      setManualOpen(true);
+    }
+  }
 
   async function submitHumanWait() {
     if (!humanWait || waitBusy) return;
@@ -3220,6 +3450,52 @@ export default function App() {
 
   function removeQueued(convId: string, itemId: string) {
     updateQueue(convId, (list) => list.filter((q) => q.id !== itemId));
+    setQueueEdit((cur) => (cur && cur.convId === convId && cur.id === itemId ? null : cur));
+  }
+
+  /** 保存队列项编辑（保留原有附件/引用快照） */
+  function saveQueuedEdit(convId: string) {
+    if (!queueEdit || queueEdit.convId !== convId) return;
+    const item = (queuedRef.current[convId] ?? []).find((q) => q.id === queueEdit.id);
+    if (!item) { setQueueEdit(null); return; }
+    const text = queueEdit.text.trim();
+    if (!text && item.parts.length === 0) {
+      showToast('内容不能为空');
+      return;
+    }
+    updateQueue(convId, (list) => list.map((q) => (q.id === queueEdit.id ? { ...q, text } : q)));
+    setQueueEdit(null);
+  }
+
+  /** 拖动排序：把 fromId 移到 toId 所在位置 */
+  function reorderQueued(convId: string, fromId: string, toId: string) {
+    if (fromId === toId) return;
+    updateQueue(convId, (list) => {
+      const from = list.findIndex((q) => q.id === fromId);
+      const to = list.findIndex((q) => q.id === toId);
+      if (from < 0 || to < 0) return list;
+      const next = [...list];
+      const [moved] = next.splice(from, 1);
+      next.splice(to, 0, moved!);
+      return next;
+    });
+  }
+
+  /** 全部立即发送：正在回复时逐条插话；空闲时先发第一条，其余留在队列里自动依次发送 */
+  async function sendAllQueuedNow(convId: string) {
+    const items = [...(queuedRef.current[convId] ?? [])];
+    if (!items.length) return;
+    setQueueEdit(null);
+    if (!runningIdsRef.current.has(convId)) {
+      const first = items[0]!;
+      updateQueue(convId, (list) => list.slice(1));
+      await sendPrepared(convId, first.text, first.parts, false);
+      return;
+    }
+    updateQueue(convId, () => []);
+    for (const item of items) {
+      await sendPrepared(convId, item.text, item.parts, true);
+    }
   }
 
   /** 真正把一条消息发到服务端（直接发送 / 队列自动发送 / 立即发送共用） */
@@ -4340,8 +4616,13 @@ export default function App() {
                     <span>{aiCount} AI · {humanCount} 真人</span>
                   </button>
                 )}
-                <button className="icon-btn" title="搜索聊天记录" onClick={() => setSearchOpen(true)}>
+                <button className="icon-btn" title="全局搜索会话和消息 (Ctrl+K)" onClick={() => setSearchOpen(true)}>
                   <svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.7" /><circle cx="12" cy="12" r="1.7" /><circle cx="19" cy="12" r="1.7" /></svg>
+                </button>
+                <button className="icon-btn" title="导出 / 分享会话" onClick={() => active && setShareTarget(active)}>
+                  <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M12 15V4M8 8l4-4 4 4M5 14v4a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-4" />
+                  </svg>
                 </button>
                 {active.type === 'group' && (
                   <button className="icon-btn" title="群聊设置" onClick={() => setDrawerOpen(true)}>
@@ -4613,12 +4894,44 @@ export default function App() {
                     ))}
                   </div>
                 )}
-                {mention !== null && mentionCandidates.length > 0 && (
+                {mention !== null && (mentionCandidates.length > 0 || mentionFiles.length > 0 || mentionFilesLoading) && (
                   <div className="mention-menu">
                     {mentionCandidates.map((m, i) => (
-                      <button key={m.memberId} className={`mention-item ${i === mentionIndex ? 'on' : ''}`} onMouseEnter={() => setMentionIndex(i)} onClick={() => insertMention(m.name)}>
+                      <button key={`a:${m.memberId}`} className={`mention-item ${i === mentionIndex ? 'on' : ''}`} onMouseEnter={() => setMentionIndex(i)} onClick={() => insertMention(m.name)}>
                         <span className="nm" style={{ color: m.color }}>{m.name}</span>
                         <span className="rl">{m.role}</span>
+                      </button>
+                    ))}
+                    {mentionFiles.map((f, j) => {
+                      const idx = mentionCandidates.length + j;
+                      const rangeHint = mentionParsed.start
+                        ? `:${mentionParsed.start}${mentionParsed.end && mentionParsed.end !== mentionParsed.start ? `-${mentionParsed.end}` : ''}`
+                        : '';
+                      return (
+                        <button
+                          key={`f:${f.path}`}
+                          className={`mention-item file ${idx === mentionIndex ? 'on' : ''}`}
+                          onMouseEnter={() => setMentionIndex(idx)}
+                          onClick={() => void selectMentionFile(f, mentionParsed)}
+                          title={f.path}
+                        >
+                          <span className="nm">{f.name}{rangeHint && <em className="snippet-hint">{rangeHint}</em>}</span>
+                          <span className="rl">{f.path}</span>
+                        </button>
+                      );
+                    })}
+                    {mentionFilesLoading && <div className="mention-empty">正在搜索工作区文件…</div>}
+                    {mentionCandidates.length === 0 && mentionFiles.length === 0 && !mentionFilesLoading && (
+                      <div className="mention-empty">没有匹配的智能体或文件</div>
+                    )}
+                  </div>
+                )}
+                {slash !== null && slashCandidates.length > 0 && (
+                  <div className="mention-menu slash-menu">
+                    {slashCandidates.map((c, i) => (
+                      <button key={c.name} className={`mention-item ${i === slashIndex ? 'on' : ''}`} onMouseEnter={() => setSlashIndex(i)} onClick={() => runSlashCommand(c.name)}>
+                        <span className="nm">/{c.name} <em className="slash-label">{c.label}</em></span>
+                        <span className="rl">{c.desc}</span>
                       </button>
                     ))}
                   </div>
@@ -4629,28 +4942,89 @@ export default function App() {
                     <div className="send-queue-head">
                       <span>待发送 <b>{queuedMap[activeId]!.length}</b></span>
                       <span className="tip">{isRunning ? '当前回复结束后自动发送' : '马上自动发送'}</span>
+                      <button
+                        className="send-queue-all"
+                        title="不等当前回复结束，把队列里的消息全部立即发出去"
+                        onClick={() => void sendAllQueuedNow(activeId)}
+                      >
+                        全部立即发送
+                      </button>
                     </div>
-                    {queuedMap[activeId]!.map((q, i) => (
-                      <div key={q.id} className="send-queue-item">
-                        <span className="idx">{i + 1}</span>
-                        <span className="txt" title={q.text || '（仅附件/引用）'}>
-                          {q.text || '（仅附件/引用）'}
-                          {q.parts.length > 0 && <em> · {q.parts.length} 个附件/引用</em>}
-                        </span>
-                        <div className="acts">
-                          <button
-                            className="send-queue-now"
-                            title={isRunning ? '不等当前回复结束，立刻插话发出去' : '立刻发送'}
-                            onClick={() => void sendQueuedNow(activeId, q.id)}
-                          >
-                            立即发送
-                          </button>
-                          <button className="send-queue-del" title="从队列删除" onClick={() => removeQueued(activeId, q.id)}>
-                            删除
-                          </button>
+                    {queuedMap[activeId]!.map((q, i) => {
+                      const editing = queueEdit?.convId === activeId && queueEdit.id === q.id;
+                      return (
+                        <div
+                          key={q.id}
+                          className={`send-queue-item ${queueDrag?.convId === activeId && queueDrag.id === q.id ? 'dragging' : ''}`}
+                          draggable={!editing}
+                          onDragStart={(e) => {
+                            e.dataTransfer.effectAllowed = 'move';
+                            e.dataTransfer.setData('text/plain', q.id);
+                            setQueueDrag({ convId: activeId, id: q.id });
+                          }}
+                          onDragEnd={() => setQueueDrag(null)}
+                          onDragOver={(e) => {
+                            if (queueDrag?.convId === activeId) {
+                              e.preventDefault();
+                              e.dataTransfer.dropEffect = 'move';
+                            }
+                          }}
+                          onDrop={(e) => {
+                            e.preventDefault();
+                            const fromId = queueDrag?.convId === activeId ? queueDrag.id : e.dataTransfer.getData('text/plain');
+                            if (fromId) reorderQueued(activeId, fromId, q.id);
+                            setQueueDrag(null);
+                          }}
+                        >
+                          <span className="idx" title="拖动调整顺序">{i + 1}</span>
+                          {editing ? (
+                            <input
+                              className="send-queue-input"
+                              autoFocus
+                              value={queueEdit.text}
+                              placeholder="队列消息内容"
+                              onChange={(e) => setQueueEdit({ convId: activeId, id: q.id, text: e.target.value })}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') {
+                                  e.preventDefault();
+                                  saveQueuedEdit(activeId);
+                                } else if (e.key === 'Escape') {
+                                  e.preventDefault();
+                                  setQueueEdit(null);
+                                }
+                              }}
+                            />
+                          ) : (
+                            <span className="txt" title={q.text || '（仅附件/引用）'}>
+                              {q.text || '（仅附件/引用）'}
+                              {q.parts.length > 0 && <em> · {q.parts.length} 个附件/引用</em>}
+                            </span>
+                          )}
+                          <div className="acts">
+                            {editing ? (
+                              <>
+                                <button className="send-queue-now" onClick={() => saveQueuedEdit(activeId)}>保存</button>
+                                <button className="send-queue-del" onClick={() => setQueueEdit(null)}>取消</button>
+                              </>
+                            ) : (
+                              <>
+                                <button className="send-queue-edit" title="编辑消息内容" onClick={() => setQueueEdit({ convId: activeId, id: q.id, text: q.text || '' })}>编辑</button>
+                                <button
+                                  className="send-queue-now"
+                                  title={isRunning ? '不等当前回复结束，立刻插话发出去' : '立刻发送'}
+                                  onClick={() => void sendQueuedNow(activeId, q.id)}
+                                >
+                                  立即发送
+                                </button>
+                                <button className="send-queue-del" title="从队列删除" onClick={() => removeQueued(activeId, q.id)}>
+                                  删除
+                                </button>
+                              </>
+                            )}
+                          </div>
                         </div>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 )}
 
@@ -4746,9 +5120,13 @@ export default function App() {
                       setInput(v);
                       if (activeId) draftsRef.current[activeId] = v;
                       const pos = e.target.selectionStart ?? v.length;
-                      const hit = v.slice(0, pos).match(/@([^\s@]*)$/);
+                      const before = v.slice(0, pos);
+                      const hit = before.match(/@([^\s@]*)$/);
                       setMention(hit ? hit[1]! : null);
                       setMentionIndex(0);
+                      const slashHit = hit ? null : before.match(/(?:^|\s)\/([^\s/]*)$/);
+                      setSlash(slashHit ? slashHit[1]! : null);
+                      setSlashIndex(0);
                     }}
                     onPaste={(e) => {
                       const text = e.clipboardData.getData('text/plain');
@@ -4760,24 +5138,58 @@ export default function App() {
                       }
                     }}
                     onKeyDown={(e) => {
-                      if (e.key === 'Escape') { setMention(null); return; }
-                      // @ 候选菜单打开时：上下选择、回车/空格确认
-                      if (mention !== null && mentionCandidates.length > 0) {
+                      if (e.key === 'Escape') {
+                        if (mention !== null || slash !== null) {
+                          setMention(null);
+                          setSlash(null);
+                          return;
+                        }
+                      }
+                      // / 命令菜单：上下选择、回车/空格确认
+                      if (slash !== null && slashCandidates.length > 0) {
                         if (e.key === 'ArrowDown') {
                           e.preventDefault();
-                          setMentionIndex((i) => (i + 1) % mentionCandidates.length);
+                          setSlashIndex((i) => (i + 1) % slashCandidates.length);
                           return;
                         }
                         if (e.key === 'ArrowUp') {
                           e.preventDefault();
-                          setMentionIndex((i) => (i - 1 + mentionCandidates.length) % mentionCandidates.length);
+                          setSlashIndex((i) => (i - 1 + slashCandidates.length) % slashCandidates.length);
                           return;
                         }
                         if (e.key === 'Enter' || e.key === 'Tab') {
                           e.preventDefault();
-                          const picked = mentionCandidates[mentionIndex] ?? mentionCandidates[0];
-                          if (picked) insertMention(picked.name);
+                          const picked = slashCandidates[slashIndex] ?? slashCandidates[0];
+                          if (picked) runSlashCommand(picked.name);
                           return;
+                        }
+                      }
+                      // @ 候选菜单打开时：上下选择、回车/空格确认
+                      if (mention !== null) {
+                        const total = mentionCandidates.length + mentionFiles.length;
+                        if (total > 0) {
+                          if (e.key === 'ArrowDown') {
+                            e.preventDefault();
+                            setMentionIndex((i) => (i + 1) % total);
+                            return;
+                          }
+                          if (e.key === 'ArrowUp') {
+                            e.preventDefault();
+                            setMentionIndex((i) => (i - 1 + total) % total);
+                            return;
+                          }
+                          if (e.key === 'Enter' || e.key === 'Tab') {
+                            e.preventDefault();
+                            const idx = Math.min(mentionIndex, total - 1);
+                            if (idx < mentionCandidates.length) {
+                              const picked = mentionCandidates[idx];
+                              if (picked) insertMention(picked.name);
+                            } else {
+                              const f = mentionFiles[idx - mentionCandidates.length];
+                              if (f) void selectMentionFile(f, mentionParsed);
+                            }
+                            return;
+                          }
                         }
                       }
                       if (e.key === 'Enter' && !e.shiftKey) {
@@ -4785,13 +5197,14 @@ export default function App() {
                         void handleSend();
                       }
                     }}
-                    placeholder={isRunning ? '它正在回复，发送后会进入上方待发送队列，回复结束后自动发出…' : '发消息…  输入 @ 指定某个智能体，文件可直接拖进来'}
+                    placeholder={isRunning ? '它正在回复，发送后会进入上方待发送队列，回复结束后自动发出…' : '发消息…  @ 提及或引用文件（如 @app.ts:10-20），/ 命令，文件可直接拖进来'}
                     rows={1}
                   />
 
                   <div className="composer-bar">
                     <button className="tool" title="附件" onClick={() => fileRef.current?.click()}>📎</button>
-                    <button className="tool at" title="提及智能体" onClick={insertAtSign}>@</button>
+                    <button className="tool at" title="提及智能体 / 引用工作区文件" onClick={insertAtSign}>@</button>
+                    <button className="tool at" title="命令（/stop /flush /clear /code /help）" onClick={insertSlash}>/</button>
                     <input ref={fileRef} type="file" multiple hidden onChange={(e) => { void handleFiles(e.target.files); e.target.value = ''; }} />
                     <div className="spacer" />
                     {isRunning && (
@@ -4854,12 +5267,23 @@ export default function App() {
           onSave={(v) => { const c = renameTarget; setRenameTarget(null); void patchConv(c, { title: v }); }}
         />
       )}
-      {searchOpen && active && (
-        <SearchPanel
-          messages={messages}
-          members={active.members}
-          onJump={jumpToMessage}
+      {searchOpen && (
+        <GlobalSearchDialog
+          conversations={conversations}
+          initialConversationId={activeId}
+          onOpenResult={openGlobalResult}
           onClose={() => setSearchOpen(false)}
+        />
+      )}
+      {shareTarget && (
+        <ShareDialog
+          conversation={shareTarget}
+          onClose={() => setShareTarget(null)}
+          onToast={showToast}
+          onForward={(text, source) => {
+            setShareTarget(null);
+            setMmForward({ text, source });
+          }}
         />
       )}
       {drawerOpen && active?.type === 'group' && (
