@@ -135,6 +135,8 @@ interface Streaming {
   tools: Array<{ toolId: string; name: string; detail: string; status: 'running' | 'ok' | 'failed' }>;
 }
 
+type QueuedMessage = { id: string; text: string; parts: unknown[]; createdAt: number };
+
 type Attachment = { type: 'image' | 'file'; name: string; size: number; mime?: string; dataUrl?: string; text?: string; path?: string; fileId?: string };
 
 const TEXT_FILE_EXT = /\.(txt|md|markdown|csv|tsv|json|jsonl|yaml|yml|xml|html?|css|js|jsx|ts|tsx|py|go|java|kt|rs|c|cpp|h|hpp|sh|bash|zsh|ps1|sql|log|toml|ini|conf|env)$/i;
@@ -752,6 +754,9 @@ export default function App() {
   const [input, setInput] = useState('');
   /** 每个会话的草稿：切走再切回来不丢 */
   const draftsRef = useRef<Record<string, string>>({});
+  /** 每个会话的待发送队列：正在回复时发送先入队，当前轮结束后自动发出 */
+  const [queuedMap, setQueuedMap] = useState<Record<string, QueuedMessage[]>>({});
+  const queuedRef = useRef<Record<string, QueuedMessage[]>>({});
   const [runtime, setRuntime] = useState('');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
@@ -3084,33 +3089,38 @@ export default function App() {
     };
   }
 
-  async function handleSend(override?: string) {
-    const text = (override ?? input).trim();
-    const refParts = override ? [] : fileRefs.map((r) => ({ type: 'file-ref', name: r.name, path: r.path, size: r.size ?? 0, mime: '' }));
-    const lineParts = override ? [] : lineRefs.map((r) => ({ type: 'file-lines', name: r.name, path: r.path, start: r.start, end: r.end, text: r.text }));
-    const parts = override ? [] : [...attachments.map((a) => ({ ...a })), ...refParts, ...lineParts];
-    if ((!text && parts.length === 0) || !activeId) return;
+  /** 更新某个会话的待发送队列（同步维护 ref，异步流程里也能拿到最新值） */
+  function updateQueue(convId: string, updater: (list: QueuedMessage[]) => QueuedMessage[]) {
+    const next = updater(queuedRef.current[convId] ?? []);
+    const all = { ...queuedRef.current };
+    if (next.length) all[convId] = next;
+    else delete all[convId];
+    queuedRef.current = all;
+    setQueuedMap(all);
+  }
 
-    const runConv = activeId;
-    // 这一轮还在跑：不另起一轮，把消息插进去（steer），让它马上看到
-    const isSteer = runningIdsRef.current.has(runConv);
-    if (!override) {
-      setInput('');
-      if (runConv) delete draftsRef.current[runConv];
-      // 发完消息后光标留在输入框，方便接着打字
-      requestAnimationFrame(() => inputRef.current?.focus());
-    }
+  /** 把队列里的一条立即发出去（正在跑就插话 steer，否则正常发送） */
+  async function sendQueuedNow(convId: string, itemId: string) {
+    const item = (queuedRef.current[convId] ?? []).find((q) => q.id === itemId);
+    if (!item) return;
+    updateQueue(convId, (list) => list.filter((q) => q.id !== itemId));
+    await sendPrepared(convId, item.text, item.parts, runningIdsRef.current.has(convId));
+  }
+
+  function removeQueued(convId: string, itemId: string) {
+    updateQueue(convId, (list) => list.filter((q) => q.id !== itemId));
+  }
+
+  /** 真正把一条消息发到服务端（直接发送 / 队列自动发送 / 立即发送共用） */
+  async function sendPrepared(runConv: string, text: string, parts: unknown[], isSteer: boolean) {
     if (!isSteer) {
       markRunning(runConv, true);
       setError('');
     }
-    setAttachments([]);
-    setFileRefs([]);
-    setLineRefs([]);
 
     const optimistic: Message = {
       id: `local_${Date.now()}`,
-      conversationId: activeId,
+      conversationId: runConv,
       authorType: 'user',
       authorId: null,
       role: 'user',
@@ -3120,14 +3130,14 @@ export default function App() {
       status: 'done',
       createdAt: Date.now(),
     };
-    setMessages((prev) => [...prev, optimistic]);
+    if (activeIdRef.current === runConv) setMessages((prev) => [...prev, optimistic]);
 
     const controller = new AbortController();
     if (!isSteer) abortMap.current.set(runConv, controller);
 
     try {
       await sendMessage(
-        activeId,
+        runConv,
         { text, parts },
         (e) => {
           if (e.type === 'queued') {
@@ -3283,11 +3293,51 @@ export default function App() {
         clearStreaming(runConv);
         abortMap.current.delete(runConv);
         setCompactingConv((cur) => (cur === runConv ? null : cur));
+        // 当前这一轮结束：队列里还有消息就自动发下一条
+        const next = queuedRef.current[runConv]?.[0];
+        if (next) {
+          updateQueue(runConv, (list) => list.slice(1));
+          void sendPrepared(runConv, next.text, next.parts, false);
+        }
       }
       refreshConversations();
       // 跑完也把光标放回输入框，方便连续对话
       requestAnimationFrame(() => inputRef.current?.focus());
     }
+  }
+
+  async function handleSend(override?: string) {
+    const text = (override ?? input).trim();
+    const refParts = override ? [] : fileRefs.map((r) => ({ type: 'file-ref', name: r.name, path: r.path, size: r.size ?? 0, mime: '' }));
+    const lineParts = override ? [] : lineRefs.map((r) => ({ type: 'file-lines', name: r.name, path: r.path, start: r.start, end: r.end, text: r.text }));
+    const parts = override ? [] : [...attachments.map((a) => ({ ...a })), ...refParts, ...lineParts];
+    if ((!text && parts.length === 0) || !activeId) return;
+
+    const runConv = activeId;
+    if (!override) {
+      setInput('');
+      delete draftsRef.current[runConv];
+      // 发完消息后光标留在输入框，方便接着打字
+      requestAnimationFrame(() => inputRef.current?.focus());
+    }
+    setAttachments([]);
+    setFileRefs([]);
+    setLineRefs([]);
+
+    // 正在回复：先放到输入框上方的待发送队列，等这一轮结束自动发出
+    if (runningIdsRef.current.has(runConv)) {
+      const item: QueuedMessage = {
+        id: `q_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        text,
+        parts,
+        createdAt: Date.now(),
+      };
+      updateQueue(runConv, (list) => [...list, item]);
+      showToast('已加入待发送队列，当前回复结束后自动发送');
+      return;
+    }
+
+    await sendPrepared(runConv, text, parts, false);
   }
 
   function handleStop() {
@@ -4460,6 +4510,36 @@ export default function App() {
                   </div>
                 )}
 
+                {activeId && (queuedMap[activeId]?.length ?? 0) > 0 && (
+                  <div className="send-queue">
+                    <div className="send-queue-head">
+                      <span>待发送 <b>{queuedMap[activeId]!.length}</b></span>
+                      <span className="tip">{isRunning ? '当前回复结束后自动发送' : '马上自动发送'}</span>
+                    </div>
+                    {queuedMap[activeId]!.map((q, i) => (
+                      <div key={q.id} className="send-queue-item">
+                        <span className="idx">{i + 1}</span>
+                        <span className="txt" title={q.text || '（仅附件/引用）'}>
+                          {q.text || '（仅附件/引用）'}
+                          {q.parts.length > 0 && <em> · {q.parts.length} 个附件/引用</em>}
+                        </span>
+                        <div className="acts">
+                          <button
+                            className="send-queue-now"
+                            title={isRunning ? '不等当前回复结束，立刻插话发出去' : '立刻发送'}
+                            onClick={() => void sendQueuedNow(activeId, q.id)}
+                          >
+                            立即发送
+                          </button>
+                          <button className="send-queue-del" title="从队列删除" onClick={() => removeQueued(activeId, q.id)}>
+                            删除
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
                 <div
                   className={`composer-box ${dragOver ? 'drag' : ''}`}
                   onDragOver={(e) => {
@@ -4591,7 +4671,7 @@ export default function App() {
                         void handleSend();
                       }
                     }}
-                    placeholder={isRunning ? '它正在回复，可以补充或纠正，回车插话…' : '发消息…  输入 @ 指定某个智能体，文件可直接拖进来'}
+                    placeholder={isRunning ? '它正在回复，发送后会进入上方待发送队列，回复结束后自动发出…' : '发消息…  输入 @ 指定某个智能体，文件可直接拖进来'}
                     rows={1}
                   />
 
@@ -4607,7 +4687,7 @@ export default function App() {
                       className="send"
                       onClick={() => void handleSend()}
                       disabled={!input.trim() && attachments.length === 0 && fileRefs.length === 0 && lineRefs.length === 0}
-                      title={isRunning ? '插话，发给正在回复的智能体' : '发送'}
+                      title={isRunning ? '加入待发送队列，当前回复结束后自动发送' : '发送'}
                     >
                       ↑
                     </button>

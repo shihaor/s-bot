@@ -2285,3 +2285,17 @@ html { transition: background-color 0.16s ease, color 0.16s ease; }
 .detached-code-page .code-panel { flex: 1; min-height: 0; }
 
 .chat-outline-head .chat-outline-collapse + .chat-outline-collapse { margin-left: 0; }
+
+/* 待发送队列（回复进行中插话排队） */
+.send-queue { margin-bottom: 8px; padding: 8px 10px; border-radius: 14px; border: 1px solid var(--border); background: var(--bg-elev); box-shadow: 0 8px 24px rgba(0, 0, 0, 0.14); display: flex; flex-direction: column; gap: 6px; max-height: 190px; overflow-y: auto; }
+.send-queue-head { display: flex; align-items: center; gap: 8px; padding: 0 2px; font-size: 11px; font-weight: 600; color: var(--text-dim); }
+.send-queue-head b { color: var(--accent); font-weight: 600; }
+.send-queue-head .tip { margin-left: auto; font-weight: 400; color: var(--text-faint); font-size: 10.5px; }
+.send-queue-item { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 9px; background: var(--bg-soft); border: 1px solid var(--border-soft); }
+.send-queue-item .idx { flex: 0 0 18px; height: 18px; border-radius: 50%; display: grid; place-items: center; font-size: 10px; color: var(--text-faint); background: var(--bg-elev); border: 1px solid var(--border-soft); }
+.send-queue-item .txt { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; color: var(--text); }
+.send-queue-item .txt em { font-style: normal; color: var(--text-faint); font-size: 11px; }
+.send-queue-item .acts { flex: 0 0 auto; display: flex; gap: 5px; }
+.send-queue-now, .send-queue-del { border: 1px solid var(--border); background: var(--bg-elev); color: var(--text-dim); font-size: 11px; padding: 3px 9px; border-radius: 7px; cursor: pointer; white-space: nowrap; }
+.send-queue-now:hover { color: #fff; background: var(--accent); border-color: var(--accent); }
+.send-queue-del:hover { color: var(--danger, #f5525d); border-color: rgba(245, 82, 93, 0.45); }
