@@ -902,6 +902,15 @@ export default function App() {
   const [outlineActive, setOutlineActive] = useState<string | null>(null);
   /** 右侧面板页签：对话目录 / 代码 */
   const [dockTab, setDockTab] = useState<'outline' | 'code'>('outline');
+  /** 代码面板手动拖动后的宽度（px），持久化到本地 */
+  const [codeDockWidth, setCodeDockWidth] = useState<number | null>(() => {
+    try {
+      const n = Number(localStorage.getItem('sbot.codeDockWidth'));
+      return Number.isFinite(n) && n >= 320 ? n : null;
+    } catch { return null; }
+  });
+  /** 代码面板放大占满整个 S-BOT 窗口 */
+  const [codeMax, setCodeMax] = useState(false);
   /** 代码目录变化时 +1，让代码面板重新挂载 */
   const [wsVersion, setWsVersion] = useState(0);
   /** 输入框高度：右侧面板底部要跟它保持和顶部一样的间距 */
@@ -2870,6 +2879,50 @@ export default function App() {
     }
   }
 
+  /** 拖动代码面板左边缘调整宽度（320px ~ 窗口宽度 - 260px） */
+  function startCodeDockResize(e: { preventDefault: () => void; clientX: number; currentTarget: HTMLDivElement }) {
+    if (dockTab !== 'code' || codeMax) return;
+    e.preventDefault();
+    const startX = e.clientX;
+    const aside = e.currentTarget.parentElement;
+    const startW = aside?.getBoundingClientRect().width ?? codeDockWidth ?? 480;
+    const maxW = () => Math.max(360, Math.min(window.innerWidth - 260, Math.floor(window.innerWidth * 0.92)));
+    let last = startW;
+    const move = (ev: PointerEvent) => {
+      last = Math.round(Math.min(maxW(), Math.max(320, startW + (startX - ev.clientX))));
+      setCodeDockWidth(last);
+    };
+    const up = () => {
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', up);
+      try { localStorage.setItem('sbot.codeDockWidth', String(last)); } catch { /* ignore */ }
+    };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up);
+  }
+
+  /** 把代码面板脱离主窗口，打开独立可缩放的代码窗口 */
+  function detachCodeWindow() {
+    if (!active) return;
+    const sbot = (window as unknown as { sbot?: { openCodeWindow?: (p: { conversationId: string; title?: string }) => Promise<{ ok?: boolean; error?: string }> } }).sbot;
+    if (sbot?.openCodeWindow) {
+      void sbot.openCodeWindow({ conversationId: active.id, title: `代码 · ${active.title}` })
+        .then((r) => {
+          if (r?.ok) {
+            setOutlineOpen(false);
+            setCodeMax(false);
+          } else if (r?.error) showToast(r.error);
+        })
+        .catch((e) => showToast(String((e as Error)?.message ?? e)));
+      return;
+    }
+    window.open(
+      `${location.origin}${location.pathname}?detached=code&conv=${encodeURIComponent(active.id)}`,
+      '_blank',
+      'width=1100,height=760',
+    );
+  }
+
   /** 点按钮选文件夹（拖拽拿不到路径时用） */
   async function pickFolderAndBind(convId: string) {
     try {
@@ -3725,6 +3778,7 @@ export default function App() {
 
         <main
           className={`main ${chatDrop ? 'drop-member' : ''} ${view === 'chat' && active && outlineOpen ? 'outline-open' : ''} ${view === 'chat' && active && outlineOpen && dockTab === 'code' ? 'dock-code' : ''}`}
+          style={{ ['--code-dock-w' as string]: codeDockWidth ? `${codeDockWidth}px` : undefined } as Record<string, string | undefined>}
           onDragOver={(e) => {
             if (view !== 'chat' || !active) return;
             if (isDirectoryDrag(e)) {
@@ -3921,12 +3975,19 @@ export default function App() {
           ) : (
             <>
               {outlineOpen ? (
-                <aside className={`chat-outline ${dockTab === 'code' ? 'dock-code' : ''}`}>
+                <aside className={`chat-outline ${dockTab === 'code' ? 'dock-code' : ''} ${dockTab === 'code' && codeMax ? 'maximized' : ''}`}>
+                  {dockTab === 'code' && !codeMax && (
+                    <div
+                      className="chat-outline-resizer"
+                      title="拖动调整代码面板宽度"
+                      onPointerDown={startCodeDockResize}
+                    />
+                  )}
                   <div className="chat-outline-head">
                     <div className="dock-tabs">
                       <button
                         className={dockTab === 'outline' ? 'on' : ''}
-                        onClick={() => setDockTab('outline')}
+                        onClick={() => { setDockTab('outline'); setCodeMax(false); }}
                       >
                         对话目录 <span>{outlineItems.length}</span>
                       </button>
@@ -3937,7 +3998,29 @@ export default function App() {
                         代码
                       </button>
                     </div>
-                    <button className="chat-outline-collapse" title="收起面板" onClick={() => setOutlineOpen(false)}>
+                    {dockTab === 'code' && (
+                      <>
+                        <button
+                          className="chat-outline-collapse"
+                          title={codeMax ? '还原面板大小' : '放大，占满 S-BOT 窗口'}
+                          onClick={() => setCodeMax((v) => !v)}
+                        >
+                          {codeMax ? '⤡' : '⤢'}
+                        </button>
+                        <button
+                          className="chat-outline-collapse"
+                          title="脱离 S-BOT，到独立窗口打开代码面板"
+                          onClick={detachCodeWindow}
+                        >
+                          ⧉
+                        </button>
+                      </>
+                    )}
+                    <button
+                      className="chat-outline-collapse"
+                      title="收起面板"
+                      onClick={() => { setOutlineOpen(false); setCodeMax(false); }}
+                    >
                       ›
                     </button>
                   </div>

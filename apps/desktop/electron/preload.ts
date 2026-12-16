@@ -48,4 +48,7 @@ contextBridge.exposeInMainWorld('sbot', {
     return () => ipcRenderer.removeListener('app:minimized-to-tray', handler);
   },
   setTitleBarTheme: (theme: 'dark' | 'light') => ipcRenderer.send('titlebar-theme', theme),
+  /** 把代码面板脱离主窗口，在独立窗口打开 */
+  openCodeWindow: (payload: { conversationId: string; title?: string }) =>
+    ipcRenderer.invoke('sbot:open-code-window', payload) as Promise<{ ok: boolean; error?: string }>,
 });

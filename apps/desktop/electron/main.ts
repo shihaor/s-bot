@@ -15,6 +15,8 @@ const iconPath = path.join(__dirname, '../assets/icon.png');
 const trayIconPath = path.join(__dirname, '../assets/tray.png');
 
 let mainWindow: BrowserWindow | null = null;
+/** 当前渲染页面的基础地址（打包时是内置服务的 127.0.0.1 端口），独立代码窗口复用 */
+let appBaseUrl = 'http://localhost:5173';
 let tray: Tray | null = null;
 let isQuitting = false;
 
@@ -413,6 +415,39 @@ ipcMain.handle('sbot:update-download', async (event, payload: { url?: string; ve
   }
 });
 
+ipcMain.handle('sbot:open-code-window', async (_event, payload: { conversationId?: string; title?: string }) => {
+  const conversationId = String(payload?.conversationId ?? '').trim();
+  if (!conversationId) return { ok: false, error: '缺少会话 ID' };
+  try {
+    const target = new URL(appBaseUrl);
+    target.searchParams.set('detached', 'code');
+    target.searchParams.set('conv', conversationId);
+    const win = new BrowserWindow({
+      width: 1100,
+      height: 760,
+      minWidth: 720,
+      minHeight: 480,
+      backgroundColor: '#0A0C10',
+      title: payload?.title || 'S-BOT 代码',
+      icon: iconPath,
+      webPreferences: {
+        contextIsolation: true,
+        nodeIntegration: false,
+        preload: path.join(__dirname, 'preload.cjs'),
+        backgroundThrottling: false,
+      },
+    });
+    win.webContents.setWindowOpenHandler(({ url: targetUrl }) => {
+      shell.openExternal(targetUrl);
+      return { action: 'deny' };
+    });
+    void win.loadURL(target.toString());
+    return { ok: true };
+  } catch (e) {
+    return { ok: false, error: String((e as Error)?.message ?? e) };
+  }
+});
+
 ipcMain.handle('sbot:update-install', async (_event, payload: { filePath?: string }) => {
   const file = String(payload?.filePath ?? '');
   if (!file || !existsSync(file)) return { ok: false, error: '安装包不存在，请重新下载' };
@@ -429,6 +464,7 @@ if (gotSingleInstanceLock) {
       const port = await startServer();
       url = `http://127.0.0.1:${port}`;
     }
+    appBaseUrl = url;
     createTray();
     createWindow(url);
 

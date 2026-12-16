@@ -2269,3 +2269,19 @@ html { transition: background-color 0.16s ease, color 0.16s ease; }
 .code-chg-badge.deleted { background: rgba(245,82,93,0.14); color: #f5525d; }
 .code-group-sep { height: 1px; margin: 4px 6px 0; background: transparent; }
 .code-dir-chg { margin-left: auto; font-size: 8px; color: #e8b45a; flex: 0 0 auto; }
+
+/* 代码面板：可拖拽调宽 / 放大占满 / 独立窗口 */
+.chat-outline.dock-code { width: var(--code-dock-w, clamp(360px, 34vw, 620px)); max-width: calc(100% - 120px); }
+.main.dock-code .messages { padding-right: calc(var(--code-dock-w, clamp(360px, 34vw, 620px)) + 26px); }
+.main.outline-open.dock-code .scroll-bottom { right: calc(var(--code-dock-w, clamp(360px, 34vw, 620px)) + 42px); }
+.chat-outline-resizer { position: absolute; left: -5px; top: 0; bottom: 0; width: 10px; cursor: col-resize; z-index: 9; touch-action: none; }
+.chat-outline-resizer::after { content: ''; position: absolute; left: 4px; top: 12px; bottom: 12px; width: 2px; border-radius: 2px; background: transparent; transition: background 0.15s; }
+.chat-outline-resizer:hover::after { background: var(--accent); }
+.chat-outline.dock-code.maximized { position: fixed; inset: 38px 0 0 0; width: auto !important; max-width: none; height: auto; border-radius: 0; border: 0; z-index: 55; opacity: 1; padding: 12px 16px; background: var(--bg); backdrop-filter: none; box-shadow: none; }
+.chat-outline.dock-code.maximized .chat-outline-head { padding: 0 2px 8px; }
+
+/* 独立代码窗口 */
+.detached-code-page { width: 100vw; height: 100vh; padding: 12px 14px; display: flex; flex-direction: column; background: var(--bg); color: var(--text); overflow: hidden; }
+.detached-code-page .code-panel { flex: 1; min-height: 0; }
+
+.chat-outline-head .chat-outline-collapse + .chat-outline-collapse { margin-left: 0; }
