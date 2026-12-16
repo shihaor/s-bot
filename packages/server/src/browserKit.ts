@@ -84,10 +84,10 @@ let outBuf = '';
 child.stdout.on('data', (chunk) => {
   outBuf += chunk.toString('utf8');
   let i;
-  while ((i = outBuf.indexOf('\n')) >= 0) {
+  while ((i = outBuf.indexOf('\\n')) >= 0) {
     const line = outBuf.slice(0, i);
     outBuf = outBuf.slice(i + 1);
-    handleLine(line, (v) => process.stdout.write(v + '\n'));
+    handleLine(line, (v) => process.stdout.write(v + '\\n'));
   }
 });
 
@@ -95,14 +95,14 @@ let inBuf = '';
 process.stdin.on('data', (chunk) => {
   inBuf += chunk.toString('utf8');
   let i;
-  while ((i = inBuf.indexOf('\n')) >= 0) {
+  while ((i = inBuf.indexOf('\\n')) >= 0) {
     const line = inBuf.slice(0, i);
     inBuf = inBuf.slice(i + 1);
     try {
       const msg = JSON.parse(line);
       if (msg && msg.id !== undefined && msg.method) pending.set(msg.id, msg.method);
     } catch { /* 原样转发 */ }
-    child.stdin.write(line + '\n');
+    child.stdin.write(line + '\\n');
   }
 });
 
