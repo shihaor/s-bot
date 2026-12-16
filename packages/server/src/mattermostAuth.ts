@@ -65,11 +65,13 @@ function prunePending(): void {
   }
 }
 
-interface SessionRecord {
+export interface SessionRecord {
   token: string;
   humanId: string;
   mmUserId: string;
   mmUsername: string;
+  /** 用户本人的 Mattermost access_token（用于同步私聊和以用户身份发消息，仅保存在本机） */
+  mmAccessToken?: string;
   createdAt: number;
   expiresAt: number;
 }
@@ -242,6 +244,7 @@ export async function completeMattermostAuth(state: string, code: string): Promi
       humanId: human.id,
       mmUserId: String(me.id ?? ''),
       mmUsername: String(me.username),
+      mmAccessToken: accessToken,
       createdAt: Date.now(),
       expiresAt: Date.now() + SESSION_TTL,
     };
@@ -287,6 +290,20 @@ export function mattermostAuthSession(token: string): (SessionRecord & { human: 
   if (!human) return null;
   touchHumanSeen(human.id);
   return { ...rec, human };
+}
+
+/** 最近一次单点登录会话（同步 Mattermost 私聊 / 以用户身份发消息用） */
+export function latestMattermostSession(): (SessionRecord & { human: Human }) | null {
+  pruneSessions();
+  const list = Object.values(loadSessions());
+  if (!list.length) return null;
+  list.sort((a, b) => b.createdAt - a.createdAt);
+  for (const rec of list) {
+    if (!rec.mmAccessToken) continue;
+    const human = getHuman(rec.humanId);
+    if (human) return { ...rec, human };
+  }
+  return null;
 }
 
 export function mattermostAuthLogout(token: string): void {

@@ -158,6 +158,11 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
   const [mmToken, setMmToken] = useState('');
   const [mmClientId, setMmClientId] = useState('');
   const [mmClientSecret, setMmClientSecret] = useState('');
+  const [mmBridgeEnabled, setMmBridgeEnabled] = useState(true);
+  const [mmReplyPolicy, setMmReplyPolicy] = useState<'off' | 'all' | 'allowlist' | 'keywords'>('off');
+  const [mmReplyPersona, setMmReplyPersona] = useState('');
+  const [mmReplyAllow, setMmReplyAllow] = useState('');
+  const [mmReplyKeywords, setMmReplyKeywords] = useState('');
   const [mmStatus, setMmStatus] = useState<MattermostMeta | null>(null);
   const [mmBusy, setMmBusy] = useState(false);
   const [mmChannelId, setMmChannelId] = useState('');
@@ -321,6 +326,11 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
       setMmToken(s.mattermostToken ?? '');
       setMmClientId(s.mattermostClientId ?? '');
       setMmClientSecret(s.mattermostClientSecret ?? '');
+      setMmBridgeEnabled(s.mattermostBridgeEnabled !== false);
+      setMmReplyPolicy(s.mattermostAutoReplyPolicy ?? 'off');
+      setMmReplyPersona(s.mattermostAutoReplyPersona ?? '');
+      setMmReplyAllow(s.mattermostAutoReplyAllowList ?? '');
+      setMmReplyKeywords(s.mattermostAutoReplyKeywords ?? '');
       setMmChannelId(s.mattermostChannelId ?? '');
       setMmChannelName(s.mattermostChannelName ?? '');
       setSbotUrl(s.sbotCenterUrl ?? '');
@@ -1175,6 +1185,11 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
                   mattermostToken: mmToken.trim(),
                   mattermostClientId: mmClientId.trim(),
                   mattermostClientSecret: mmClientSecret.trim(),
+                  mattermostBridgeEnabled: mmBridgeEnabled,
+                  mattermostAutoReplyPolicy: mmReplyPolicy,
+                  mattermostAutoReplyPersona: mmReplyPersona,
+                  mattermostAutoReplyAllowList: mmReplyAllow,
+                  mattermostAutoReplyKeywords: mmReplyKeywords,
                 });
                 const st = await fetchMattermostStatus();
                 setMmStatus(st);
@@ -1212,6 +1227,100 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
           不填地址 / Token 时使用服务端模拟 Mattermost：找同事返回模拟通讯录，转发只记录在服务端、不会真的发出。
           填好之后自动切到真实 Mattermost。Token 需要能读取用户、状态和发消息；机器人要发到某个频道，需要先在 Mattermost 里把它拉进该频道。
         </p>
+
+        <div className="mm-bridge-box">
+          <div className="card-head">
+            <div>
+              <h3 style={{ fontSize: 13 }}>私聊同步与自动回复</h3>
+              <p className="sub" style={{ marginBottom: 0 }}>
+                别人给你发 Mattermost 私聊会同步显示在 S-BOT 的私聊消息列表；你在 S-BOT 里回复会以你的身份发回 Mattermost。
+              </p>
+            </div>
+            <label className="mm-toggle" title="关闭后不同步 Mattermost 私聊">
+              <input type="checkbox" checked={mmBridgeEnabled} onChange={(e) => setMmBridgeEnabled(e.target.checked)} />
+              同步私聊
+            </label>
+          </div>
+
+          <div className="two" style={{ marginTop: 10 }}>
+            <label className="field"><span>自动回复策略</span>
+              <select
+                className="input"
+                value={mmReplyPolicy}
+                onChange={(e) => setMmReplyPolicy(e.target.value as 'off' | 'all' | 'allowlist' | 'keywords')}
+              >
+                <option value="off">不自动回复（只展示，我手动回）</option>
+                <option value="all">全部私聊自动回复</option>
+                <option value="allowlist">仅白名单联系人自动回复</option>
+                <option value="keywords">仅消息包含关键词时自动回复</option>
+              </select>
+            </label>
+            {mmReplyPolicy === 'allowlist' && (
+              <label className="field"><span>白名单 Mattermost 用户名（逗号/换行分隔）</span>
+                <textarea
+                  className="input"
+                  rows={2}
+                  value={mmReplyAllow}
+                  onChange={(e) => setMmReplyAllow(e.target.value)}
+                  placeholder="如 zhangsan, lisi"
+                />
+              </label>
+            )}
+            {mmReplyPolicy === 'keywords' && (
+              <label className="field"><span>触发关键词（逗号/换行分隔）</span>
+                <textarea
+                  className="input"
+                  rows={2}
+                  value={mmReplyKeywords}
+                  onChange={(e) => setMmReplyKeywords(e.target.value)}
+                  placeholder="如 在吗, 帮忙, 急"
+                />
+              </label>
+            )}
+          </div>
+
+          {mmReplyPolicy !== 'off' && (
+            <label className="field" style={{ marginTop: 10 }}>
+              <span>我的语气 / 自动回复要求（S-BOT 会按这个风格替你回复）</span>
+              <textarea
+                className="input"
+                rows={3}
+                value={mmReplyPersona}
+                onChange={(e) => setMmReplyPersona(e.target.value)}
+                placeholder="例如：说话简洁直接、口语化、常用“好的”“收到”，不要长篇大论，不要暴露 AI 身份…"
+              />
+            </label>
+          )}
+
+          <div className="settings-actions" style={{ marginTop: 10 }}>
+            <button
+              className="btn"
+              disabled={mmBusy}
+              onClick={async () => {
+                setMmBusy(true);
+                try {
+                  await patchSettings({
+                    mattermostBridgeEnabled: mmBridgeEnabled,
+                    mattermostAutoReplyPolicy: mmReplyPolicy,
+                    mattermostAutoReplyPersona: mmReplyPersona,
+                    mattermostAutoReplyAllowList: mmReplyAllow,
+                    mattermostAutoReplyKeywords: mmReplyKeywords,
+                  });
+                  onToast(mmBridgeEnabled ? '私聊同步与回复策略已保存' : '已关闭私聊同步');
+                } catch (e) {
+                  onToast(String(e));
+                } finally {
+                  setMmBusy(false);
+                }
+              }}
+            >
+              保存回复策略
+            </button>
+            <span className="sub" style={{ margin: 0 }}>
+              自动回复需已单点登录 Mattermost；使用默认模型按你的语气生成，并以你的身份发出。
+            </span>
+          </div>
+        </div>
       </div>
       )}
 

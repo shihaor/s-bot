@@ -1315,6 +1315,16 @@ export interface AppSettings {
   /** Mattermost 单点登录 OAuth 应用（Mattermost 控制台 → 集成 → OAuth 2.0 应用） */
   mattermostClientId: string;
   mattermostClientSecret: string;
+  /** 是否把 Mattermost 私聊同步到 S-BOT 消息列表 */
+  mattermostBridgeEnabled: boolean;
+  /** Mattermost 私聊自动回复策略：关闭 / 全部 / 白名单 / 关键词 */
+  mattermostAutoReplyPolicy: 'off' | 'all' | 'allowlist' | 'keywords';
+  /** 自动回复时模拟"我"的语气说明 */
+  mattermostAutoReplyPersona: string;
+  /** 白名单 Mattermost 用户名（逗号/换行分隔） */
+  mattermostAutoReplyAllowList: string;
+  /** 触发自动回复的关键词（逗号/换行分隔） */
+  mattermostAutoReplyKeywords: string;
   /** 默认转发频道（Mattermost channel id / 名称，方便下次直接发送） */
   mattermostChannelId: string;
   mattermostChannelName: string;
@@ -1406,6 +1416,15 @@ export function getSettings(): AppSettings {
     mattermostToken: map.mattermost_token ?? process.env.MATTERMOST_TOKEN ?? '',
     mattermostClientId: map.mattermost_client_id ?? process.env.MATTERMOST_CLIENT_ID ?? '',
     mattermostClientSecret: map.mattermost_client_secret ?? process.env.MATTERMOST_SECRET ?? '',
+    mattermostBridgeEnabled: map.mattermost_bridge_enabled === undefined
+      ? true
+      : (map.mattermost_bridge_enabled === '1' || map.mattermost_bridge_enabled === 'true'),
+    mattermostAutoReplyPolicy: (['off', 'all', 'allowlist', 'keywords'].includes(map.mattermost_auto_reply_policy ?? '')
+      ? map.mattermost_auto_reply_policy
+      : 'off') as AppSettings['mattermostAutoReplyPolicy'],
+    mattermostAutoReplyPersona: map.mattermost_auto_reply_persona ?? '',
+    mattermostAutoReplyAllowList: map.mattermost_auto_reply_allowlist ?? '',
+    mattermostAutoReplyKeywords: map.mattermost_auto_reply_keywords ?? '',
     mattermostChannelId: map.mattermost_channel_id ?? '',
     mattermostChannelName: map.mattermost_channel_name ?? '',
     gitCredentialUsername: map.git_credential_username ?? '',
@@ -1441,6 +1460,11 @@ export function saveSettings(next: Partial<AppSettings>): void {
   if (next.mattermostToken !== undefined) stmt.run('mattermost_token', next.mattermostToken);
   if (next.mattermostClientId !== undefined) stmt.run('mattermost_client_id', next.mattermostClientId);
   if (next.mattermostClientSecret !== undefined) stmt.run('mattermost_client_secret', next.mattermostClientSecret);
+  if (next.mattermostBridgeEnabled !== undefined) stmt.run('mattermost_bridge_enabled', next.mattermostBridgeEnabled ? '1' : '0');
+  if (next.mattermostAutoReplyPolicy !== undefined) stmt.run('mattermost_auto_reply_policy', next.mattermostAutoReplyPolicy);
+  if (next.mattermostAutoReplyPersona !== undefined) stmt.run('mattermost_auto_reply_persona', next.mattermostAutoReplyPersona);
+  if (next.mattermostAutoReplyAllowList !== undefined) stmt.run('mattermost_auto_reply_allowlist', next.mattermostAutoReplyAllowList);
+  if (next.mattermostAutoReplyKeywords !== undefined) stmt.run('mattermost_auto_reply_keywords', next.mattermostAutoReplyKeywords);
   if (next.mattermostChannelId !== undefined) stmt.run('mattermost_channel_id', next.mattermostChannelId);
   if (next.mattermostChannelName !== undefined) stmt.run('mattermost_channel_name', next.mattermostChannelName);
   if (next.gitCredentialUsername !== undefined) stmt.run('git_credential_username', next.gitCredentialUsername);

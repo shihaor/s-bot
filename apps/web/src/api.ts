@@ -1560,6 +1560,11 @@ export interface AppSettingsData {
   mattermostToken: string;
   mattermostClientId: string;
   mattermostClientSecret: string;
+  mattermostBridgeEnabled: boolean;
+  mattermostAutoReplyPolicy: 'off' | 'all' | 'allowlist' | 'keywords';
+  mattermostAutoReplyPersona: string;
+  mattermostAutoReplyAllowList: string;
+  mattermostAutoReplyKeywords: string;
   mattermostChannelId: string;
   mattermostChannelName: string;
   gitCredentialUsername: string;

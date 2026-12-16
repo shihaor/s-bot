@@ -175,6 +175,7 @@ import {
   mattermostAuthSession,
   startMattermostAuth,
 } from './mattermostAuth.js';
+import { forwardSbotMessageToMattermost, mattermostBridgeStatus, refreshMattermostBridge, startMattermostBridge } from './mattermostBridge.js';
 import { broadcast, bus } from './events.js';
 import { generateWorkflow, validateWorkflow } from './workflow.js';
 import { resolveWorkflowApproval, runWorkflow } from './workflowRunner.js';
@@ -690,6 +691,13 @@ app.patch('/api/settings', async (c) => {
     mattermostToken: typeof b?.mattermostToken === 'string' ? b.mattermostToken.trim() : undefined,
     mattermostClientId: typeof b?.mattermostClientId === 'string' ? b.mattermostClientId.trim() : undefined,
     mattermostClientSecret: typeof b?.mattermostClientSecret === 'string' ? b.mattermostClientSecret.trim() : undefined,
+    mattermostBridgeEnabled: typeof b?.mattermostBridgeEnabled === 'boolean' ? b.mattermostBridgeEnabled : undefined,
+    mattermostAutoReplyPolicy: ['off', 'all', 'allowlist', 'keywords'].includes(String(b?.mattermostAutoReplyPolicy ?? ''))
+      ? (String(b.mattermostAutoReplyPolicy) as 'off' | 'all' | 'allowlist' | 'keywords')
+      : undefined,
+    mattermostAutoReplyPersona: typeof b?.mattermostAutoReplyPersona === 'string' ? b.mattermostAutoReplyPersona : undefined,
+    mattermostAutoReplyAllowList: typeof b?.mattermostAutoReplyAllowList === 'string' ? b.mattermostAutoReplyAllowList : undefined,
+    mattermostAutoReplyKeywords: typeof b?.mattermostAutoReplyKeywords === 'string' ? b.mattermostAutoReplyKeywords : undefined,
     mattermostChannelId: typeof b?.mattermostChannelId === 'string' ? b.mattermostChannelId.trim() : undefined,
     mattermostChannelName: typeof b?.mattermostChannelName === 'string' ? b.mattermostChannelName.trim() : undefined,
     gitCredentialUsername: typeof b?.gitCredentialUsername === 'string' ? b.gitCredentialUsername.trim() : undefined,
@@ -710,6 +718,16 @@ app.patch('/api/settings', async (c) => {
   // RAGFlow 配置变了：重写引擎配置，让 kb_search 工具按新地址/密钥生效
   if (b?.ragflowBaseUrl !== undefined || b?.ragflowApiKey !== undefined || b?.ragflowEnabledKbs !== undefined) {
     refreshConfig();
+  }
+  if (
+    b?.mattermostUrl !== undefined ||
+    b?.mattermostBridgeEnabled !== undefined ||
+    b?.mattermostAutoReplyPolicy !== undefined ||
+    b?.mattermostAutoReplyPersona !== undefined ||
+    b?.mattermostAutoReplyAllowList !== undefined ||
+    b?.mattermostAutoReplyKeywords !== undefined
+  ) {
+    refreshMattermostBridge();
   }
   resetBinaryCache();
   return c.json({ data: getSettings() });
@@ -1357,6 +1375,7 @@ app.get('/api/auth/mattermost/callback', async (c) => {
     }
     markHumanOnline(result.human.id);
     broadcast('humans', {});
+    refreshMattermostBridge();
     return c.html(mmAuthHtml('登录成功', `${result.human.name}，已通过 Mattermost 单点登录。`, true));
   } catch (e) {
     return c.html(mmAuthHtml('登录失败', String((e as Error)?.message ?? e), false), 400);
@@ -2481,6 +2500,7 @@ app.get('/api/colleagues', async (c) => {
 });
 
 app.get('/api/mattermost/status', async (c) => c.json({ data: await getMattermostStatus() }));
+app.get('/api/mattermost/bridge/status', (c) => c.json({ data: mattermostBridgeStatus() }));
 
 /** 查看模拟 Mattermost 发出的私信（联调用） */
 app.get('/api/mattermost/mock/posts', (c) => c.json({ data: getMockMattermostPosts() }));
@@ -6838,6 +6858,20 @@ app.post('/api/conversations/:id/messages', async (c) => {
     });
     // P2P 群：把用户发言转发给远端真人
     void forwardGroupMessage(conv, userMessage);
+    // Mattermost 私聊：把我在 S-BOT 里的回复以我的身份发回 Mattermost
+    const mmText = text || parts.map((p: any) => (p?.name ? `[${String(p.name)}]` : '')).filter(Boolean).join(' ');
+    if (mmText) {
+      const mmErr = await forwardSbotMessageToMattermost(id, mmText);
+      if (mmErr) {
+        addMessage({
+          conversationId: id,
+          authorType: 'system',
+          authorId: null,
+          role: 'system',
+          text: `Mattermost 发送失败：${mmErr}`,
+        });
+      }
+    }
   }
 
   // 真人回复正在软等待的那条发言：让原来的 run 继续，避免再起一轮重复回复
@@ -7440,6 +7474,9 @@ startReporter();
 
 // 浏览器 MCP：默认开启，启动时确保离线包里的 import.ps1 已经跑过
 ensureBrowserMcpStarted();
+
+// Mattermost 私聊同步 / 自动回复轮询
+startMattermostBridge();
 
 /** 手动上报 / 查看上报状态（设置页用） */
 app.post('/api/sbot/report-now', async (c) => {
