@@ -2250,3 +2250,22 @@ html { transition: background-color 0.16s ease, color 0.16s ease; }
 .git-head-main { flex: 1; min-width: 0; }
 .git-head-actions { flex-wrap: wrap; justify-content: flex-end; }
 .git-remote { max-width: 100%; }
+
+
+/* 代码面板：懒加载文件树 + 改动文件优先展示 */
+.code-tree-list { overflow: auto; min-height: 0; }
+.code-tree-loading { font-size: 11px; color: var(--text-faint); padding: 6px 8px; }
+.code-changed-group { border-bottom: 1px dashed var(--border-soft); margin-bottom: 4px; padding-bottom: 4px; }
+.code-group-title { display: flex; align-items: center; gap: 6px; padding: 5px 8px 3px; font-size: 10px; font-weight: 600; letter-spacing: 0.04em; color: #e8b45a; }
+.code-group-title b { font-weight: 500; opacity: 0.8; }
+.code-changed-item { display: flex; align-items: center; gap: 6px; padding: 4px 8px 4px 10px; border-radius: 6px; cursor: pointer; }
+.code-changed-item:hover { background: var(--bg-hover); }
+.code-changed-item .p { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; color: var(--text-dim); font-family: ui-monospace, SFMono-Regular, Consolas, monospace; }
+.code-changed-item .stat { font-size: 10px; flex: 0 0 auto; }
+.code-changed-item .add { color: #3ddc97; font-weight: 500; }
+.code-changed-item .del { color: #f5525d; font-weight: 500; }
+.code-chg-badge { width: 15px; height: 15px; border-radius: 4px; display: inline-grid; place-items: center; font-size: 9px; font-weight: 600; flex: 0 0 15px; background: rgba(232,180,90,0.14); color: #e8b45a; }
+.code-chg-badge.added { background: rgba(61,220,151,0.14); color: #3ddc97; }
+.code-chg-badge.deleted { background: rgba(245,82,93,0.14); color: #f5525d; }
+.code-group-sep { height: 1px; margin: 4px 6px 0; background: transparent; }
+.code-dir-chg { margin-left: auto; font-size: 8px; color: #e8b45a; flex: 0 0 auto; }

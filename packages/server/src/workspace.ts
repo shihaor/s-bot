@@ -176,12 +176,61 @@ export function listTree(dir: string): { entries: TreeEntry[]; truncated: boolea
   return { entries: pruned, truncated };
 }
 
+/** 只列一层目录（懒加载文件树）：返回该目录下的直接子目录和文件 */
+export function listDir(dir: string, rel = ''): { entries: TreeEntry[]; truncated: boolean } {
+  const clean = String(rel ?? '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+  const entries: TreeEntry[] = [];
+  if (clean && clean.split('/').some((s) => s === '..' || s === '')) return { entries, truncated: false };
+  const abs = clean ? join(dir, clean) : dir;
+  let list;
+  try {
+    list = readdirSync(abs, { withFileTypes: true });
+  } catch {
+    return { entries, truncated: false };
+  }
+  list.sort((a, b) => {
+    if (a.isDirectory() !== b.isDirectory()) return a.isDirectory() ? -1 : 1;
+    return a.name.localeCompare(b.name);
+  });
+  let truncated = false;
+  for (const d of list) {
+    if (entries.length >= 2000) { truncated = true; break; }
+    if (d.name.startsWith('.') && d.name !== '.gitignore') continue;
+    if (d.name === 'AGENTS.md') continue;
+    if (d.isDirectory() && SKIP_DIRS.has(d.name)) continue;
+    const path = clean ? `${clean}/${d.name}` : d.name;
+    if (d.isDirectory()) {
+      entries.push({ name: d.name, path, type: 'dir' });
+    } else if (d.isFile()) {
+      let size = 0;
+      let mtime = 0;
+      try {
+        const st = statSync(join(abs, d.name));
+        size = st.size;
+        mtime = st.mtimeMs;
+      } catch { /* ignore */ }
+      entries.push({ name: d.name, path, type: 'file', size, mtime });
+    }
+  }
+  return { entries, truncated };
+}
+
+/** 按文件名/路径搜索文件（用于文件树搜索；限制返回条数） */
+export function searchFiles(dir: string, q: string, limit = 200): { entries: TreeEntry[]; truncated: boolean } {
+  const needle = String(q ?? '').trim().toLowerCase();
+  if (!needle) return { entries: [], truncated: false };
+  const tree = listTree(dir);
+  const hits = tree.entries.filter((e) => e.type === 'file' && e.path.toLowerCase().includes(needle));
+  return { entries: hits.slice(0, limit), truncated: tree.truncated || hits.length > limit };
+}
+
 export interface ChangeFile {
   path: string;
   status: 'added' | 'modified' | 'deleted';
   added: number;
   removed: number;
   binary: boolean;
+  mtime?: number;
 }
 
 export interface WorkspaceChanges {
@@ -237,6 +286,9 @@ export async function workspaceChanges(workTree: string, dir: string): Promise<W
       f.added = binary ? 0 : Number(a) || 0;
       f.removed = binary ? 0 : Number(r) || 0;
     }
+  }
+  for (const f of files) {
+    try { f.mtime = statSync(join(dir, f.path)).mtimeMs; } catch { /* 已删除的文件取不到 mtime */ }
   }
   const added = files.reduce((n, f) => n + f.added, 0);
   const removed = files.reduce((n, f) => n + f.removed, 0);

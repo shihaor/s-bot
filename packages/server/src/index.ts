@@ -137,7 +137,7 @@ import { getLanIdentity, getLanPeers, registerPeer, setLanIdentity, setLanPaused
 import { reporterStatus, reportToCenter, startReporter } from './sbotCenter.js';
 import { browserToolkitInfo, ensureBrowserMcpStarted, openBrowserDir } from './browserMcp.js';
 import { browserKitInstallState, browserKitStatus, installBrowserKit } from './browserKit.js';
-import { ensureGitBaseline, listTree, originalFile, readWorkspaceFile, refreshGitBaseline, safeRel, workspaceChanges } from './workspace.js';
+import { ensureGitBaseline, listDir, listTree, originalFile, readWorkspaceFile, refreshGitBaseline, safeRel, searchFiles, workspaceChanges } from './workspace.js';
 import {
   cancelGitNetwork, gitBranches, gitCachedDiff, gitCommit, gitCommitDetail, gitConflictFile, gitCreateBranch, gitDiscardFile, gitFetch,
   gitFileDiff, gitLog, gitMarkResolved, gitMergeAbort, gitMergeContinue, gitPull, gitPush, gitResolveConflict,
@@ -6484,6 +6484,25 @@ app.get('/api/workspace/:conversationId/tree', async (c) => {
   const changes = await workspaceChanges(root, dir);
   const tree = listTree(dir);
   return c.json({ data: { dir, root, entries: tree.entries, truncated: tree.truncated, changes } });
+});
+
+/** 懒加载文件树：只列一层目录 */
+app.get('/api/workspace/:conversationId/ls', async (c) => {
+  const { root, dir } = pickWorkspaceDir(c.req.param('conversationId'));
+  const rel = safeRel(dir, String(c.req.query('dir') ?? ''));
+  if (rel === null) return c.json({ error: '非法路径' }, 400);
+  if (!existsSync(dir)) return c.json({ data: { dir, root, entries: [], truncated: false } });
+  const out = listDir(dir, rel);
+  return c.json({ data: { dir, root, entries: out.entries, truncated: out.truncated } });
+});
+
+/** 文件树搜索（按文件名/路径，服务端递归过滤，只返回匹配项） */
+app.get('/api/workspace/:conversationId/search', async (c) => {
+  const { root, dir } = pickWorkspaceDir(c.req.param('conversationId'));
+  const q = String(c.req.query('q') ?? '').trim();
+  if (!existsSync(dir)) return c.json({ data: { dir, root, entries: [], truncated: false } });
+  const out = searchFiles(dir, q);
+  return c.json({ data: { dir, root, entries: out.entries, truncated: out.truncated } });
 });
 
 app.get('/api/workspace/:conversationId/file', async (c) => {

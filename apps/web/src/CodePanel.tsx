@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Message } from '@sbot/shared';
-import { fetchGitStatus, fetchWorkspaceFile, fetchWorkspaceTree, revealFile, type GitStatus, type WorkspaceChanges, type WorkspaceEntry, type WorkspaceFile } from './api';
+import { fetchGitStatus, fetchWorkspaceChanges, fetchWorkspaceDir, fetchWorkspaceFile, fetchWorkspaceSearch, revealFile, statPath, type GitStatus, type WorkspaceChanges, type WorkspaceEntry, type WorkspaceFile } from './api';
 import { GitPanel } from './GitPanel';
 import { setFileDrag } from './drag';
 import monaco, { languageOf, monacoTheme } from './monacoSetup';
@@ -50,40 +50,14 @@ function shortPath(p: string): string {
   return parts.length > 2 ? `${parts[parts.length - 2]}/${parts[parts.length - 1]}` : p;
 }
 
-interface TreeNode {
-  name: string;
-  path: string;
-  type: 'dir' | 'file';
-  size?: number;
-  children: TreeNode[];
-}
-
-/** 按路径把扁平文件列表拼成目录树（空目录不显示） */
-function buildTree(entries: WorkspaceEntry[], prefix: string): TreeNode[] {
-  const base = prefix ? `${prefix}/` : '';
-  const roots: TreeNode[] = [];
-  const dirs = new Map<string, TreeNode>();
-  for (const e of entries) {
-    if (e.type !== 'file') continue;
-    if (prefix && !e.path.startsWith(base)) continue;
-    const rel = prefix ? e.path.slice(base.length) : e.path;
-    if (!rel) continue;
-    const parts = rel.split('/');
-    let children = roots;
-    let walked = '';
-    for (let i = 0; i < parts.length - 1; i++) {
-      walked = walked ? `${walked}/${parts[i]}` : parts[i]!;
-      let node = dirs.get(walked);
-      if (!node) {
-        node = { name: parts[i]!, path: walked, type: 'dir', children: [] };
-        dirs.set(walked, node);
-        children.push(node);
-      }
-      children = node.children;
-    }
-    children.push({ name: parts[parts.length - 1]!, path: e.path, type: 'file', size: e.size, children: [] });
-  }
-  return roots;
+/** 把工具里出现的文件路径转成工作区相对路径（绝对路径必须在工作区内） */
+function toWorkspaceRel(raw: string, root: string): string | null {
+  const p = String(raw ?? '').replace(/\\/g, '/').trim();
+  if (!p) return null;
+  const rootN = root.replace(/\\/g, '/').replace(/\/+$/, '');
+  if (rootN && p.toLowerCase().startsWith(`${rootN.toLowerCase()}/`)) return p.slice(rootN.length + 1);
+  if (/^[a-zA-Z]:\//.test(p) || p.startsWith('/')) return null;
+  return p.replace(/^\.?\//, '') || null;
 }
 
 export function CodePanel({
@@ -114,9 +88,14 @@ export function CodePanel({
   /** 去 GitLab 消息页（本地 remote 匹配到已绑定仓库时） */
   onOpenGitLab?: () => void;
 }) {
-  const [entries, setEntries] = useState<WorkspaceEntry[]>([]);
+  const [dirCache, setDirCache] = useState<Record<string, WorkspaceEntry[]>>({});
+  const [dirTrunc, setDirTrunc] = useState<Record<string, boolean>>({});
+  const [expanded, setExpanded] = useState<Set<string>>(new Set());
+  const [loadingDir, setLoadingDir] = useState<Set<string>>(new Set());
+  const [searchHits, setSearchHits] = useState<WorkspaceEntry[] | null>(null);
+  const [searchTrunc, setSearchTrunc] = useState(false);
+  const [searchBusy, setSearchBusy] = useState(false);
   const [changes, setChanges] = useState<WorkspaceChanges | null>(null);
-  const [truncated, setTruncated] = useState(false);
   const [root, setRoot] = useState('');
   const [path, setPath] = useState<string | null>(null);
   const [file, setFile] = useState<WorkspaceFile | null>(null);
@@ -127,8 +106,6 @@ export function CodePanel({
   const [dark, setDark] = useState(() => document.documentElement.dataset.theme !== 'light');
   const [query, setQuery] = useState('');
   const [loading, setLoading] = useState(true);
-  const [prefix, setPrefix] = useState('');
-  const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
   const [gotoText, setGotoText] = useState('');
   const [menu, setMenu] = useState<{ x: number; y: number; path: string; size?: number } | null>(null);
   const [selLines, setSelLines] = useState<{ start: number; end: number } | null>(null);
@@ -136,9 +113,14 @@ export function CodePanel({
   const [gitOpen, setGitOpen] = useState(false);
 
   const hostRef = useRef<HTMLDivElement | null>(null);
+  const treeRef = useRef<HTMLDivElement | null>(null);
   const editorRef = useRef<monaco.editor.IStandaloneCodeEditor | monaco.editor.IStandaloneDiffEditor | null>(null);
   const modelsRef = useRef<monaco.editor.ITextModel[]>([]);
   const treeBusy = useRef(false);
+  const dirCacheRef = useRef<Record<string, WorkspaceEntry[]>>({});
+  const expandedRef = useRef<Set<string>>(new Set());
+  const dirBusyRef = useRef<Set<string>>(new Set());
+  const searchSeqRef = useRef(0);
   const lastFollowed = useRef<string | null>(null);
   const lastFollowMtime = useRef<number>(0);
   const lastRevealed = useRef<string | null>(null);
@@ -161,21 +143,63 @@ export function CodePanel({
     }
   }, [conversationId]);
 
+  /** 按需读取某一层目录（懒加载文件树） */
+  const loadDir = useCallback(async (dir: string) => {
+    if (dirBusyRef.current.has(dir)) return;
+    if (dirCacheRef.current[dir]) return;
+    dirBusyRef.current.add(dir);
+    setLoadingDir((prev) => new Set(prev).add(dir));
+    try {
+      const r = await fetchWorkspaceDir(conversationId, dir);
+      dirCacheRef.current = { ...dirCacheRef.current, [dir]: r.entries };
+      setDirCache({ ...dirCacheRef.current });
+      setDirTrunc((prev) => ({ ...prev, [dir]: r.truncated }));
+      if (dir === '') setRoot(r.dir);
+      setError(null);
+    } catch (e) {
+      setError(String((e as Error).message ?? e));
+    } finally {
+      dirBusyRef.current.delete(dir);
+      setLoadingDir((prev) => {
+        const next = new Set(prev);
+        next.delete(dir);
+        return next;
+      });
+    }
+  }, [conversationId]);
+
+  /** 刷新根目录、改动列表，以及当前已展开的目录（轮询 / 手动刷新用） */
   const loadTree = useCallback(async () => {
     if (treeBusy.current) return;
     treeBusy.current = true;
     try {
-      const t = await fetchWorkspaceTree(conversationId);
-      setEntries(t.entries);
-      setChanges(t.changes);
-      setTruncated(t.truncated);
-      setRoot(t.dir);
-      setError(null);
+      const dirs = Array.from(new Set(['', ...Array.from(expandedRef.current)]));
+      const [ch, ...results] = await Promise.all([
+        fetchWorkspaceChanges(conversationId).catch(() => null),
+        ...dirs.map((d) => fetchWorkspaceDir(conversationId, d).catch(() => null)),
+      ]);
+      if (ch) setChanges(ch);
+      let newRoot = '';
+      results.forEach((r, i) => {
+        if (!r) return;
+        const d = dirs[i]!;
+        dirCacheRef.current = { ...dirCacheRef.current, [d]: r.entries };
+        setDirTrunc((prev) => ({ ...prev, [d]: r.truncated }));
+        if (d === '') newRoot = r.dir;
+      });
+      setDirCache({ ...dirCacheRef.current });
+      if (newRoot) {
+        setRoot(newRoot);
+        setError(null);
+      }
       // 没选文件时自动挑一个改动过的文件
-      const first = t.changes.files.find((f) => f.status !== 'deleted')?.path
-        ?? t.entries.find((e) => e.type === 'file')?.path
-        ?? null;
-      setPath((prev) => prev ?? first);
+      setPath((prev) => {
+        if (prev) return prev;
+        const chFiles = ch?.files ?? [];
+        const firstChanged = chFiles.find((f) => f.status !== 'deleted')?.path;
+        if (firstChanged) return firstChanged;
+        return (dirCacheRef.current[''] ?? []).find((e) => e.type === 'file')?.path ?? null;
+      });
     } catch (e) {
       setError(String((e as Error).message ?? e));
     } finally {
@@ -183,6 +207,29 @@ export function CodePanel({
       setLoading(false);
     }
   }, [conversationId]);
+
+  /** 确保某个文件路径的所有上级目录都已加载并展开 */
+  const ensurePathVisible = useCallback(async (filePath: string) => {
+    const parts = filePath.split('/');
+    if (parts.length < 2) return;
+    const chain: string[] = [];
+    for (let i = 1; i < parts.length; i++) chain.push(parts.slice(0, i).join('/'));
+    for (const d of chain) {
+      if (!dirCacheRef.current[d]) await loadDir(d);
+    }
+    const next = new Set(expandedRef.current);
+    let changed = false;
+    for (const d of chain) {
+      if (!next.has(d)) {
+        next.add(d);
+        changed = true;
+      }
+    }
+    if (changed) {
+      expandedRef.current = next;
+      setExpanded(next);
+    }
+  }, [loadDir]);
 
   const loadFile = useCallback(async (p: string) => {
     try {
@@ -196,14 +243,22 @@ export function CodePanel({
   }, [conversationId]);
 
   useEffect(() => {
-    setEntries([]);
+    dirCacheRef.current = {};
+    expandedRef.current = new Set();
+    dirBusyRef.current = new Set();
+    setDirCache({});
+    setDirTrunc({});
+    setExpanded(new Set());
+    setLoadingDir(new Set());
+    setSearchHits(null);
+    setSearchTrunc(false);
+    setSearchBusy(false);
     setChanges(null);
     setPath(null);
     setFile(null);
     setError(null);
     setGitStatus(null);
     setGitOpen(false);
-    setPrefix('');
     setGotoText('');
     lastFollowed.current = null;
     lastFollowMtime.current = 0;
@@ -304,13 +359,11 @@ export function CodePanel({
 
   useEffect(() => {
     if (!follow) return;
-    // 主信号：改动文件里 mtime 最新的那个（智能体用 execute 写文件时没有 filePath，只能靠它）
+    // 主信号：改动文件里 mtime 最新的那个（懒加载文件树没有完整 entries，直接用 changes 里的 mtime）
     let newest: { path: string; mtime: number } | null = null;
-    for (const e of entries) {
-      if (e.type !== 'file' || !e.mtime) continue;
-      const ch = changedMap.get(e.path);
-      if (!ch || ch.status === 'deleted') continue;
-      if (!newest || e.mtime > newest.mtime) newest = { path: e.path, mtime: e.mtime };
+    for (const f of changes?.files ?? []) {
+      if (!f.mtime || f.status === 'deleted') continue;
+      if (!newest || f.mtime > newest.mtime) newest = { path: f.path, mtime: f.mtime };
     }
     if (newest && newest.mtime > lastFollowMtime.current) {
       lastFollowMtime.current = newest.mtime;
@@ -326,16 +379,25 @@ export function CodePanel({
       if (!s.file || !isFileTool(s.name)) continue;
       if (lastFollowed.current === s.id) break;
       lastFollowed.current = s.id;
-      const rel = s.file.replace(/\\/g, '/');
-      const match = entries.find((e) => e.type === 'file' && (e.path === rel || rel.endsWith(`/${e.path}`) || e.path.endsWith(rel)));
-      const target = match?.path ?? (/^[a-zA-Z]:/.test(rel) || rel.startsWith('/') ? null : rel);
+      const rel = toWorkspaceRel(s.file, root);
+      let target = rel;
+      if (target) {
+        const chMatch = (changes?.files ?? []).find((f) => f.path === target || f.path.endsWith(`/${target}`));
+        if (chMatch) target = chMatch.path;
+        else if (!/^[a-zA-Z]:/.test(s.file) && !s.file.startsWith('/')) {
+          const rootFiles = dirCacheRef.current[''] ?? [];
+          const m = rootFiles.find((e) => e.type === 'file' && (e.path === target || target!.endsWith(`/${e.path}`)));
+          if (m) target = m.path;
+        }
+      }
       if (target) {
         setMode('diff');
         setPath(target);
+        void ensurePathVisible(target);
       }
       break;
     }
-  }, [steps, entries, changedMap, follow, path]);
+  }, [steps, changes, follow, path, root, ensurePathVisible]);
 
   /* ---------- 主题 ---------- */
 
@@ -473,24 +535,49 @@ export function CodePanel({
 
   /* ---------- 渲染 ---------- */
 
-  const files = useMemo(
-    () => entries.filter((e) => e.type === 'file' && (!prefix || e.path.startsWith(`${prefix}/`))),
-    [entries, prefix],
-  );
-  const shown = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    const list = q ? files.filter((f) => f.path.toLowerCase().includes(q)) : files;
-    // 改动过的排前面
-    return [...list].sort((a, b) => {
-      const ca = changedMap.has(a.path) ? 0 : 1;
-      const cb = changedMap.has(b.path) ? 0 : 1;
-      if (ca !== cb) return ca - cb;
-      return a.path.localeCompare(b.path);
-    });
-  }, [files, query, changedMap]);
+  // 按文件名/路径搜索：交给服务端递归过滤，避免一次渲染整棵树
+  useEffect(() => {
+    const q = query.trim();
+    const seq = ++searchSeqRef.current;
+    if (!q) {
+      setSearchHits(null);
+      setSearchTrunc(false);
+      setSearchBusy(false);
+      return;
+    }
+    setSearchBusy(true);
+    const timer = window.setTimeout(() => {
+      void fetchWorkspaceSearch(conversationId, q)
+        .then((r) => {
+          if (seq !== searchSeqRef.current) return;
+          setSearchHits(r.entries);
+          setSearchTrunc(r.truncated);
+        })
+        .catch((e) => { if (seq === searchSeqRef.current) setError(String((e as Error).message ?? e)); })
+        .finally(() => { if (seq === searchSeqRef.current) setSearchBusy(false); });
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [query, conversationId]);
 
-  /** 输入路径后打开：工作区内的目录切过去、文件直接打开；工作区外交给外层绑定 */
-  const doGoto = () => {
+  const changedFiles = useMemo(
+    () => [...(changes?.files ?? [])].sort((a, b) => (b.mtime ?? 0) - (a.mtime ?? 0)),
+    [changes],
+  );
+  const changedDirSet = useMemo(() => {
+    const set = new Set<string>();
+    for (const f of changes?.files ?? []) {
+      const parts = f.path.split('/');
+      for (let i = 1; i < parts.length; i++) set.add(parts.slice(0, i).join('/'));
+    }
+    return set;
+  }, [changes]);
+  const loadedFileCount = useMemo(
+    () => Object.values(dirCache).reduce((n, list) => n + list.filter((e) => e.type === 'file').length, 0),
+    [dirCache],
+  );
+
+  /** 输入路径后打开：工作区内的目录展开定位、文件直接打开；工作区外交给外层绑定 */
+  const doGoto = async () => {
     const raw = gotoText.trim();
     if (!raw) return;
     const v = raw.replace(/\\/g, '/');
@@ -513,18 +600,32 @@ export function CodePanel({
     const clean = rel.replace(/\/+$/, '');
     setGotoText('');
     if (!clean) {
-      setPrefix('');
+      if (!dirCacheRef.current['']) await loadDir('');
       return;
     }
-    const dir = entries.find((e) => e.type === 'dir' && e.path === clean);
-    if (dir) {
-      setPrefix(dir.path);
+    const st = await statPath(absPath(clean)).catch(() => null);
+    if (!st?.exists) {
+      setError(`路径不存在：${raw}`);
       return;
     }
-    const hit = entries.find((e) => e.type === 'file' && e.path === clean);
+    if (st.isDir) {
+      const chain = clean.split('/').map((_, i, arr) => arr.slice(0, i + 1).join('/'));
+      for (const d of chain) {
+        if (!dirCacheRef.current[d]) await loadDir(d);
+      }
+      const next = new Set(expandedRef.current);
+      for (const d of chain) next.add(d);
+      expandedRef.current = next;
+      setExpanded(next);
+      window.setTimeout(() => {
+        const el = treeRef.current?.querySelector(`[data-dir="${clean.replace(/"/g, '\\"')}"]`);
+        el?.scrollIntoView({ block: 'nearest' });
+      }, 80);
+      return;
+    }
     setMode('diff');
-    // 超出树深度限制的文件也能直接按路径打开
-    setPath(hit ? hit.path : clean);
+    setPath(clean);
+    void ensurePathVisible(clean);
   };
 
   /** 把当前选中的代码行引用到输入框（和复制粘贴等价，但不用经过剪贴板） */
@@ -555,52 +656,37 @@ export function CodePanel({
     return `${root.replace(/[\\/]+$/, '')}${sep}${rel.split('/').join(sep)}`;
   };
 
-  /** 目录树：默认全部展开，点文件夹可折叠 */
-  const tree = useMemo(() => buildTree(entries, prefix), [entries, prefix]);
-
   const toggleDir = (p: string) => {
-    setCollapsed((prev) => {
-      const next = new Set(prev);
-      if (next.has(p)) next.delete(p);
-      else next.add(p);
-      return next;
-    });
+    const next = new Set(expandedRef.current);
+    if (next.has(p)) {
+      next.delete(p);
+    } else {
+      next.add(p);
+      if (!dirCacheRef.current[p]) void loadDir(p);
+    }
+    expandedRef.current = next;
+    setExpanded(next);
   };
 
-  // 跟随/跳转打开文件时，把它的上级目录都展开
+  // 打开文件时按需展开它的上级目录（懒加载）
   useEffect(() => {
     if (!path) return;
-    const parts = path.split('/');
-    if (parts.length < 2) return;
-    setCollapsed((prev) => {
-      let changed = false;
-      const next = new Set(prev);
-      for (let i = 1; i < parts.length; i++) {
-        if (next.delete(parts.slice(0, i).join('/'))) changed = true;
-      }
-      return changed ? next : prev;
-    });
-  }, [path]);
+    void ensurePathVisible(path);
+  }, [path, ensurePathVisible]);
 
-  const renderTree = (nodes: TreeNode[], depth: number): React.ReactNode => nodes.map((n) => {
-    if (n.type === 'dir') {
-      const open = !collapsed.has(n.path);
-      return (
-        <div key={`d:${n.path}`} className="code-dir">
-          <button
-            className="code-dir-row"
-            style={{ paddingLeft: 4 + depth * 11 }}
-            title={n.path}
-            onClick={() => toggleDir(n.path)}
-          >
-            <span className="caret">{open ? '▾' : '▸'}</span>
-            <span className="nm">{n.name}</span>
-          </button>
-          {open && renderTree(n.children, depth + 1)}
-        </div>
-      );
-    }
+  // 当前文件所在行滚动到可见区域
+  useEffect(() => {
+    if (!path) return;
+    const timer = window.setTimeout(() => {
+      const el = treeRef.current?.querySelector('.code-file-row.on');
+      el?.scrollIntoView({ block: 'nearest' });
+    }, 60);
+    return () => window.clearTimeout(timer);
+  }, [path, dirCache, expanded]);
+
+  const renderFileRow = (n: WorkspaceEntry, depth: number, fullPath = false) => {
     const ch = changedMap.get(n.path);
+    const name = n.path.split('/').pop() ?? n.name;
     return (
       <button
         key={`f:${n.path}`}
@@ -610,7 +696,7 @@ export function CodePanel({
         draggable
         onDragStart={(e) => {
           e.dataTransfer.effectAllowed = 'copy';
-          setFileDrag(e, { path: absPath(n.path), name: n.name, size: n.size });
+          setFileDrag(e, { path: absPath(n.path), name, size: n.size });
         }}
         onContextMenu={(e) => {
           e.preventDefault();
@@ -619,11 +705,57 @@ export function CodePanel({
         }}
         onClick={() => setPath(n.path)}
       >
-        <span className="p">{n.name}</span>
+        <span className="p">{fullPath ? n.path : name}</span>
         {ch && (ch.status === 'added' ? <span className="s a">A</span> : ch.status === 'deleted' ? <span className="s d">D</span> : <span className="s m">M</span>)}
       </button>
     );
-  });
+  };
+
+  /** 按需渲染某一层目录：只渲染已加载的当前层，点开目录再加载下一层 */
+  const renderDir = (dirPath: string, depth: number): React.ReactNode => {
+    const list = [...(dirCache[dirPath] ?? [])].sort((a, b) => {
+      if (a.type !== b.type) return a.type === 'dir' ? -1 : 1;
+      if (a.type === 'dir') {
+        const ca = changedDirSet.has(a.path) ? 0 : 1;
+        const cb = changedDirSet.has(b.path) ? 0 : 1;
+        if (ca !== cb) return ca - cb;
+      }
+      if (a.type === 'file') {
+        const ca = changedMap.has(a.path) ? 0 : 1;
+        const cb = changedMap.has(b.path) ? 0 : 1;
+        if (ca !== cb) return ca - cb;
+      }
+      return a.name.localeCompare(b.name);
+    });
+    if (!list.length) {
+      return loadingDir.has(dirPath) ? (
+        <div className="code-tree-loading" style={{ paddingLeft: 10 + depth * 11 }}>正在读取…</div>
+      ) : null;
+    }
+    return list.map((n) => {
+      if (n.type === 'dir') {
+        const open = expanded.has(n.path);
+        const loading = loadingDir.has(n.path);
+        return (
+          <div key={`d:${n.path}`} className="code-dir">
+            <button
+              className="code-dir-row"
+              data-dir={n.path}
+              style={{ paddingLeft: 4 + depth * 11 }}
+              title={n.path}
+              onClick={() => toggleDir(n.path)}
+            >
+              <span className="caret">{loading ? '…' : open ? '▾' : '▸'}</span>
+              <span className="nm">{n.name}</span>
+              {changedDirSet.has(n.path) && <span className="code-dir-chg" title="目录内有改动文件">●</span>}
+            </button>
+            {open && renderDir(n.path, depth + 1)}
+          </div>
+        );
+      }
+      return renderFileRow(n, depth);
+    });
+  };
 
   useEffect(() => {
     if (!menu) return;
@@ -679,13 +811,14 @@ export function CodePanel({
               title={s.detail || s.name}
               onClick={() => {
                 if (!s.file) return;
-                const rel = s.file.replace(/\\/g, '/');
-                const match = entries.find((e) => e.type === 'file' && (e.path === rel || rel.endsWith(`/${e.path}`)));
-                if (match) {
-                  setMode('diff');
-                  setPath(match.path);
-                  setFollow(false);
-                }
+                let target = toWorkspaceRel(s.file, root);
+                if (!target) return;
+                const chMatch = (changes?.files ?? []).find((f) => f.path === target || f.path.endsWith(`/${target}`));
+                if (chMatch) target = chMatch.path;
+                setMode('diff');
+                setPath(target);
+                setFollow(false);
+                void ensurePathVisible(target);
               }}
             >
               <span className="dot" />
@@ -700,7 +833,9 @@ export function CodePanel({
         <div className="code-tree">
           <div className="code-tree-head" title={root}>
             <span>文件</span>
-            <span className="n">{files.length}</span>
+            <span className="n" title="已加载的文件数；目录按需加载">
+              {query.trim() ? (searchHits?.length ?? 0) : loadedFileCount}
+            </span>
             {onPickFolder && (
               <button className="code-pick" onClick={onPickFolder} title="换一个代码目录">
                 切换
@@ -711,7 +846,7 @@ export function CodePanel({
             className="code-search"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="过滤文件"
+            placeholder={searchBusy ? '搜索中…' : '过滤文件（按名称/路径搜索）'}
           />
           <div className="code-goto">
             <input
@@ -720,7 +855,7 @@ export function CodePanel({
               onKeyDown={(e) => {
                 if (e.key === 'Enter') {
                   e.preventDefault();
-                  doGoto();
+                  void doGoto();
                 } else if (e.key === 'Escape') {
                   setGotoText('');
                 }
@@ -729,45 +864,39 @@ export function CodePanel({
               title="支持相对路径（src/main.py）或绝对路径"
             />
           </div>
-          {prefix && (
-            <div className="code-crumb" title={prefix}>
-              <button onClick={() => setPrefix('')}>全部</button>
-              <span>{prefix}</span>
-            </div>
-          )}
-          <div className="code-tree-list">
-            {shown.length === 0 ? (
-              <div className="cp-empty">{loading ? '正在读取目录…' : '这个目录里还没有文件'}</div>
-            ) : query.trim() ? (
-              // 搜索时平铺，方便直接找到文件
-              shown.map((f) => {
-                const ch = changedMap.get(f.path);
-                return (
-                  <button
-                    key={f.path}
-                    className={`code-file-row ${path === f.path ? 'on' : ''} ${ch ? ch.status : ''}`}
-                    title={`${f.path}\n左键预览 · 右键更多 · 可拖到输入框引用`}
-                    draggable
-                    onDragStart={(e) => {
-                      e.dataTransfer.effectAllowed = 'copy';
-                      setFileDrag(e, { path: absPath(f.path), name: f.name, size: f.size });
-                    }}
-                    onContextMenu={(e) => {
-                      e.preventDefault();
-                      e.stopPropagation();
-                      setMenu({ x: e.clientX, y: e.clientY, path: f.path, size: f.size });
-                    }}
-                    onClick={() => setPath(f.path)}
-                  >
-                    <span className="p">{prefix ? f.path.slice(prefix.length + 1) : f.path}</span>
-                    {ch && (ch.status === 'added' ? <span className="s a">A</span> : ch.status === 'deleted' ? <span className="s d">D</span> : <span className="s m">M</span>)}
-                  </button>
-                );
-              })
+          <div className="code-tree-list" ref={treeRef}>
+            {query.trim() ? (
+              searchBusy && !searchHits ? (
+                <div className="cp-empty">正在搜索…</div>
+              ) : (searchHits?.length ?? 0) === 0 ? (
+                <div className="cp-empty">没有匹配的文件</div>
+              ) : (
+                (searchHits ?? []).map((f) => renderFileRow(f, 0, true))
+              )
             ) : (
-              renderTree(tree, 0)
+              <>
+                {changedFiles.length > 0 && (
+                  <div className="code-changed-group">
+                    <div className="code-group-title">改动文件 <b>{changedFiles.length}</b></div>
+                    {changedFiles.map((f) => (
+                      <div key={`chg:${f.path}`} className="code-changed-item" onClick={() => { setMode('diff'); setPath(f.path); }}>
+                        <span className={`code-chg-badge ${f.status}`}>{f.status === 'added' ? 'A' : f.status === 'deleted' ? 'D' : 'M'}</span>
+                        <span className="p" title={f.path}>{f.path}</span>
+                        <span className="stat"><b className="add">+{f.added}</b> <b className="del">−{f.removed}</b></span>
+                      </div>
+                    ))}
+                    <div className="code-group-sep" />
+                  </div>
+                )}
+                {(dirCache[''] ?? []).length === 0 ? (
+                  <div className="cp-empty">{loading ? '正在读取目录…' : '这个目录里还没有文件'}</div>
+                ) : (
+                  renderDir('', 0)
+                )}
+                {dirTrunc[''] && <div className="cp-empty">当前目录文件太多，只显示前 2000 个</div>}
+              </>
             )}
-            {truncated && <div className="cp-empty">文件太多，只显示前 1500 个</div>}
+            {query.trim() && searchTrunc && <div className="cp-empty">匹配结果太多，只显示前 200 个</div>}
           </div>
         </div>
 

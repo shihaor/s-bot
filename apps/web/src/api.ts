@@ -1521,6 +1521,7 @@ export interface WorkspaceChangeFile {
   added: number;
   removed: number;
   binary: boolean;
+  mtime?: number;
 }
 
 export interface WorkspaceChanges {
@@ -1559,6 +1560,33 @@ export interface WorkspaceFile {
 export async function fetchWorkspaceTree(conversationId: string): Promise<WorkspaceTree> {
   const r = await getJson<{ data: WorkspaceTree }>(`/api/workspace/${encodeURIComponent(conversationId)}/tree`);
   return r.data;
+}
+
+export interface WorkspaceDir {
+  dir: string;
+  root: string;
+  entries: WorkspaceEntry[];
+  truncated: boolean;
+}
+
+/** 只取一层目录（懒加载文件树） */
+export async function fetchWorkspaceDir(conversationId: string, dir = ''): Promise<WorkspaceDir> {
+  const r = await getJson<{ data: WorkspaceDir }>(
+    `/api/workspace/${encodeURIComponent(conversationId)}/ls?dir=${encodeURIComponent(dir)}`,
+  );
+  return r.data;
+}
+
+export async function fetchWorkspaceSearch(conversationId: string, q: string): Promise<{ entries: WorkspaceEntry[]; truncated: boolean }> {
+  const r = await getJson<{ data: { entries: WorkspaceEntry[]; truncated: boolean } }>(
+    `/api/workspace/${encodeURIComponent(conversationId)}/search?q=${encodeURIComponent(q)}`,
+  );
+  return r.data;
+}
+
+export async function fetchWorkspaceChanges(conversationId: string): Promise<WorkspaceChanges> {
+  const r = await getJson<{ data: { changes: WorkspaceChanges } }>(`/api/workspace/${encodeURIComponent(conversationId)}/changes`);
+  return r.data.changes;
 }
 
 export async function fetchWorkspaceFile(conversationId: string, path: string): Promise<WorkspaceFile> {
