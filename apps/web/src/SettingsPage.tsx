@@ -1239,7 +1239,6 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onConfirm 
         <p className="sub">本地版的数据库在 <code>userData/sbot.db</code>。</p>
         <div className="settings-actions">
           <button className="btn" onClick={() => onToast('数据目录：userData/sbot.db')}>查看数据位置</button>
-          <button className="btn danger" style={{ width: 'auto' }} onClick={() => onToast('清空数据还没做，避免误删')}>清空本地数据</button>
         </div>
       </div>
 
