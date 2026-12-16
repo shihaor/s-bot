@@ -24,7 +24,49 @@ export function officeDir(): string {
   return resolve(process.cwd(), '..', '..', 'apps', 'desktop', 'resources', 'office');
 }
 
+/**
+ * 修补已解压的 Office 插件 worker.ts / _worker.py：
+ * - Bun 启动 Python 时强制 UTF-8 管道，避免中文乱码；
+ * - 把 python 脚本目录加进 PYTHONPATH，确保 `from _worker import ...` 等同目录模块始终可导入。
+ * 资源解压到用户数据目录后，升级安装包不会重新解压，所以每次挂插件前都要检查兜底。
+ */
+export function ensureOfficeWorkerPatched(): void {
+  try {
+    const core = join(officeDir(), 'plugin/node_modules/opencode-office-core/src');
+    const workerTs = join(core, 'worker.ts');
+    if (existsSync(workerTs)) {
+      let t = readFileSync(workerTs, 'utf8');
+      const envLine = '    env: { ...process.env, PYTHONUTF8: "1", PYTHONIOENCODING: "utf-8", PYTHONPATH: [PYTHON_DIR, process.env.PYTHONPATH].filter(Boolean).join(path.delimiter) },\n';
+      const oldEnv = '    env: { ...process.env, PYTHONUTF8: "1", PYTHONIOENCODING: "utf-8" },\n';
+      let changed = false;
+      if (t.includes(oldEnv)) {
+        t = t.replace(oldEnv, envLine);
+        changed = true;
+      } else if (!t.includes('PYTHONPATH')) {
+        const orig = '    stdin: "pipe",\n';
+        if (t.includes(orig)) {
+          t = t.replace(orig, orig + envLine);
+          changed = true;
+        }
+      }
+      if (changed) writeFileSync(workerTs, t, 'utf8');
+    }
+    const workerPy = join(core, 'python/_worker.py');
+    if (existsSync(workerPy)) {
+      let py = readFileSync(workerPy, 'utf8');
+      if (!py.includes('reconfigure(encoding="utf-8")')) {
+        py = py.replace(
+          'import traceback\n',
+          'import traceback\n\ntry:\n    sys.stdin.reconfigure(encoding="utf-8")\n    sys.stdout.reconfigure(encoding="utf-8")\nexcept Exception:\n    pass\n',
+        );
+        writeFileSync(workerPy, py, 'utf8');
+      }
+    }
+  } catch { /* 修补失败不影响插件加载 */ }
+}
+
 export function officePluginDir(): string {
+  ensureOfficeWorkerPatched();
   return join(officeDir(), 'plugin');
 }
 

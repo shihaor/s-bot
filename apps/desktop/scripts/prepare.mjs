@@ -35,13 +35,19 @@ try {
   const workerTs = path.join(core, 'worker.ts');
   if (existsSync(workerTs)) {
     let t = readFileSync(workerTs, 'utf8');
-    if (!t.includes('PYTHONUTF8')) {
-      t = t.replace(
-        '    stdin: "pipe",\n',
-        '    stdin: "pipe",\n    env: { ...process.env, PYTHONUTF8: "1", PYTHONIOENCODING: "utf-8" },\n',
-      );
+    const envLine = '    env: { ...process.env, PYTHONUTF8: "1", PYTHONIOENCODING: "utf-8", PYTHONPATH: [PYTHON_DIR, process.env.PYTHONPATH].filter(Boolean).join(path.delimiter) },\n';
+    const oldEnvLine = '    env: { ...process.env, PYTHONUTF8: "1", PYTHONIOENCODING: "utf-8" },\n';
+    let changedWorker = false;
+    if (t.includes(oldEnvLine)) {
+      t = t.replace(oldEnvLine, envLine);
+      changedWorker = true;
+    } else if (!t.includes('PYTHONPATH')) {
+      t = t.replace('    stdin: "pipe",\n', '    stdin: "pipe",\n' + envLine);
+      changedWorker = true;
+    }
+    if (changedWorker) {
       writeFileSync(workerTs, t, 'utf8');
-      console.log('[prepare] office: 已修补 worker.ts 的 UTF-8 管道');
+      console.log('[prepare] office: 已修补 worker.ts（UTF-8 管道 + PYTHONPATH）');
     }
   }
   const workerPy = path.join(core, 'python/_worker.py');
