@@ -1147,6 +1147,8 @@ export default function App() {
             });
           }
           void refreshConversations();
+          // 新同事（例如 Mattermost 同步过来的私聊发送人）第一次出现时，刷新同事列表
+          if (p.authorType === 'human') void fetchHumans().then(setHumans).catch(() => {});
         } else if (e.type === 'task') {
           void refreshTasks();
         } else if (e.type === 'presence') {
@@ -1808,9 +1810,9 @@ export default function App() {
         human,
         conv: conversations.find((c) => c.type === 'dm' && c.members.some((m) => m.memberId === human.id)),
       }))
-      // 离线的默认不占位置；但搜索、或有未读消息时仍然显示，别漏消息
-      .filter(({ human, conv }) => !!q || human.online || (conv ? (unread[conv.id] ?? 0) > 0 : false))
-      .sort((a, b) => Number(!!b.human.online) - Number(!!a.human.online));
+      // 离线的默认不占位置；但搜索、有未读消息、或已经聊过（包括 Mattermost 同步来的私聊）时仍然显示，别漏消息
+      .filter(({ human, conv }) => !!q || human.online || (conv ? (!!conv.lastMessage || (unread[conv.id] ?? 0) > 0) : false))
+      .sort((a, b) => Number(!!b.human.online) - Number(!!a.human.online) || (b.conv?.lastMessage?.at ?? 0) - (a.conv?.lastMessage?.at ?? 0));
   }, [humans, conversations, user?.id, searchQuery, unread]);
 
   async function refreshConversations() {

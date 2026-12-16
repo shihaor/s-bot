@@ -1,5 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
+import { broadcast } from './events.js';
 import { latestMattermostSession } from './mattermostAuth.js';
 import {
   addMessage,
@@ -184,6 +185,8 @@ function resolvePeerHuman(mm: MmUser): Human {
     human = upsertHuman({ name, role: roleOf(mm) });
     state.humanByMmId[mm.id] = human.id;
     persistState();
+    // 新同事第一次出现：通知客户端刷新通讯录/同事列表
+    broadcast('humans', {});
   }
   return human;
 }
