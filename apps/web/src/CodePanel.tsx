@@ -435,10 +435,12 @@ export function CodePanel({
       const diff = monaco.editor.createDiffEditor(host, {
         ...common,
         renderSideBySide: false,
+        // 行内 diff 时隐藏原始版本那列行号，只显示一列行号
+        hideOriginalLineNumbers: true,
         enableSplitViewResizing: false,
         ignoreTrimWhitespace: false,
         renderOverviewRuler: false,
-      });
+      } as monaco.editor.IDiffEditorConstructionOptions);
       const original = monaco.editor.createModel('', 'plaintext');
       const modified = monaco.editor.createModel('', 'plaintext');
       modelsRef.current = [original, modified];
