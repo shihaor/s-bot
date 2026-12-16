@@ -30,6 +30,9 @@ import {
   parseGitRemotePath,
   fetchLanPeers,
   fetchMessages,
+  fetchMattermostMe,
+  pollMattermostSso,
+  startMattermostSso,
   fetchLiveRun,
   fetchModels,
   fetchKbDatasets,
@@ -719,6 +722,7 @@ function loadLocalProfile(): LocalProfile {
           color: String(p.color ?? '#5B8CFF'),
           initial: String(p.initial ?? String(p.name).slice(0, 1)),
           status: p.status === 'busy' || p.status === 'away' ? p.status : 'online',
+          sso: p.sso ? String(p.sso) : undefined,
         };
       }
     }
@@ -916,6 +920,8 @@ export default function App() {
   });
   /** 代码面板放大占满整个 S-BOT 窗口 */
   const [codeMax, setCodeMax] = useState(false);
+  /** Mattermost 单点登录流程是否正在进行（防止重复弹浏览器） */
+  const mmSsoBusyRef = useRef(false);
   /** 代码目录变化时 +1，让代码面板重新挂载 */
   const [wsVersion, setWsVersion] = useState(0);
   /** 输入框高度：右侧面板底部要跟它保持和顶部一样的间距 */
@@ -1301,6 +1307,31 @@ export default function App() {
       window.clearInterval(timer);
     };
   }, [user?.id, presenceOffline]);
+
+  // 启动时恢复 Mattermost 单点登录会话；未登录但配置了 OAuth 时自动发起单点登录
+  useEffect(() => {
+    let alive = true;
+    void (async () => {
+      const token = localStorage.getItem('sbot.authToken');
+      if (token) {
+        const me = await fetchMattermostMe().catch(() => null);
+        if (!alive) return;
+        if (me) {
+          applyMattermostUser(me.user, token, me.mattermost, { silent: true });
+          return;
+        }
+        try { localStorage.removeItem('sbot.authToken'); } catch { /* ignore */ }
+      }
+      const s = await fetchSettings().catch(() => null);
+      if (!alive || !s) return;
+      const canSso = !!s.mattermostUrl?.trim() && !!s.mattermostClientId?.trim() && !!s.mattermostClientSecret?.trim();
+      if (!canSso) return;
+      if (sessionStorage.getItem('sbot.mmAutoTried') === '1') return;
+      sessionStorage.setItem('sbot.mmAutoTried', '1');
+      void startMattermostSsoLogin();
+    })();
+    return () => { alive = false; };
+  }, []);
 
   // 启动时读取上次的在线状态设置
   useEffect(() => {
@@ -1854,6 +1885,86 @@ export default function App() {
       initial: next.initial,
     }).catch(() => {});
     showToast('个人资料已保存');
+  }
+
+  /** 用系统浏览器打开 Mattermost 授权页（Electron 走主进程 shell.openExternal） */
+  function openAuthUrl(url: string) {
+    const sbot = (window as unknown as { sbot?: { openExternal?: (u: string) => Promise<{ ok?: boolean }> } }).sbot;
+    if (sbot?.openExternal) {
+      void sbot.openExternal(url)
+        .then((r) => { if (r && r.ok === false) window.open(url, '_blank', 'noopener'); })
+        .catch(() => { window.open(url, '_blank', 'noopener'); });
+      return;
+    }
+    window.open(url, '_blank', 'noopener');
+  }
+
+  /** 把 Mattermost 单点登录结果落到本地身份，并立即标记在线 */
+  function applyMattermostUser(
+    h: { id: string; name: string; role: string; initial: string; color?: string },
+    token: string,
+    mm?: { username?: string } | null,
+    opts?: { silent?: boolean },
+  ) {
+    try {
+      localStorage.setItem('sbot.user', h.id);
+      localStorage.setItem('sbot.userInfo', JSON.stringify({
+        id: h.id,
+        name: h.name,
+        role: h.role,
+        color: h.color ?? '#5B8CFF',
+        initial: h.initial,
+      }));
+      if (token) localStorage.setItem('sbot.authToken', token);
+    } catch { /* ignore */ }
+    setUser({ id: h.id, name: h.name, role: h.role, initial: h.initial });
+    setPresenceOffline(false);
+    setProfile((prev) => {
+      const next: LocalProfile = {
+        ...prev,
+        name: h.name || prev.name,
+        role: h.role || prev.role,
+        color: h.color || prev.color,
+        initial: h.initial || h.name.slice(0, 1) || prev.initial,
+        status: 'online',
+        sso: mm?.username || prev.sso || h.name,
+      };
+      try { localStorage.setItem('sbot.profile', JSON.stringify(next)); } catch { /* ignore */ }
+      return next;
+    });
+    void setLanIdentity({ name: h.name, role: h.role, color: h.color ?? '#5B8CFF', initial: h.initial }).catch(() => {});
+    void heartbeatPresence().catch(() => {});
+    void fetchHumans().then(setHumans).catch(() => {});
+    if (!opts?.silent) showToast(`已通过 Mattermost 登录：${h.name}（在线）`);
+  }
+
+  /** 发起 Mattermost 单点登录：打开系统浏览器 → 轮询回调结果 → 写入本地身份 */
+  async function startMattermostSsoLogin() {
+    if (mmSsoBusyRef.current) return;
+    mmSsoBusyRef.current = true;
+    try {
+      const { url, state } = await startMattermostSso();
+      openAuthUrl(url);
+      showToast('已打开 Mattermost 登录页，请在浏览器里完成登录…');
+      const deadline = Date.now() + 180_000;
+      while (Date.now() < deadline) {
+        await new Promise((r) => window.setTimeout(r, 1200));
+        const st = await pollMattermostSso(state);
+        if (st.status === 'done' && st.token && st.user) {
+          applyMattermostUser(st.user, st.token, st.mattermost);
+          return;
+        }
+        if (st.status === 'error') {
+          showToast(`单点登录失败：${st.error || '未知错误'}`);
+          return;
+        }
+      }
+      showToast('单点登录超时，请在设置里重新保存 Mattermost 配置');
+    } catch (e) {
+      showToast(String((e as Error)?.message ?? e));
+    } finally {
+      mmSsoBusyRef.current = false;
+    }
   }
 
   /** Electron 通知：带上当前主题，主进程用同色系自绘提醒 */
@@ -3564,7 +3675,7 @@ export default function App() {
           >
             <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="3" /><path d="M19.4 15a1.6 1.6 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.6 1.6 0 0 0-1.8-.3 1.6 1.6 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1A1.6 1.6 0 0 0 9 19.4a1.6 1.6 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.6 1.6 0 0 0 .3-1.8 1.6 1.6 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1A1.6 1.6 0 0 0 4.6 9a1.6 1.6 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.6 1.6 0 0 0 1.8.3H9a1.6 1.6 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.6 1.6 0 0 0 1 1.5 1.6 1.6 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.6 1.6 0 0 0-.3 1.8V9a1.6 1.6 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.6 1.6 0 0 0-1.5 1z" /></svg>
           </button>
-          <div className="me" title={`${profile.name} · 个人资料 / 账号`} onClick={() => setLoginOpen(true)}>
+          <div className="me" title={profile.sso ? `${profile.name} · Mattermost 单点登录 @${profile.sso} · 在线` : `${profile.name} · 个人资料 / 账号`} onClick={() => setLoginOpen(true)}>
             {profile.initial || profile.name.slice(0, 1)}
             {profile.status === 'online'
               ? <span className="online-dot" />
@@ -4018,6 +4129,9 @@ export default function App() {
                 void fetchModels().then(setModels).catch(() => { /* ignore */ });
               }}
               onKbChanged={() => void loadKbs()}
+              onMattermostSaved={(canSso) => {
+                if (canSso) void startMattermostSsoLogin();
+              }}
               onConfirm={(opts) => setConfirmState(opts)}
             />
           ) : !active ? (

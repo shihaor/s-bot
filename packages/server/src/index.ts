@@ -165,6 +165,15 @@ import {
   sendMattermostChannel,
   sendMattermostDm,
 } from './mattermost.js';
+import {
+  completeMattermostAuth,
+  getMattermostFlow,
+  markMattermostAuthError,
+  mattermostAuthConfig,
+  mattermostAuthLogout,
+  mattermostAuthSession,
+  startMattermostAuth,
+} from './mattermostAuth.js';
 import { broadcast, bus } from './events.js';
 import { generateWorkflow, validateWorkflow } from './workflow.js';
 import { resolveWorkflowApproval, runWorkflow } from './workflowRunner.js';
@@ -678,6 +687,8 @@ app.patch('/api/settings', async (c) => {
     ragflowEnabledKbs: Array.isArray(b?.ragflowEnabledKbs) ? b.ragflowEnabledKbs.map(String) : undefined,
     mattermostUrl: typeof b?.mattermostUrl === 'string' ? b.mattermostUrl.trim() : undefined,
     mattermostToken: typeof b?.mattermostToken === 'string' ? b.mattermostToken.trim() : undefined,
+    mattermostClientId: typeof b?.mattermostClientId === 'string' ? b.mattermostClientId.trim() : undefined,
+    mattermostClientSecret: typeof b?.mattermostClientSecret === 'string' ? b.mattermostClientSecret.trim() : undefined,
     mattermostChannelId: typeof b?.mattermostChannelId === 'string' ? b.mattermostChannelId.trim() : undefined,
     mattermostChannelName: typeof b?.mattermostChannelName === 'string' ? b.mattermostChannelName.trim() : undefined,
     gitCredentialUsername: typeof b?.gitCredentialUsername === 'string' ? b.gitCredentialUsername.trim() : undefined,
@@ -1271,6 +1282,110 @@ app.post('/api/login', async (c) => {
   const human = upsertHuman({ name, role: String(b?.role ?? '') });
   markHumanOnline(human.id);
   return c.json({ data: { ...human, online: true } });
+});
+
+/* ---------- Mattermost 单点登录（OAuth 2.0 授权码流程） ---------- */
+
+function mmAuthHtml(title: string, message: string, ok: boolean): string {
+  const color = ok ? '#3ddc97' : '#f5525d';
+  const safeTitle = title.replace(/[<>&]/g, '');
+  const safeMsg = message.replace(/[&<>"]/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[ch] ?? ch));
+  return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>${safeTitle} · S-BOT</title><style>
+body{margin:0;min-height:100vh;display:grid;place-items:center;background:#0a0c10;color:#e6eaf2;font-family:system-ui,-apple-system,'Microsoft YaHei',sans-serif}
+.card{max-width:460px;margin:20px;padding:28px 30px;border:1px solid #222833;border-radius:16px;background:#11141a;box-shadow:0 18px 50px rgba(0,0,0,.35)}
+h1{margin:0 0 10px;font-size:19px;color:${color}}p{margin:0;color:#8a93a6;font-size:14px;line-height:1.7}
+.tip{margin-top:16px;font-size:12px;color:#5a6376}</style></head><body><div class="card"><h1>${safeTitle}</h1><p>${safeMsg}</p>
+<div class="tip">${ok ? '登录已完成，S-BOT 会自动检测到登录状态。此页面可以关闭。' : '请关闭此页面并回到 S-BOT 重试。'}</div></div>
+${ok ? '<script>setTimeout(function(){try{window.close()}catch(e){}},1200)</script>' : ''}</body></html>`;
+}
+
+/** 启动单点登录：返回 Mattermost 授权地址（前端打开系统浏览器） */
+app.post('/api/auth/mattermost/start', async (c) => {
+  const b = await c.req.json().catch(() => ({} as any));
+  try {
+    const data = startMattermostAuth(typeof b?.redirectUri === 'string' ? b.redirectUri : undefined);
+    return c.json({ data });
+  } catch (e) {
+    return c.json({ error: String((e as Error)?.message ?? e) }, 400);
+  }
+});
+
+/** 查询单点登录进度；完成后返回 S-BOT 本地会话令牌与用户信息 */
+app.get('/api/auth/mattermost/status', (c) => {
+  const state = String(c.req.query('state') ?? '');
+  if (!state) return c.json({ data: { configured: mattermostAuthConfig().configured } });
+  const flow = getMattermostFlow(state);
+  if (!flow) return c.json({ data: { status: 'error', error: '登录请求已失效，请重新发起单点登录' } });
+  if (flow.status === 'done' && flow.result) {
+    return c.json({
+      data: {
+        status: 'done',
+        token: flow.result.token,
+        user: flow.result.human,
+        mattermost: flow.result.mattermost,
+      },
+    });
+  }
+  if (flow.status === 'error') {
+    return c.json({ data: { status: 'error', error: flow.error ?? '单点登录失败' } });
+  }
+  return c.json({ data: { status: 'pending' } });
+});
+
+/** Mattermost OAuth 回调：换 token、取 users/me、建立本地用户并标记在线 */
+app.get('/api/auth/mattermost/callback', async (c) => {
+  const state = String(c.req.query('state') ?? '');
+  const err = c.req.query('error');
+  const errDesc = c.req.query('error_description');
+  if (err) {
+    const msg = errDesc || err;
+    markMattermostAuthError(state, msg);
+    return c.html(mmAuthHtml('登录失败', msg, false), 400);
+  }
+  const code = String(c.req.query('code') ?? '');
+  if (!state || !code) {
+    return c.html(mmAuthHtml('登录失败', '缺少授权码或状态参数，请回到 S-BOT 重新发起单点登录。', false), 400);
+  }
+  try {
+    const result = await completeMattermostAuth(state, code);
+    // 单点登录成功后回到在线状态（之前手动切过离线也恢复）
+    if (getSettings().presenceOffline) {
+      saveSettings({ presenceOffline: false });
+      setLanPaused(false);
+    }
+    markHumanOnline(result.human.id);
+    broadcast('humans', {});
+    return c.html(mmAuthHtml('登录成功', `${result.human.name}，已通过 Mattermost 单点登录。`, true));
+  } catch (e) {
+    return c.html(mmAuthHtml('登录失败', String((e as Error)?.message ?? e), false), 400);
+  }
+});
+
+/** 校验本地会话令牌并返回当前 Mattermost 用户（启动时恢复在线状态用） */
+app.get('/api/auth/mattermost/me', (c) => {
+  const auth = c.req.header('authorization') ?? '';
+  const token = auth.toLowerCase().startsWith('bearer ') ? auth.slice(7).trim() : '';
+  const sess = mattermostAuthSession(token);
+  if (!sess) return c.json({ error: '未登录或登录已过期' }, 401);
+  if (getSettings().presenceOffline) {
+    saveSettings({ presenceOffline: false });
+    setLanPaused(false);
+  }
+  markHumanOnline(sess.human.id);
+  return c.json({
+    data: {
+      user: { ...sess.human, online: true },
+      mattermost: { id: sess.mmUserId, username: sess.mmUsername },
+    },
+  });
+});
+
+app.post('/api/auth/mattermost/logout', (c) => {
+  const auth = c.req.header('authorization') ?? '';
+  const token = auth.toLowerCase().startsWith('bearer ') ? auth.slice(7).trim() : '';
+  if (token) mattermostAuthLogout(token);
+  return c.json({ ok: true });
 });
 
 app.get('/api/humans', (c) => {

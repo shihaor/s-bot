@@ -192,6 +192,8 @@ export interface LocalProfile {
   color: string;
   initial: string;
   status: 'online' | 'busy' | 'away';
+  /** Mattermost 单点登录账号（有值表示当前通过 SSO 登录） */
+  sso?: string;
 }
 
 const PROFILE_COLORS = ['#5B8CFF', '#3DDC97', '#F5A524', '#C77DFF', '#FF7A9C', '#37C3D6', '#A0E85C', '#FF9F5A'];
@@ -251,10 +253,17 @@ export function LoginDialog({
                 <button className="btn" onClick={() => setEditing(true)}>编辑资料</button>
               </div>
 
-              <div className="profile-local">
-                <b>本地身份</b>
-                <span>局域网可发现 · 资料只存在这台电脑</span>
-              </div>
+              {profile.sso ? (
+                <div className="profile-local profile-sso">
+                  <b>Mattermost 单点登录</b>
+                  <span>@{profile.sso} · <span className="ok-text">● 在线</span></span>
+                </div>
+              ) : (
+                <div className="profile-local">
+                  <b>本地身份</b>
+                  <span>局域网可发现 · 资料只存在这台电脑</span>
+                </div>
+              )}
             </>
           ) : (
             <div className="profile-edit">

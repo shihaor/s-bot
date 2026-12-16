@@ -2299,3 +2299,6 @@ html { transition: background-color 0.16s ease, color 0.16s ease; }
 .send-queue-now, .send-queue-del { border: 1px solid var(--border); background: var(--bg-elev); color: var(--text-dim); font-size: 11px; padding: 3px 9px; border-radius: 7px; cursor: pointer; white-space: nowrap; }
 .send-queue-now:hover { color: #fff; background: var(--accent); border-color: var(--accent); }
 .send-queue-del:hover { color: var(--danger, #f5525d); border-color: rgba(245, 82, 93, 0.45); }
+
+/* Mattermost 单点登录状态 */
+.profile-local.profile-sso { border-color: rgba(61, 220, 151, 0.35); background: rgba(61, 220, 151, 0.06); }

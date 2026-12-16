@@ -18,6 +18,9 @@ function apiFetch(path: string, init: RequestInit = {}): Promise<Response> {
   const headers = new Headers(init.headers);
   const user = apiIdentity();
   if (user) headers.set('x-sbot-user', user);
+  // Mattermost 单点登录后的本地会话令牌（服务端以后可用于接口鉴权）
+  const token = localStorage.getItem('sbot.authToken');
+  if (token && !headers.has('authorization')) headers.set('authorization', `Bearer ${token}`);
   return globalThis.fetch(apiUrl(path), { ...init, headers });
 }
 
@@ -104,6 +107,64 @@ export async function loginHuman(name: string, role: string): Promise<HumanInfo>
   if (!res.ok) throw new Error('登录失败');
   const r = (await res.json()) as { data: HumanInfo };
   return r.data;
+}
+
+/* ---------- Mattermost 单点登录 ---------- */
+
+export interface MattermostSsoStart {
+  url: string;
+  state: string;
+  redirectUri: string;
+}
+
+export interface MattermostSsoPoll {
+  status: 'pending' | 'done' | 'error';
+  token?: string;
+  user?: HumanInfo;
+  mattermost?: { id: string; username: string; name: string; email: string; role: string; position: string };
+  error?: string;
+}
+
+/** 发起 Mattermost 单点登录：返回授权地址（交给系统浏览器打开） */
+export async function startMattermostSso(): Promise<MattermostSsoStart> {
+  const redirectUri = `${window.location.origin}/api/auth/mattermost/callback`;
+  const res = await apiFetch('/api/auth/mattermost/start', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ redirectUri }),
+  });
+  const body = (await res.json().catch(() => ({}))) as { data?: MattermostSsoStart; error?: string };
+  if (!res.ok || !body.data) throw new Error(body.error || `启动单点登录失败（${res.status}）`);
+  return body.data;
+}
+
+export async function pollMattermostSso(state: string): Promise<MattermostSsoPoll> {
+  const res = await apiFetch(`/api/auth/mattermost/status?state=${encodeURIComponent(state)}`);
+  const body = (await res.json().catch(() => ({}))) as { data?: MattermostSsoPoll; error?: string };
+  if (!res.ok) throw new Error(body.error || `查询登录状态失败（${res.status}）`);
+  return body.data ?? { status: 'pending' };
+}
+
+export interface MattermostMe {
+  user: HumanInfo;
+  mattermost: { id: string; username: string };
+}
+
+/** 用本地保存的会话令牌恢复 Mattermost 用户；未登录或过期返回 null */
+export async function fetchMattermostMe(): Promise<MattermostMe | null> {
+  const token = localStorage.getItem('sbot.authToken');
+  if (!token) return null;
+  const res = await apiFetch('/api/auth/mattermost/me', {
+    headers: { authorization: `Bearer ${token}` },
+  });
+  if (!res.ok) return null;
+  const body = (await res.json().catch(() => ({}))) as { data?: MattermostMe };
+  return body.data ?? null;
+}
+
+export async function logoutMattermost(): Promise<void> {
+  await apiFetch('/api/auth/mattermost/logout', { method: 'POST' }).catch(() => {});
+  try { localStorage.removeItem('sbot.authToken'); } catch { /* ignore */ }
 }
 
 export async function addHumanMember(conversationId: string, name: string, role: string): Promise<Conversation> {
@@ -1460,6 +1521,8 @@ export interface AppSettingsData {
   ragflowEnabledKbs: string[];
   mattermostUrl: string;
   mattermostToken: string;
+  mattermostClientId: string;
+  mattermostClientSecret: string;
   mattermostChannelId: string;
   mattermostChannelName: string;
   gitCredentialUsername: string;

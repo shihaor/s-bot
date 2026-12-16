@@ -1211,6 +1211,9 @@ export interface AppSettings {
   ragflowEnabledKbs: string[];
   mattermostUrl: string;
   mattermostToken: string;
+  /** Mattermost 单点登录 OAuth 应用（Mattermost 控制台 → 集成 → OAuth 2.0 应用） */
+  mattermostClientId: string;
+  mattermostClientSecret: string;
   /** 默认转发频道（Mattermost channel id / 名称，方便下次直接发送） */
   mattermostChannelId: string;
   mattermostChannelName: string;
@@ -1300,6 +1303,8 @@ export function getSettings(): AppSettings {
     ragflowEnabledKbs: enabled,
     mattermostUrl: map.mattermost_url ?? process.env.MATTERMOST_URL ?? '',
     mattermostToken: map.mattermost_token ?? process.env.MATTERMOST_TOKEN ?? '',
+    mattermostClientId: map.mattermost_client_id ?? process.env.MATTERMOST_CLIENT_ID ?? '',
+    mattermostClientSecret: map.mattermost_client_secret ?? process.env.MATTERMOST_SECRET ?? '',
     mattermostChannelId: map.mattermost_channel_id ?? '',
     mattermostChannelName: map.mattermost_channel_name ?? '',
     gitCredentialUsername: map.git_credential_username ?? '',
@@ -1333,6 +1338,8 @@ export function saveSettings(next: Partial<AppSettings>): void {
   if (next.ragflowEnabledKbs !== undefined) stmt.run('ragflow_enabled_kbs', JSON.stringify(next.ragflowEnabledKbs));
   if (next.mattermostUrl !== undefined) stmt.run('mattermost_url', next.mattermostUrl);
   if (next.mattermostToken !== undefined) stmt.run('mattermost_token', next.mattermostToken);
+  if (next.mattermostClientId !== undefined) stmt.run('mattermost_client_id', next.mattermostClientId);
+  if (next.mattermostClientSecret !== undefined) stmt.run('mattermost_client_secret', next.mattermostClientSecret);
   if (next.mattermostChannelId !== undefined) stmt.run('mattermost_channel_id', next.mattermostChannelId);
   if (next.mattermostChannelName !== undefined) stmt.run('mattermost_channel_name', next.mattermostChannelName);
   if (next.gitCredentialUsername !== undefined) stmt.run('git_credential_username', next.gitCredentialUsername);

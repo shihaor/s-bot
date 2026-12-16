@@ -415,6 +415,18 @@ ipcMain.handle('sbot:update-download', async (event, payload: { url?: string; ve
   }
 });
 
+/** 用系统默认浏览器打开外部链接（单点登录授权页等） */
+ipcMain.handle('sbot:open-external', async (_event, url: string) => {
+  try {
+    const u = new URL(String(url ?? ''));
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return { ok: false, error: '只支持 http/https 链接' };
+    await shell.openExternal(u.toString());
+    return { ok: true };
+  } catch (e) {
+    return { ok: false, error: String((e as Error)?.message ?? e) };
+  }
+});
+
 ipcMain.handle('sbot:open-code-window', async (_event, payload: { conversationId?: string; title?: string }) => {
   const conversationId = String(payload?.conversationId ?? '').trim();
   if (!conversationId) return { ok: false, error: '缺少会话 ID' };

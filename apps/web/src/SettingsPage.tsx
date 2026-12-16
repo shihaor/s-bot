@@ -64,6 +64,8 @@ interface Props {
   onToast: (m: string) => void;
   onSaved: () => void;
   onKbChanged?: () => void;
+  /** Mattermost 配置保存后触发单点登录 */
+  onMattermostSaved?: (canSso: boolean) => void;
   onConfirm: (opts: { title: string; message: string; danger?: boolean; onConfirm: () => void }) => void;
 }
 
@@ -107,7 +109,7 @@ const EMPTY_MODEL: ModelForm = {
   canStream: true,
 };
 
-export default function SettingsPage({ onToast, onSaved, onKbChanged, onConfirm }: Props) {
+export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermostSaved, onConfirm }: Props) {
   const [models, setModels] = useState<ModelInfo[]>([]);
   const [form, setForm] = useState<ModelForm | null>(null);
   const [modelIdOptions, setModelIdOptions] = useState<string[] | null>(null);
@@ -154,6 +156,8 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onConfirm 
   const [theme, setTheme] = useState<ThemeMode>(getThemeMode());
   const [mmUrl, setMmUrl] = useState('');
   const [mmToken, setMmToken] = useState('');
+  const [mmClientId, setMmClientId] = useState('');
+  const [mmClientSecret, setMmClientSecret] = useState('');
   const [mmStatus, setMmStatus] = useState<MattermostMeta | null>(null);
   const [mmBusy, setMmBusy] = useState(false);
   const [mmChannelId, setMmChannelId] = useState('');
@@ -315,6 +319,8 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onConfirm 
       setRfKey(s.ragflowApiKey);
       setMmUrl(s.mattermostUrl ?? '');
       setMmToken(s.mattermostToken ?? '');
+      setMmClientId(s.mattermostClientId ?? '');
+      setMmClientSecret(s.mattermostClientSecret ?? '');
       setMmChannelId(s.mattermostChannelId ?? '');
       setMmChannelName(s.mattermostChannelName ?? '');
       setSbotUrl(s.sbotCenterUrl ?? '');
@@ -1089,6 +1095,30 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onConfirm 
           </label>
         </div>
 
+        <div className="two" style={{ marginTop: 10 }}>
+          <label className="field"><span>单点登录 OAuth Client ID</span>
+            <input
+              className="input"
+              value={mmClientId}
+              onChange={(e) => setMmClientId(e.target.value)}
+              placeholder="Mattermost → 集成 → OAuth 2.0 应用"
+            />
+          </label>
+          <label className="field"><span>单点登录 OAuth Client Secret</span>
+            <input
+              className="input"
+              type="password"
+              value={mmClientSecret}
+              onChange={(e) => setMmClientSecret(e.target.value)}
+              placeholder="OAuth 应用的 Client Secret"
+            />
+          </label>
+        </div>
+        <p className="sub" style={{ margin: '8px 0 0' }}>
+          单点登录回调地址：<code>{window.location.origin}/api/auth/mattermost/callback</code>
+          （在 Mattermost 的 OAuth 2.0 应用里登记这个地址）。保存后会自动打开浏览器用 Mattermost 登录，并把当前用户标记为在线。
+        </p>
+
         <label className="field" style={{ marginTop: 10 }}>
           <span>默认转发频道</span>
           <div style={{ display: 'flex', gap: 8 }}>
@@ -1140,13 +1170,24 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onConfirm 
             onClick={async () => {
               setMmBusy(true);
               try {
-                await patchSettings({ mattermostUrl: mmUrl.trim(), mattermostToken: mmToken.trim() });
+                await patchSettings({
+                  mattermostUrl: mmUrl.trim(),
+                  mattermostToken: mmToken.trim(),
+                  mattermostClientId: mmClientId.trim(),
+                  mattermostClientSecret: mmClientSecret.trim(),
+                });
                 const st = await fetchMattermostStatus();
                 setMmStatus(st);
                 void loadMmChannels();
-                onToast(st.mock
-                  ? '当前使用服务端模拟 Mattermost（不填地址/Token 时可用）'
-                  : st.ok ? `Mattermost 已连接${st.bot ? `：@${st.bot.username}` : ''}` : st.error ?? 'Mattermost 连接失败');
+                const canSso = !!mmUrl.trim() && !!mmClientId.trim() && !!mmClientSecret.trim();
+                if (canSso) {
+                  onToast('Mattermost 配置已保存，正在打开单点登录…');
+                  onMattermostSaved?.(true);
+                } else {
+                  onToast(st.mock
+                    ? '当前使用服务端模拟 Mattermost（不填地址/Token 时可用）'
+                    : st.ok ? `Mattermost 已连接${st.bot ? `：@${st.bot.username}` : ''}` : st.error ?? 'Mattermost 连接失败');
+                }
               } catch (e) {
                 onToast(String(e));
               } finally {
