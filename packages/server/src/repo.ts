@@ -1155,6 +1155,23 @@ export function ensureDm(agentId: string): Conversation {
 }
 
 /** 和真人的单聊（模拟真人也能聊） */
+/** Mattermost 频道 @ 提及同步用：按固定 id 创建/复用 S-BOT 群聊会话（不预置成员） */
+export function ensureExternalGroupConversation(id: string, title: string): Conversation {
+  const existing = getConversation(id);
+  if (existing) {
+    if (title && existing.title !== title) {
+      db.prepare('UPDATE conversations SET title = ? WHERE id = ?').run(title, id);
+      return getConversation(id)!;
+    }
+    return existing;
+  }
+  const at = Date.now();
+  db.prepare(
+    'INSERT INTO conversations (id, type, title, model_id, pinned, muted, max_turns, discussion_mode, created_at, updated_at) VALUES (?, ?, ?, NULL, 0, 0, 0, ?, ?, ?)',
+  ).run(id, 'group', title, 'free', at, at);
+  return getConversation(id)!;
+}
+
 export function ensureHumanDm(humanId: string): Conversation {  const existing = listConversations().find(
     (c) => c.type === 'dm' && c.members.some((m) => m.memberId === humanId),
   );

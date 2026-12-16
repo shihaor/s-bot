@@ -3,7 +3,9 @@ import { dirname, join, resolve } from 'node:path';
 import { broadcast } from './events.js';
 import { latestMattermostSession } from './mattermostAuth.js';
 import {
+  addMember,
   addMessage,
+  ensureExternalGroupConversation,
   ensureHumanDm,
   getConversation,
   getDefaultModel,
@@ -37,15 +39,25 @@ interface BridgeLink {
   peerName: string;
 }
 
+interface ChannelLink {
+  convId: string;
+  mmChannelId: string;
+  teamId: string;
+  channelName: string;
+  displayName: string;
+}
+
 interface BridgeState {
   links: Record<string, BridgeLink>;
+  /** Mattermost 频道（含群组/公开/私有频道）@ 我时的映射：convId -> 频道 */
+  channelLinks: Record<string, ChannelLink>;
   lastPostAt: Record<string, number>;
   processedPostIds: string[];
   humanByMmId: Record<string, string>;
 }
 
 function emptyState(): BridgeState {
-  return { links: {}, lastPostAt: {}, processedPostIds: [], humanByMmId: {} };
+  return { links: {}, channelLinks: {}, lastPostAt: {}, processedPostIds: [], humanByMmId: {} };
 }
 
 let state: BridgeState = loadState();
@@ -56,6 +68,7 @@ function loadState(): BridgeState {
       const raw = JSON.parse(readFileSync(stateFile, 'utf8')) as Partial<BridgeState>;
       return {
         links: raw.links && typeof raw.links === 'object' ? raw.links : {},
+        channelLinks: raw.channelLinks && typeof raw.channelLinks === 'object' ? raw.channelLinks : {},
         lastPostAt: raw.lastPostAt && typeof raw.lastPostAt === 'object' ? raw.lastPostAt : {},
         processedPostIds: Array.isArray(raw.processedPostIds) ? raw.processedPostIds.map(String) : [],
         humanByMmId: raw.humanByMmId && typeof raw.humanByMmId === 'object' ? raw.humanByMmId : {},
@@ -97,6 +110,7 @@ interface MmPost {
 interface MmChannel {
   id: string;
   name?: string;
+  display_name?: string;
   type?: string;
   team_id?: string;
 }
@@ -177,6 +191,52 @@ function findLinkByChannel(channelId: string): BridgeLink | undefined {
   return Object.values(state.links).find((l) => l.channelId === channelId);
 }
 
+function findChannelLink(channelId: string): ChannelLink | undefined {
+  return Object.values(state.channelLinks).find((l) => l.mmChannelId === channelId);
+}
+
+async function getMmUser(baseUrl: string, token: string, userId: string): Promise<MmUser | null> {
+  if (!userId) return null;
+  const cached = userCache.get(userId);
+  if (cached) return cached;
+  try {
+    const u = await mmFetch<MmUser>(baseUrl, token, `/api/v4/users/${encodeURIComponent(userId)}`);
+    if (u?.id) {
+      userCache.set(userId, u);
+      return u;
+    }
+  } catch { /* ignore */ }
+  return null;
+}
+
+function mentionsMe(post: MmPost, myUserId: string, myUsername: string): boolean {
+  const props = post.props ?? {};
+  const raw = props.mentions;
+  let ids: string[] = [];
+  if (Array.isArray(raw)) ids = raw.map(String);
+  else if (typeof raw === 'string') {
+    try {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) ids = parsed.map(String);
+    } catch { /* ignore */ }
+  }
+  if (myUserId && ids.includes(myUserId)) return true;
+  const text = String(post.message ?? '');
+  const uname = (myUsername ?? '').replace(/^@/, '');
+  if (!uname) return false;
+  try {
+    const esc = uname.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return new RegExp(`(^|[^a-zA-Z0-9._-])@${esc}(?![a-zA-Z0-9._-])`, 'i').test(text);
+  } catch {
+    return text.toLowerCase().includes(`@${uname.toLowerCase()}`);
+  }
+}
+
+function isBotPost(post: MmPost): boolean {
+  const props = post.props ?? {};
+  return String(props.from_bot ?? '').toLowerCase() === 'true' || String(props.from_webhook ?? '').toLowerCase() === 'true';
+}
+
 function resolvePeerHuman(mm: MmUser): Human {
   const mapped = state.humanByMmId[mm.id];
   let human = mapped ? getHuman(mapped) : null;
@@ -220,14 +280,15 @@ function modelConfig(): ModelConfig | null {
   return { baseUrl: m.baseUrl, apiKey: m.apiKey, model: m.model };
 }
 
-function buildReplyTurns(convId: string, peerHumanId: string): ChatTurn[] {
+function buildReplyTurns(convId: string, myHumanId: string): ChatTurn[] {
   const msgs = listMessages(convId, 24)
     .filter((m) => (m.authorType === 'human' || m.authorType === 'user') && m.text.trim())
     .slice(-18);
   const turns: ChatTurn[] = [];
   for (const m of msgs) {
-    const isPeer = m.authorType === 'human' && m.authorId === peerHumanId;
-    const role: 'user' | 'assistant' = isPeer ? 'user' : 'assistant';
+    // 我发的（SSO 用户或本机用户）是 assistant；对方发的是 user
+    const isMine = (m.authorType === 'human' && m.authorId === myHumanId) || m.authorType === 'user';
+    const role: 'user' | 'assistant' = isMine ? 'assistant' : 'user';
     const content = m.text.trim().slice(0, 1500);
     // 合并相邻同角色消息，避免部分模型对严格交替敏感
     const last = turns[turns.length - 1];
@@ -237,15 +298,15 @@ function buildReplyTurns(convId: string, peerHumanId: string): ChatTurn[] {
   return turns;
 }
 
-async function generateAutoReply(convId: string, peerHumanId: string, peerName: string, myName: string): Promise<string> {
+async function generateAutoReply(convId: string, myHumanId: string, peerName: string, myName: string): Promise<string> {
   const cfg = modelConfig();
   if (!cfg) throw new Error('没有可用的 HTTP 模型（请先在设置里配置默认模型）');
   const s = getSettings();
   const persona = (s.mattermostAutoReplyPersona ?? '').trim() || DEFAULT_PERSONA;
-  const turns = buildReplyTurns(convId, peerHumanId);
+  const turns = buildReplyTurns(convId, myHumanId);
   if (!turns.length) throw new Error('没有可回复的消息内容');
   const system = [
-    `你正在代替「${myName || '我'}」本人在 Mattermost 私聊里回复同事「${peerName}」。`,
+    `你正在代替「${myName || '我'}」本人在 Mattermost 里回复同事「${peerName}」。`,
     '请严格按下面的语气/风格要求，用第一人称自然回复，只输出要发送给对方的那一条消息内容。',
     '不要解释、不要加引号、不要加"回复："之类前缀、不要暴露你是 AI 或程序。',
     '',
@@ -331,7 +392,7 @@ async function handleIncomingPost(
 
   if (!shouldAutoReply(link.peerUsername, peerHuman.name, text)) return;
   try {
-    const reply = await generateAutoReply(link.convId, peerHuman.id, peerHuman.name, myHuman.name);
+    const reply = await generateAutoReply(link.convId, myHuman.id, peerHuman.name, myHuman.name);
     const sent = await postAsMe(baseUrl, token, channel.id ?? link.channelId, reply, post.root_id ?? '');
     if (sent?.id) markProcessed(sent.id);
     persistState();
@@ -390,6 +451,71 @@ async function ensureLink(baseUrl: string, token: string, myMmUserId: string, my
   return { link, peerHuman };
 }
 
+/** 频道（公开/私有/群组）里 @ 我：为频道建立/复用一个 S-BOT 群聊会话 */
+function ensureChannelLink(myHuman: Human, channel: MmChannel): ChannelLink {
+  const channelId = channel.id;
+  const existing = findChannelLink(channelId);
+  if (existing && getConversation(existing.convId)) return existing;
+  if (existing) delete state.channelLinks[existing.convId];
+  const display = String(channel.display_name ?? channel.name ?? channelId).trim() || channelId;
+  const convId = `cv_mm_${channelId}`;
+  const conv = ensureExternalGroupConversation(convId, `Mattermost #${display}`);
+  addMember(conv.id, myHuman.id, 'human');
+  const link: ChannelLink = {
+    convId: conv.id,
+    mmChannelId: channelId,
+    teamId: String(channel.team_id ?? ''),
+    channelName: String(channel.name ?? ''),
+    displayName: display,
+  };
+  state.channelLinks[conv.id] = link;
+  persistState();
+  return link;
+}
+
+async function handleChannelMentionPost(
+  baseUrl: string,
+  token: string,
+  myHuman: Human,
+  channel: MmChannel,
+  link: ChannelLink,
+  post: MmPost,
+  myMmUserId: string,
+): Promise<void> {
+  const text = String(post.message ?? '').trim();
+  if (!text) return;
+  const senderMm = await getMmUser(baseUrl, token, post.user_id);
+  if (!senderMm) return;
+  const senderHuman = resolvePeerHuman(senderMm);
+  addMember(link.convId, senderHuman.id, 'human');
+  addMember(link.convId, myHuman.id, 'human');
+  const createdAt = Number(post.create_at) || Date.now();
+  addSbotMessage(
+    link.convId,
+    { type: 'human', id: senderHuman.id, name: senderHuman.name, color: senderHuman.color, initial: senderHuman.initial },
+    text,
+    `mm_${post.id}`,
+    createdAt,
+  );
+  if (!shouldAutoReply(String(senderMm.username ?? ''), senderHuman.name, text)) return;
+  try {
+    const reply = await generateAutoReply(link.convId, myHuman.id, senderHuman.name, myHuman.name);
+    // 在频道里 @ 我的消息：回到原消息线程（或直接回复那条消息的线程）
+    const sent = await postAsMe(baseUrl, token, channel.id ?? link.mmChannelId, reply, post.root_id || post.id);
+    if (sent?.id) markProcessed(sent.id);
+    persistState();
+    addSbotMessage(
+      link.convId,
+      { type: 'human', id: myHuman.id, name: myHuman.name, color: myHuman.color, initial: myHuman.initial },
+      reply,
+      `mm_${sent?.id ?? `auto_${Date.now()}`}`,
+      Number(sent?.create_at) || Date.now(),
+    );
+  } catch (e) {
+    console.warn('[sbot] Mattermost channel auto-reply failed:', String((e as Error)?.message ?? e));
+  }
+}
+
 interface PollResult {
   polledAt: number;
   dms: number;
@@ -429,19 +555,20 @@ async function pollBridge(): Promise<void> {
       try {
         const list = await mmFetch<MmChannel[]>(baseUrl, token, `/api/v4/users/me/teams/${encodeURIComponent(team.id)}/channels`);
         for (const c of Array.isArray(list) ? list : []) {
-          if (c?.type === 'D' && c.id) channels.push(c);
+          if (c?.id && (c.type === 'D' || c.type === 'O' || c.type === 'P' || c.type === 'G')) channels.push(c);
         }
       } catch { /* 单个团队失败不影响其它 */ }
     }
     const uniqueChannels = [...new Map(channels.map((c) => [c.id, c])).values()];
-    dms = uniqueChannels.length;
+    dms = uniqueChannels.filter((c) => c.type === 'D').length;
 
     for (const channel of uniqueChannels) {
       try {
         const channelId = channel.id;
+        const isDm = channel.type === 'D';
         const cursor = state.lastPostAt[channelId];
         if (cursor === undefined) {
-          // 第一次看到这个私聊：只记下最新位置，不把历史消息全部导入
+          // 第一次看到这个频道：只记下最新位置，不把历史消息全部导入
           const latest = await mmFetch<MmPostsResponse>(baseUrl, token, `/api/v4/channels/${encodeURIComponent(channelId)}/posts?page=0&per_page=1`);
           let newest = 0;
           for (const p of Object.values(latest.posts ?? {})) {
@@ -463,6 +590,26 @@ async function pollBridge(): Promise<void> {
           .filter((p) => !p.type || p.type === '')
           .sort((a, b) => (a.create_at ?? 0) - (b.create_at ?? 0));
         if (!posts.length) continue;
+
+        // 群组 / 公开频道 / 私有频道 / 群私聊：只处理 @我 的消息，其余消息仅推进游标不导入
+        if (!isDm) {
+          for (const post of posts) {
+            state.lastPostAt[channelId] = Math.max(state.lastPostAt[channelId] ?? 0, post.create_at ?? 0);
+            if (post.user_id === myMmUserId || isBotPost(post) || !mentionsMe(post, myMmUserId, session.mmUsername)) {
+              markProcessed(post.id);
+              continue;
+            }
+            markProcessed(post.id);
+            const link = ensureChannelLink(myHuman, channel);
+            const beforeCount = listMessages(link.convId, 200).length;
+            await handleChannelMentionPost(baseUrl, token, myHuman, channel, link, post, myMmUserId);
+            const afterCount = listMessages(link.convId, 200).length;
+            if (afterCount > beforeCount) newMessages += afterCount - beforeCount;
+          }
+          persistState();
+          continue;
+        }
+
         const prepared = await ensureLink(baseUrl, token, myMmUserId, myHuman, channel);
         if (!prepared) {
           // 无法识别对方用户：先标记已读，避免每轮重复拉
@@ -507,8 +654,22 @@ export function refreshMattermostBridge(): void {
   void pollBridge();
 }
 
-export function mattermostBridgeStatus(): { running: boolean; lastPollAt: number; dms: number; newMessages: number; error?: string } {
-  return { running: bridgeStarted, lastPollAt: lastResult.polledAt, dms: lastResult.dms, newMessages: lastResult.newMessages, error: lastResult.error };
+export function mattermostBridgeStatus(): {
+  running: boolean;
+  lastPollAt: number;
+  dms: number;
+  channelLinks: number;
+  newMessages: number;
+  error?: string;
+} {
+  return {
+    running: bridgeStarted,
+    lastPollAt: lastResult.polledAt,
+    dms: lastResult.dms,
+    channelLinks: Object.keys(state.channelLinks).length,
+    newMessages: lastResult.newMessages,
+    error: lastResult.error,
+  };
 }
 
 /**
@@ -517,19 +678,21 @@ export function mattermostBridgeStatus(): { running: boolean; lastPollAt: number
  */
 export async function forwardSbotMessageToMattermost(convId: string, text: string): Promise<string | null> {
   try {
-    const link = state.links[convId];
-    if (!link) return null;
+    const dmLink = state.links[convId];
+    const channelLink = state.channelLinks[convId];
+    if (!dmLink && !channelLink) return null;
     const body = String(text ?? '').trim();
     if (!body) return null;
     const s = getSettings();
     const baseUrl = (s.mattermostUrl ?? '').trim().replace(/\/+$/, '');
     const session = latestMattermostSession();
     if (!baseUrl || !session?.mmAccessToken) return 'Mattermost 未登录或登录已过期，请重新单点登录';
-    const post = await postAsMe(baseUrl, session.mmAccessToken, link.channelId, body);
+    const channelId = dmLink ? dmLink.channelId : channelLink!.mmChannelId;
+    const post = await postAsMe(baseUrl, session.mmAccessToken, channelId, body);
     if (post?.id) {
       markProcessed(post.id);
       persistState();
-      // 同步本地消息时间无需要改；这里仅记录防止轮询重复导入
+      // 记录我方 post id 防止轮询重复导入
     }
     return null;
   } catch (e) {

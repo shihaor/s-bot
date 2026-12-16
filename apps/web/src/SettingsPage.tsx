@@ -1233,12 +1233,12 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
             <div>
               <h3 style={{ fontSize: 13 }}>私聊同步与自动回复</h3>
               <p className="sub" style={{ marginBottom: 0 }}>
-                别人给你发 Mattermost 私聊会同步显示在 S-BOT 的私聊消息列表；你在 S-BOT 里回复会以你的身份发回 Mattermost。
+                别人给你发 Mattermost 私聊，或在频道/群组里 @你，会同步显示在 S-BOT 消息列表；你在 S-BOT 里回复会以你的身份发回 Mattermost。
               </p>
             </div>
-            <label className="mm-toggle" title="关闭后不同步 Mattermost 私聊">
+            <label className="mm-toggle" title="关闭后不同步 Mattermost 私聊和频道 @我 的消息">
               <input type="checkbox" checked={mmBridgeEnabled} onChange={(e) => setMmBridgeEnabled(e.target.checked)} />
-              同步私聊
+              同步私聊 / @我
             </label>
           </div>
 
@@ -1250,7 +1250,7 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
                 onChange={(e) => setMmReplyPolicy(e.target.value as 'off' | 'all' | 'allowlist' | 'keywords')}
               >
                 <option value="off">不自动回复（只展示，我手动回）</option>
-                <option value="all">全部私聊自动回复</option>
+                <option value="all">全部私聊和频道 @我 都自动回复</option>
                 <option value="allowlist">仅白名单联系人自动回复</option>
                 <option value="keywords">仅消息包含关键词时自动回复</option>
               </select>
