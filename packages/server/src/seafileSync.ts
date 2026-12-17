@@ -1222,11 +1222,18 @@ export interface SeafileStatusData {
   stateFile: string;
   logFile: string;
   error?: string;
+  missing: string[];
 }
 
 export function getSeafileStatus(): SeafileStatusData {
   const s = getSettings();
-  const configured = !!s.seafileUrl.trim() && !!s.seafileUsername.trim() && !!s.seafilePassword && s.seafileMappings.length > 0;
+  const missing: string[] = [];
+  if (!s.ragflowBaseUrl.trim() || !s.ragflowApiKey.trim()) missing.push('RAGFlow 地址 / API Key');
+  if (!s.seafileUrl.trim()) missing.push('Seafile 地址');
+  if (!s.seafileUsername.trim()) missing.push('同步账号');
+  if (!s.seafilePassword) missing.push('密码');
+  if (!s.seafileMappings.length) missing.push('同步映射（至少一条：资料库 + RAGFlow 数据集）');
+  const configured = missing.length === 0;
   const files = Object.values(state.files);
   const lastAt = state.lastRun?.finishedAt ?? 0;
   const intervalMs = Math.max(1, Number(s.seafileSyncMinutes) || 30) * 60_000;
@@ -1246,10 +1253,11 @@ export function getSeafileStatus(): SeafileStatusData {
       managedDocs: Object.keys(state.managedDocs).length,
       pendingDeletes: state.pendingDeletes.length,
     },
-    logs: logBuffer.slice(-100),
+    logs: logBuffer.slice(-200),
     stateFile,
     logFile,
     error: state.lastRun?.errors?.slice(-1)[0],
+    missing,
   };
 }
 

@@ -2667,6 +2667,7 @@ export interface SeafileStatusData {
   stateFile: string;
   logFile: string;
   error?: string;
+  missing: string[];
 }
 
 export async function fetchSeafileStatus(): Promise<SeafileStatusData> {

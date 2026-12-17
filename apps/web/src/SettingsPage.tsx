@@ -167,6 +167,7 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
   const [sfStatus, setSfStatus] = useState<SeafileStatusData | null>(null);
   const [sfBusy, setSfBusy] = useState(false);
   const [sfReposBusy, setSfReposBusy] = useState(false);
+  const [sfLogOpen, setSfLogOpen] = useState(false);
   const [importables, setImportables] = useState<ImportableModel[]>([]);
   const [importOpen, setImportOpen] = useState(false);
   const [importPicked, setImportPicked] = useState<Set<string>>(new Set());
@@ -1468,9 +1469,9 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
           </label>
         </div>
 
-        <div className="settings-actions">
+        <div className="settings-actions sf-top-actions">
           <button
-            className="btn"
+            className="btn primary sf-test-btn"
             disabled={sfBusy || sfReposBusy}
             onClick={async () => {
               setSfBusy(true);
@@ -1491,7 +1492,7 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
               }
             }}
           >
-            保存并测试连接
+            {sfBusy ? '测试中…' : '保存并测试连接'}
           </button>
           <button
             className="btn"
@@ -1502,6 +1503,11 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
           </button>
           {sfRepos.length > 0 && <span className="sub" style={{ margin: 0 }}>可见 {sfRepos.length} 个资料库</span>}
         </div>
+        {sfStatus && !sfStatus.configured && sfStatus.missing?.length > 0 && (
+          <div className="sf-missing-hint">
+            同步配置还不完整，缺少：{sfStatus.missing.join('；')}
+          </div>
+        )}
 
         <div style={{ marginTop: 12 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 6 }}>
@@ -1619,6 +1625,15 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
           >
             {sfStatus?.running ? '同步中…' : '立即同步'}
           </button>
+          <button
+            className="btn"
+            onClick={() => {
+              setSfLogOpen(true);
+              void loadSfStatus();
+            }}
+          >
+            查看同步日志
+          </button>
           {sfStatus?.lastRun && (
             <span className="sub" style={{ margin: 0 }}>
               上次同步 {new Date(sfStatus.lastRun.finishedAt).toLocaleString()}：新增 {sfStatus.lastRun.added} / 更新 {sfStatus.lastRun.updated} / 删除 {sfStatus.lastRun.deleted} / 去重 {sfStatus.lastRun.deduped} / 失败 {sfStatus.lastRun.failed}
@@ -1632,13 +1647,59 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
             {sfStatus.error && <span style={{ color: 'var(--warn)' }}> 最近错误：{sfStatus.error}</span>}
           </div>
         )}
-        {sfStatus && sfStatus.logs.length > 0 && (
-          <details style={{ marginTop: 8 }}>
-            <summary className="sub" style={{ cursor: 'pointer' }}>最近同步日志（{sfStatus.logs.length} 行）</summary>
-            <pre className="sf-log-preview">{sfStatus.logs.slice(-40).join('\n')}</pre>
-          </details>
-        )}
       </div>
+
+      {sfLogOpen && (
+        <div className="overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) setSfLogOpen(false); }}>
+          <div className="sheet sf-log-sheet">
+            <div className="sheet-head">
+              <h3>Seafile 同步日志</h3>
+              <p>状态每 5 秒自动刷新；日志文件：{sfStatus?.logFile ?? 'seafile-sync.log'}</p>
+            </div>
+            <div className="sheet-body">
+              <div className="sf-log-status">
+                <div><span>配置</span><b className={sfStatus?.configured ? 'ok-text' : 'warn-text'}>{sfStatus?.configured ? '已配置' : '未配置'}</b></div>
+                <div><span>定时同步</span><b className={sfStatus?.enabled ? 'ok-text' : 'warn-text'}>{sfStatus?.enabled ? `已启用（每 ${sfStatus.intervalMinutes} 分钟）` : '未启用'}</b></div>
+                <div><span>当前</span><b>{sfStatus?.running ? '正在同步…' : '空闲'}</b></div>
+                <div><span>跟踪文件</span><b>{sfStatus?.stats.files ?? 0}（完成 {sfStatus?.stats.done ?? 0} / 解析中 {sfStatus?.stats.parsing ?? 0} / 失败 {sfStatus?.stats.failed ?? 0}）</b></div>
+                <div><span>管理文档</span><b>{sfStatus?.stats.managedDocs ?? 0} · 待删除 {sfStatus?.stats.pendingDeletes ?? 0}</b></div>
+                <div><span>上次同步</span><b>{sfStatus?.lastRun ? `${new Date(sfStatus.lastRun.finishedAt).toLocaleString()} · 新增 ${sfStatus.lastRun.added} / 更新 ${sfStatus.lastRun.updated} / 删除 ${sfStatus.lastRun.deleted} / 去重 ${sfStatus.lastRun.deduped} / 失败 ${sfStatus.lastRun.failed}` : '尚未同步'}</b></div>
+              </div>
+              {sfStatus?.missing?.length ? (
+                <div className="sf-missing-hint" style={{ marginTop: 8 }}>缺少配置：{sfStatus.missing.join('；')}</div>
+              ) : null}
+              {sfStatus?.lastRun?.errors?.length ? (
+                <div className="sf-log-errors">
+                  <b>最近错误：</b>
+                  {sfStatus.lastRun.errors.slice(-10).map((err, i) => <div key={i}>{err}</div>)}
+                </div>
+              ) : null}
+              <pre className="sf-log-preview sf-log-full">{sfStatus?.logs?.length ? sfStatus.logs.slice(-200).join('\n') : '暂无同步日志（触发一次同步后会在这里显示每轮摘要和错误）'}</pre>
+            </div>
+            <div className="sheet-foot">
+              <button
+                className="btn"
+                onClick={() => { void loadSfStatus(); onToast('已刷新同步日志'); }}
+              >
+                刷新
+              </button>
+              <button
+                className="btn"
+                disabled={!sfStatus?.logs?.length}
+                onClick={() => {
+                  const text = (sfStatus?.logs ?? []).join('\n');
+                  void navigator.clipboard.writeText(text)
+                    .then(() => onToast('已复制同步日志'))
+                    .catch(() => onToast('复制失败'));
+                }}
+              >
+                复制日志
+              </button>
+              <button className="btn primary" onClick={() => setSfLogOpen(false)}>关闭</button>
+            </div>
+          </div>
+        </div>
+      )}
 
       <div className="set-card">
         <h3>高级</h3>
