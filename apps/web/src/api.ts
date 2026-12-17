@@ -1067,6 +1067,54 @@ export async function registerCenterTask(input: {
   return body.data;
 }
 
+export interface CenterStatusData {
+  centerUrl: string;
+  mattermostLoggedIn: boolean;
+  loggedIn: boolean;
+  user?: { id: string; account: string; realName: string; roleName: string };
+  error?: string;
+}
+
+export async function fetchCenterStatus(): Promise<CenterStatusData> {
+  const r = await getJson<{ data: CenterStatusData }>('/api/center/status');
+  return r.data;
+}
+
+export interface CenterWorkReport {
+  id: string;
+  createTime: number;
+  userId: string;
+  userName: string;
+  type: string;
+  businessId: string;
+  workContent: string;
+  nextWorkContent: string;
+  issue: string;
+  monthSummary: string;
+  nextMonthPlan: string;
+  summary: string;
+  nextPlan: string;
+  yearSummary: string;
+  yearPlan: string;
+  nextYearPlan: string;
+}
+
+export async function fetchWorkReports(input: {
+  dimension: 'personal' | 'project';
+  projectId?: string;
+  startTime?: number;
+  endTime?: number;
+}): Promise<CenterWorkReport[]> {
+  const params = new URLSearchParams({ dimension: input.dimension });
+  if (input.projectId) params.set('projectId', input.projectId);
+  if (input.startTime) params.set('start', String(input.startTime));
+  if (input.endTime) params.set('end', String(input.endTime));
+  const res = await apiFetch(`/api/work/reports?${params.toString()}`);
+  const body = (await res.json().catch(() => ({}))) as { data?: CenterWorkReport[]; error?: string };
+  if (!res.ok) throw new Error(body.error || `读取工作内容失败（${res.status}）`);
+  return body.data ?? [];
+}
+
 export async function updateTask(
   id: string,
   patch: { title?: string; description?: string; conversationId?: string | null; priority?: string; status?: Task['status']; assigneeId?: string | null },

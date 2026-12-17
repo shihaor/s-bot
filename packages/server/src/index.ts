@@ -135,7 +135,7 @@ import {
 } from './opencode.js';
 import { createDataset, deleteDatasets, deleteDocuments, kbNameOf, listChunks, listDatasets, listDocuments, ragflowStatus, retrieve, updateChunk, uploadDocuments } from './ragflow.js';
 import { getLanIdentity, getLanPeers, registerPeer, setLanIdentity, setLanPaused, setLanPort } from './lan.js';
-import { getCenterStatus, listCenterProjects, registerCenterTask, reporterStatus, reportToCenter, startReporter } from './sbotCenter.js';
+import { ensureCenterSession, getCenterStatus, listCenterProjects, listWorkReports, registerCenterTask, reporterStatus, reportToCenter, startReporter } from './sbotCenter.js';
 import { browserToolkitInfo, ensureBrowserMcpStarted, openBrowserDir } from './browserMcp.js';
 import { browserKitInstallState, browserKitStatus, installBrowserKit } from './browserKit.js';
 import { ensureGitBaseline, listDir, listTree, originalFile, readWorkspaceFile, refreshGitBaseline, safeRel, searchFiles, workspaceChanges } from './workspace.js';
@@ -3836,8 +3836,27 @@ app.post('/api/tasks', async (c) => {
   return c.json({ data: task }, 201);
 });
 
-/* ---------- 技术组件中心：按当前 Mattermost 身份读取项目 / 登记任务 ---------- */
+/* ---------- 技术组件中心：按当前 Mattermost 身份读取项目 / 登记任务 / 工作内容 ---------- */
 app.get('/api/center/status', async (c) => c.json({ data: await getCenterStatus() }));
+app.get('/api/work/reports', async (c) => {
+  try {
+    const session = await ensureCenterSession();
+    const dimension = String(c.req.query('dimension') ?? 'personal') === 'project' ? 'project' : 'personal';
+    const projectId = String(c.req.query('projectId') ?? '').trim();
+    if (dimension === 'project' && !projectId) return c.json({ error: '请选择项目' }, 400);
+    const startTime = Number(c.req.query('start') ?? 0) || undefined;
+    const endTime = Number(c.req.query('end') ?? 0) || undefined;
+    const reports = await listWorkReports({
+      userId: dimension === 'personal' ? session.userId : undefined,
+      businessId: dimension === 'project' ? projectId : undefined,
+      startTime,
+      endTime,
+    });
+    return c.json({ data: reports });
+  } catch (e) {
+    return c.json({ error: String((e as Error)?.message ?? e), data: [] }, 400);
+  }
+});
 app.get('/api/center/projects', async (c) => {
   const q = String(c.req.query('q') ?? '');
   try {

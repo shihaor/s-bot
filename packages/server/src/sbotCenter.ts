@@ -59,7 +59,7 @@ export interface ReportResult {
 
 /* ---------- 技术组件中心登录（Mattermost SSO 换取中心会话） ---------- */
 
-interface CenterSession {
+export interface CenterSession {
   mmUserId: string;
   cookie: string;
   userId: string;
@@ -226,6 +226,78 @@ export async function listCenterProjects(keyword = ''): Promise<CenterProject[]>
   return list
     .filter((x) => x && (x.id !== undefined && x.id !== null) && (x.title || x.name))
     .map((x) => ({ id: String(x.id), title: String(x.title ?? x.name ?? ''), describe: String(x.describe ?? '') }));
+}
+
+export interface CenterWorkReport {
+  id: string;
+  createTime: number;
+  userId: string;
+  userName: string;
+  type: string;
+  businessId: string;
+  workContent: string;
+  nextWorkContent: string;
+  issue: string;
+  monthSummary: string;
+  nextMonthPlan: string;
+  summary: string;
+  nextPlan: string;
+  yearSummary: string;
+  yearPlan: string;
+  nextYearPlan: string;
+}
+
+/** 读取技术组件中心的工作内容/报告（日报 DAY / 周报 WEEK），支持按用户、项目和时间范围过滤 */
+export async function listWorkReports(input: {
+  userId?: string;
+  businessId?: string;
+  startTime?: number;
+  endTime?: number;
+  limit?: number;
+}): Promise<CenterWorkReport[]> {
+  const limit = Math.min(500, Math.max(1, Math.round(input.limit ?? 300)));
+  const pageSize = Math.min(200, limit);
+  const all: CenterWorkReport[] = [];
+  for (let page = 1; page <= 20; page++) {
+    const body: Record<string, unknown> = {
+      startPage: page,
+      limit: pageSize,
+      orderBy: 'createTime',
+      orderDir: 'desc',
+    };
+    if (input.userId) body.userId = idValue(input.userId);
+    if (input.businessId) body.businessId = idValue(input.businessId);
+    if (input.startTime) body.createTimeStart = input.startTime;
+    if (input.endTime) body.createTimeEnd = input.endTime;
+    const json = await centerPost('/workReport/listAll', body);
+    const data = json?.data;
+    const list: any[] = Array.isArray(data) ? data : Array.isArray(data?.list) ? data.list : [];
+    for (const r of list) {
+      if (!r || (r.id === undefined && r.id === null)) continue;
+      all.push({
+        id: String(r.id),
+        createTime: Number(r.createTime ?? r.create_time ?? 0),
+        userId: String(r.userId ?? r.user_id ?? ''),
+        userName: String(r.userName ?? r.user_name ?? ''),
+        type: String(r.type ?? ''),
+        businessId: String(r.businessId ?? r.business_id ?? ''),
+        workContent: String(r.workContent ?? ''),
+        nextWorkContent: String(r.nextWorkContent ?? ''),
+        issue: String(r.issue ?? ''),
+        monthSummary: String(r.monthSummary ?? ''),
+        nextMonthPlan: String(r.nextMonthPlan ?? ''),
+        summary: String(r.summary ?? ''),
+        nextPlan: String(r.nextPlan ?? ''),
+        yearSummary: String(r.yearSummary ?? ''),
+        yearPlan: String(r.yearPlan ?? r.yearSummaryPlan ?? ''),
+        nextYearPlan: String(r.nextYearPlan ?? r.yearPlan ?? r.nextPlan ?? ''),
+      });
+      if (all.length >= limit) break;
+    }
+    const total = Number(data?.total ?? json?.total ?? NaN);
+    if (list.length < pageSize || all.length >= limit || (Number.isFinite(total) && all.length >= total)) break;
+  }
+  return all;
 }
 
 export interface RegisterCenterTaskInput {

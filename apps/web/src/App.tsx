@@ -102,6 +102,7 @@ const LabPage = lazy(() => import('./LabPage'));
 const CodePanel = lazy(() => import('./CodePanel').then((m) => ({ default: m.CodePanel })));
 const ModelTopology = lazy(() => import('./ModelTopology').then((m) => ({ default: m.ModelTopology })));
 const GitLabPage = lazy(() => import('./GitLabPage').then((m) => ({ default: m.GitLabPage })));
+const WorkReportPage = lazy(() => import('./WorkReportPage').then((m) => ({ default: m.WorkReportPage })));
 import SettingsPage from './SettingsPage';
 import WorkflowEditor from './WorkflowEditor';
 import WorkflowCoach from './WorkflowCoach';
@@ -797,7 +798,7 @@ export default function App() {
   const [runtime, setRuntime] = useState('');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
-  const [view, setView] = useState<'chat' | 'home' | 'agents' | 'skills' | 'models' | 'gitlab' | 'lab' | 'servers' | 'network' | 'cloud' | 'settings'>('chat');
+  const [view, setView] = useState<'chat' | 'home' | 'agents' | 'skills' | 'models' | 'gitlab' | 'work' | 'lab' | 'servers' | 'network' | 'cloud' | 'settings'>('chat');
   const [toast, setToast] = useState('');
   const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; conv: Conversation } | null>(null);
   /** 有新版本时右上角出现的更新入口 */
@@ -4038,6 +4039,9 @@ export default function App() {
             <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><path d="M18 8a6 6 0 1 0-12 0c0 6-2 7-2 7h16s-2-1-2-7" /><path d="M10.3 20a2 2 0 0 0 3.4 0" /></svg>
             {gitlabUnread > 0 && <span className="rail-badge">{gitlabUnread > 9 ? '9+' : gitlabUnread}</span>}
           </button>
+          <button className={`rail-btn ${view === 'work' ? 'active' : ''}`} title="工作内容" onClick={() => setView('work')}>
+            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><rect x="4" y="3" width="16" height="18" rx="2" /><path d="M8 8h8M8 12h8M8 16h5" /></svg>
+          </button>
           <div className="spacer" />
           <button
             className={`rail-btn ${view === 'settings' ? 'active' : ''}`}
@@ -4056,7 +4060,7 @@ export default function App() {
 
         <aside
           className="sidebar"
-          style={{ display: view === 'agents' || view === 'skills' || view === 'models' || view === 'gitlab' || view === 'lab' || view === 'servers' || view === 'network' || view === 'cloud' || view === 'settings' ? 'none' : 'flex' }}
+          style={{ display: view === 'agents' || view === 'skills' || view === 'models' || view === 'gitlab' || view === 'work' || view === 'lab' || view === 'servers' || view === 'network' || view === 'cloud' || view === 'settings' ? 'none' : 'flex' }}
         >
           <div className="side-head">
             <h1>消息</h1>
@@ -4492,6 +4496,10 @@ export default function App() {
             </Suspense>
           ) : view === 'cloud' ? (
             <CloudPage onToast={showToast} onSynced={() => { void fetchAgents().then(setAgents).catch(() => { /* ignore */ }); }} />
+          ) : view === 'work' ? (
+            <Suspense fallback={<div className="page work-page"><div className="mt-empty">正在加载工作内容…</div></div>}>
+              <WorkReportPage onToast={showToast} />
+            </Suspense>
           ) : view === 'settings' ? (
             <SettingsPage
               onToast={showToast}
