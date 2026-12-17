@@ -818,9 +818,11 @@ export default function App() {
   const [tasks, setTasks] = useState<Task[]>([]);
   const [taskDialog, setTaskDialog] = useState<{ task: Task | null } | null>(null);
   /** 检测到本次执行过程可以生成任务时的建议弹窗 */
-  const [taskSuggestion, setTaskSuggestion] = useState<{ convId: string; suggestion: TaskSuggestion } | null>(null);
-  const taskSuggestionRef = useRef<{ convId: string; suggestion: TaskSuggestion } | null>(null);
+  const [taskSuggestion, setTaskSuggestion] = useState<{ convId: string; suggestion: TaskSuggestion; rev: number } | null>(null);
+  const taskSuggestionRef = useRef<{ convId: string; suggestion: TaskSuggestion; rev: number } | null>(null);
   const taskSuggestionSeenRef = useRef<Set<string>>(new Set());
+  /** 用户关闭/处理过的任务建议（本会话内不再自动弹出） */
+  const taskSuggestionDismissedRef = useRef<Set<string>>(new Set());
   const [chatTasksOpen, setChatTasksOpen] = useState(false);
   /** 实验室：新建任务成功后 +1，触发“进门领任务”动画 */
   const [labTaskSignal, setLabTaskSignal] = useState(0);
@@ -2247,20 +2249,37 @@ export default function App() {
     }
   }
 
-  /** 一轮执行结束后调用后端识别是否产生了可登记任务；有则在当前会话弹出确认窗 */
+  /** 一轮执行结束后调用后端识别是否产生了可登记任务；已打开卡片时持续更新摘要 */
   async function maybeSuggestTask(convId: string, messageId: string) {
     if (!messageId || taskSuggestionSeenRef.current.has(messageId)) return;
     if (activeIdRef.current !== convId || runningIdsRef.current.has(convId)) return;
-    if (taskSuggestionRef.current) return;
+    if (taskSuggestionDismissedRef.current.has(convId)) return;
     taskSuggestionSeenRef.current.add(messageId);
     try {
       const sug = await fetchTaskSuggestion(convId);
       if (!sug?.title) return;
-      if (activeIdRef.current !== convId || runningIdsRef.current.has(convId) || taskSuggestionRef.current) return;
-      const next = { convId, suggestion: sug };
+      if (activeIdRef.current !== convId || runningIdsRef.current.has(convId)) return;
+      if (taskSuggestionDismissedRef.current.has(convId)) return;
+      const current = taskSuggestionRef.current;
+      if (current && current.convId === convId) {
+        // 卡片已经打开：更新摘要（卡片内用户没编辑过时会自动刷新字段）
+        const next = { convId, suggestion: sug, rev: current.rev + 1 };
+        taskSuggestionRef.current = next;
+        setTaskSuggestion(next);
+        return;
+      }
+      if (current) return;
+      const next = { convId, suggestion: sug, rev: 1 };
       taskSuggestionRef.current = next;
       setTaskSuggestion(next);
     } catch { /* 识别失败忽略，不影响聊天 */ }
+  }
+
+  function closeTaskSuggestion() {
+    const cur = taskSuggestionRef.current;
+    if (cur) taskSuggestionDismissedRef.current.add(cur.convId);
+    taskSuggestionRef.current = null;
+    setTaskSuggestion(null);
   }
 
   /** 用户确认任务建议：生成本地任务，并按选择登记到技术组件中心 */
@@ -2300,6 +2319,7 @@ export default function App() {
         centerNote = `；登记技术组件中心失败：${String((e as Error)?.message ?? e)}`;
       }
     }
+    taskSuggestionDismissedRef.current.add(convId);
     taskSuggestionRef.current = null;
     setTaskSuggestion(null);
     setLabTaskSignal((n) => n + 1);
@@ -4710,6 +4730,16 @@ export default function App() {
                 )}
               </header>
 
+              {taskSuggestion && taskSuggestion.convId === active.id && (
+                <TaskSuggestionDialog
+                  suggestion={taskSuggestion.suggestion}
+                  revision={taskSuggestion.rev}
+                  conversationTitle={active.title}
+                  onClose={closeTaskSuggestion}
+                  onGenerate={createSuggestedTask}
+                />
+              )}
+
               {workflowRun && workflowRun.conversationId === active.id && (
                 <div className="wf-strip">
                   <span className="wf-strip-title">聊天逻辑</span>
@@ -5475,17 +5505,6 @@ export default function App() {
           agents={agents}
           onCancel={() => setNewGroupOpen(false)}
           onCreate={(title, ids, graph, mode) => void handleCreateGroup(title, ids, graph, mode)}
-        />
-      )}
-      {taskSuggestion && (
-        <TaskSuggestionDialog
-          suggestion={taskSuggestion.suggestion}
-          conversationTitle={conversations.find((c) => c.id === taskSuggestion.convId)?.title ?? '当前会话'}
-          onClose={() => {
-            taskSuggestionRef.current = null;
-            setTaskSuggestion(null);
-          }}
-          onGenerate={createSuggestedTask}
         />
       )}
       {taskDialog && (

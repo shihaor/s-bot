@@ -1,4 +1,5 @@
 import { getSettings } from './repo.js';
+import { latestMattermostSession } from './mattermostAuth.js';
 
 export interface MattermostUser {
   id: string;
@@ -15,14 +16,41 @@ export interface MattermostStatus {
   mock?: boolean;
   url?: string;
   bot?: { id: string; username: string; name: string };
+  /** 当前使用的 Mattermost 凭据：单点登录用户令牌 / 系统 Bot Token / 模拟 */
+  via?: 'sso' | 'bot' | 'mock';
   error?: string;
 }
 
-function config(): { url: string; token: string; configured: boolean } {
+interface MmAuthConfig {
+  url: string;
+  token: string;
+  fallbackToken: string;
+  configured: boolean;
+  via: 'sso' | 'bot' | 'none';
+  user?: { id: string; username: string; name: string };
+}
+
+function config(): MmAuthConfig {
   const s = getSettings();
   const url = (s.mattermostUrl ?? '').trim().replace(/\/+$/, '');
-  const token = (s.mattermostToken ?? '').trim();
-  return { url, token, configured: !!url && !!token };
+  const botToken = (s.mattermostToken ?? '').trim();
+  if (!url) return { url: '', token: '', fallbackToken: botToken, configured: false, via: 'none' };
+  // 单点登录后优先用当前用户的 Mattermost access token（转发/私信都显示为你本人发出）；
+  // 没有单点登录时才退回设置里的 Bot / 系统 Token。
+  const mm = latestMattermostSession();
+  const ssoToken = (mm?.mmAccessToken ?? '').trim();
+  if (ssoToken) {
+    return {
+      url,
+      token: ssoToken,
+      fallbackToken: botToken && botToken !== ssoToken ? botToken : '',
+      configured: true,
+      via: 'sso',
+      user: { id: mm!.mmUserId, username: mm!.mmUsername, name: mm!.human.name },
+    };
+  }
+  if (botToken) return { url, token: botToken, fallbackToken: '', configured: true, via: 'bot' };
+  return { url, token: '', fallbackToken: '', configured: false, via: 'none' };
 }
 
 export function isMattermostConfigured(): boolean {
@@ -109,7 +137,7 @@ export async function sendMattermostChannel(channelId: string, message: string):
   }
   try {
     const channel = (await listMattermostChannels()).find((c) => c.id === channelId);
-    if (!channel) return { ok: false, error: '找不到该频道，或机器人还没加入这个频道' };
+    if (!channel) return { ok: false, error: '找不到该频道，或当前账号/机器人还没加入这个频道' };
     const post = await mmFetch<{ id: string }>('/posts', {
       method: 'POST',
       body: JSON.stringify({ channel_id: channelId, message }),
@@ -130,10 +158,10 @@ function findMockUser(username: string): MattermostUser | null {
 }
 
 async function mmFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
-  const { url, token } = config();
-  if (!url || !token) throw new Error('还没配置 Mattermost 地址或 Token');
+  const cm = config();
+  if (!cm.url || !cm.token) throw new Error('还没配置 Mattermost 地址或 Token');
 
-  const res = await fetch(`${url}/api/v4${path}`, {
+  const doFetch = (token: string) => fetch(`${cm.url}/api/v4${path}`, {
     ...init,
     headers: {
       authorization: `Bearer ${token}`,
@@ -142,6 +170,13 @@ async function mmFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
     },
     signal: AbortSignal.timeout(10_000),
   });
+
+  let res = await doFetch(cm.token);
+  // 单点登录令牌失效时如果还配置了系统 Token，尝试兜底一次
+  if (res.status === 401 && cm.fallbackToken) {
+    await res.text().catch(() => '');
+    res = await doFetch(cm.fallbackToken);
+  }
 
   const text = await res.text();
   let body: any = null;
@@ -191,13 +226,14 @@ function toMattermostUser(user: RawUser, status?: string): MattermostUser {
 }
 
 export async function getMattermostStatus(): Promise<MattermostStatus> {
-  const { configured, url } = config();
-  if (!configured) {
+  const cm = config();
+  if (!cm.configured) {
     return {
       configured: false,
       mock: true,
       ok: true,
       url: 'mock://mattermost',
+      via: 'mock',
       bot: { id: 'mock_bot', username: 'sbot-mock', name: 'S-BOT 模拟' },
     };
   }
@@ -206,11 +242,12 @@ export async function getMattermostStatus(): Promise<MattermostStatus> {
     return {
       configured: true,
       ok: true,
-      url,
+      url: cm.url,
+      via: cm.via === 'sso' ? 'sso' : 'bot',
       bot: { id: me.id, username: me.username, name: displayName(me) },
     };
   } catch (e) {
-    return { configured: true, ok: false, url, error: String((e as Error).message ?? e) };
+    return { configured: true, ok: false, url: cm.url, via: cm.via === 'sso' ? 'sso' : 'bot', error: String((e as Error).message ?? e) };
   }
 }
 

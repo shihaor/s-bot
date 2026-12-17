@@ -1166,7 +1166,7 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
             {mmStatus?.mock
               ? '● 模拟模式'
               : mmStatus?.ok
-                ? `● 已连接${mmStatus.bot ? ` @${mmStatus.bot.username}` : ''}`
+                ? `● 已连接${mmStatus.via === 'sso' ? '（单点登录）' : ''}${mmStatus.bot ? ` @${mmStatus.bot.username}` : ''}`
                 : mmStatus?.configured
                   ? '● 连接失败'
                   : '● 未配置'}
@@ -1313,7 +1313,7 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
         </div>
         <p className="sub" style={{ margin: '10px 0 0' }}>
           不填地址 / Token 时使用服务端模拟 Mattermost：找同事返回模拟通讯录，转发只记录在服务端、不会真的发出。
-          填好之后自动切到真实 Mattermost。Token 需要能读取用户、状态和发消息；机器人要发到某个频道，需要先在 Mattermost 里把它拉进该频道。
+          填好之后自动切到真实 Mattermost。已通过单点登录时，转发频道、发私信、找同事会优先使用你的 Mattermost 身份（以你本人发出，需先加入目标频道），Bot / 系统 Token 可留空或作为兜底；未登录单点登录时使用 Bot Token。
         </p>
 
         <div className="mm-bridge-box">

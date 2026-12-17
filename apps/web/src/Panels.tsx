@@ -488,14 +488,17 @@ export function ShareDialog({
   );
 }
 
-/** 检测到可生成任务时的弹窗：确认任务信息、选择/新建技术组件中心项目并登记 */
+/** 会话右上角的非阻断任务建议卡片：半透明悬浮，鼠标移上去变不透明后编辑；后续对话会持续更新摘要 */
 export function TaskSuggestionDialog({
   suggestion,
+  revision,
   conversationTitle,
   onClose,
   onGenerate,
 }: {
   suggestion: TaskSuggestion;
+  /** 每次后续执行更新建议时 +1；用户未编辑时用新摘要覆盖，已编辑则保留用户内容 */
+  revision?: number;
   conversationTitle: string;
   onClose: () => void;
   onGenerate: (input: {
@@ -519,6 +522,31 @@ export function TaskSuggestionDialog({
   const [newProject, setNewProject] = useState(suggestion.project || '');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  /** 用户是否手动改过内容；改过之后后台自动更新就不再覆盖 */
+  const dirtyRef = useRef(false);
+  const revRef = useRef<number>(revision ?? 0);
+  const projectTouchedRef = useRef(false);
+
+  function markDirty() {
+    dirtyRef.current = true;
+  }
+
+  // 后续执行产生新的摘要：用户没改过就自动刷新卡片内容
+  useEffect(() => {
+    const rev = revision ?? 0;
+    if (rev === revRef.current) return;
+    revRef.current = rev;
+    if (dirtyRef.current) return;
+    setTitle(suggestion.title);
+    setDescription(suggestion.description);
+    setPriority(suggestion.priority);
+    if (!projectTouchedRef.current) {
+      const sug = (suggestion.project || '').trim();
+      const match = sug ? projects.find((p) => p.title.trim().toLowerCase() === sug.toLowerCase()) : undefined;
+      if (match) { setProjectId(match.id); setNewProject(''); }
+      else if (sug) { setProjectId('__new__'); setNewProject(sug); }
+    }
+  }, [revision, suggestion, projects]);
 
   useEffect(() => {
     let cancelled = false;
@@ -556,7 +584,9 @@ export function TaskSuggestionDialog({
         if (!cancelled) setProjectsLoading(false);
       });
     return () => { cancelled = true; };
-  }, [suggestion]);
+    // 只在打开卡片时加载一次项目列表
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const needProject = registerCenter && centerAvailable;
 
@@ -594,69 +624,87 @@ export function TaskSuggestionDialog({
   }
 
   return (
-    <div className="overlay" onMouseDown={(e) => { if (e.target === e.currentTarget && !busy) onClose(); }}>
-      <div className="sheet task-suggest-sheet">
-        <div className="sheet-head">
-          <h3>检测到可以生成任务</h3>
-          <p>「{conversationTitle}」这次执行过程可以沉淀为任务，确认后加入 S-BOT 任务列表，并可同步登记到技术组件中心（用于日报/周报）。</p>
-        </div>
-        <div className="sheet-body">
-          <label className="field"><span>任务标题 <i className="req">*</i></span>
-            <input className="input" value={title} onChange={(e) => { setTitle(e.target.value); setError(''); }} placeholder="任务标题" autoFocus />
-          </label>
-          <label className="field"><span>任务详情</span>
-            <textarea className="input" rows={4} value={description} onChange={(e) => setDescription(e.target.value)} placeholder="背景、要做的事、产出或验收点" />
-          </label>
-          <div className="field" style={{ marginBottom: 4 }}><span>优先级</span>
-            <div className="seg" style={{ width: 'fit-content' }}>
-              {([['high', '高'], ['mid', '中'], ['low', '低']] as const).map(([k, n]) => (
-                <button key={k} type="button" className={priority === k ? 'on' : ''} onClick={() => setPriority(k)}>{n}</button>
-              ))}
-            </div>
+    <div
+      className="task-float"
+      title={`来自会话「${conversationTitle}」的任务建议`}
+      onMouseDown={(e) => e.stopPropagation()}
+    >
+      <div className="task-float-head">
+        <span className="task-float-dot" />
+        <b>任务建议</b>
+        <span className="task-float-sub">随对话持续更新摘要</span>
+        <button className="task-float-close" title="关闭，不再提示" onClick={onClose}>×</button>
+      </div>
+      <div className="task-float-body">
+        <label className="task-float-field">
+          <span>任务标题</span>
+          <input
+            className="input"
+            value={title}
+            onChange={(e) => { setTitle(e.target.value); markDirty(); setError(''); }}
+            placeholder="任务标题"
+          />
+        </label>
+        <label className="task-float-field">
+          <span>任务摘要</span>
+          <textarea
+            className="input"
+            rows={4}
+            value={description}
+            onChange={(e) => { setDescription(e.target.value); markDirty(); }}
+            placeholder="根据后续执行过程自动汇总，可手动编辑"
+          />
+        </label>
+        <div className="task-float-row">
+          <div className="seg">
+            {([['high', '高'], ['mid', '中'], ['low', '低']] as const).map(([k, n]) => (
+              <button key={k} type="button" className={priority === k ? 'on' : ''} onClick={() => { setPriority(k); markDirty(); }}>{n}</button>
+            ))}
           </div>
-
-          <div className="task-suggest-center">
-            <label className="mm-toggle">
+          <label className="mm-toggle task-float-check" title="登记到技术组件中心，便于生成日报和周报">
+            <input
+              type="checkbox"
+              checked={registerCenter}
+              disabled={!centerAvailable || projectsLoading}
+              onChange={(e) => setRegisterCenter(e.target.checked)}
+            />
+            登记中心
+          </label>
+        </div>
+        {projectsLoading && <div className="task-float-hint">正在读取技术组件中心项目…</div>}
+        {!centerAvailable && !projectsLoading && (
+          <div className="task-float-warn">
+            未登录 Mattermost 或中心不可用，仅保存在 S-BOT。{centerError ? centerError.slice(0, 60) : ''}
+          </div>
+        )}
+        {needProject && !projectsLoading && (
+          <div className="task-float-project">
+            <select
+              className="input"
+              value={projectId}
+              onChange={(e) => { projectTouchedRef.current = true; setProjectId(e.target.value); setError(''); }}
+            >
+              <option value="">请选择项目</option>
+              {projects.map((p) => <option key={p.id} value={p.id}>{p.title}</option>)}
+              <option value="__new__">＋ 新建项目…</option>
+            </select>
+            {projectId === '__new__' && (
               <input
-                type="checkbox"
-                checked={registerCenter}
-                disabled={!centerAvailable || projectsLoading}
-                onChange={(e) => setRegisterCenter(e.target.checked)}
+                className="input"
+                value={newProject}
+                onChange={(e) => { projectTouchedRef.current = true; setNewProject(e.target.value); setError(''); }}
+                placeholder="输入新项目名称"
               />
-              登记到技术组件中心（便于生成日报和周报）
-            </label>
-            {projectsLoading && <div className="sub" style={{ margin: '6px 0 0' }}>正在读取技术组件中心项目列表…</div>}
-            {!centerAvailable && !projectsLoading && (
-              <div className="sf-missing-hint" style={{ marginTop: 6 }}>
-                未登录 Mattermost 或技术组件中心不可用，不会登录中心；生成的任务只保存在 S-BOT。
-                {centerError ? `（${centerError}）` : ''}
-              </div>
-            )}
-            {needProject && !projectsLoading && (
-              <div className="task-suggest-project">
-                <label className="field"><span>所属项目 <i className="req">*</i></span>
-                  <select className="input" value={projectId} onChange={(e) => { setProjectId(e.target.value); setError(''); }}>
-                    <option value="">请选择项目</option>
-                    {projects.map((p) => <option key={p.id} value={p.id}>{p.title}</option>)}
-                    <option value="__new__">＋ 新建项目…</option>
-                  </select>
-                </label>
-                {projectId === '__new__' && (
-                  <label className="field" style={{ marginTop: 8 }}><span>新项目名称 <i className="req">*</i></span>
-                    <input className="input" value={newProject} onChange={(e) => { setNewProject(e.target.value); setError(''); }} placeholder="输入新项目名称" />
-                  </label>
-                )}
-              </div>
             )}
           </div>
-        </div>
-        <div className="sheet-foot">
-          {error && <span className="foot-error">{error}</span>}
-          <button className="btn" disabled={busy} onClick={onClose}>暂不生成</button>
-          <button className="btn primary" disabled={busy || projectsLoading} onClick={() => void submit()}>
-            {busy ? '生成中…' : needProject ? '生成任务并登记中心' : '生成任务'}
-          </button>
-        </div>
+        )}
+        {error && <div className="task-float-err">{error}</div>}
+      </div>
+      <div className="task-float-foot">
+        <button className="btn" disabled={busy} onClick={onClose}>关闭</button>
+        <button className="btn primary" disabled={busy || projectsLoading} onClick={() => void submit()}>
+          {busy ? '生成中…' : needProject ? '生成并登记中心' : '生成任务'}
+        </button>
       </div>
     </div>
   );

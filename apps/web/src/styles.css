@@ -2360,7 +2360,27 @@ html { transition: background-color 0.16s ease, color 0.16s ease; }
 .share-preview { margin: 0; padding: 12px 14px; max-height: 46vh; overflow: auto; border-radius: 10px; border: 1px solid var(--border-soft); background: var(--bg-soft); color: var(--text-dim); font-size: 12px; line-height: 1.65; white-space: pre-wrap; word-break: break-word; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; }
 .share-empty { padding: 24px 0; text-align: center; color: var(--text-faint); font-size: 12px; }
 
-/* 任务建议弹窗 */
-.task-suggest-sheet { width: 620px; }
-.task-suggest-center { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--border-soft); }
-.task-suggest-project { margin-top: 10px; }
+/* 任务建议悬浮卡片（非阻断，右上角半透明，悬浮变不透明） */
+.task-float { position: absolute; top: 70px; right: 18px; width: 300px; max-height: calc(100% - 190px); overflow-y: auto; z-index: 4; display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; border-radius: 12px; border: 1px solid var(--border); background: color-mix(in srgb, var(--bg-elev) 92%, transparent); backdrop-filter: blur(10px); box-shadow: 0 12px 34px rgba(0, 0, 0, 0.25); opacity: 0.62; transition: opacity 0.18s ease, box-shadow 0.18s ease; }
+.task-float:hover, .task-float:focus-within { opacity: 1; box-shadow: 0 16px 44px rgba(0, 0, 0, 0.35); }
+.main.outline-open .task-float { right: calc(clamp(220px, 22vw, 320px) + 34px); }
+.main.dock-code .task-float { right: calc(var(--code-dock-w, clamp(360px, 34vw, 620px)) + 34px); }
+.task-float-head { display: flex; align-items: center; gap: 6px; font-size: 11.5px; color: var(--text-dim); }
+.task-float-head b { color: var(--text); font-weight: 600; }
+.task-float-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 6px var(--accent); flex: 0 0 7px; }
+.task-float-sub { font-size: 10px; color: var(--text-faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.task-float-close { margin-left: auto; flex: 0 0 auto; width: 20px; height: 20px; border-radius: 6px; color: var(--text-faint); font-size: 15px; line-height: 1; display: grid; place-items: center; cursor: pointer; }
+.task-float-close:hover { color: var(--text); background: var(--bg-hover); }
+.task-float-body { display: flex; flex-direction: column; gap: 7px; }
+.task-float-field { display: flex; flex-direction: column; gap: 3px; font-size: 10.5px; color: var(--text-faint); }
+.task-float .input { font-size: 11.5px; padding: 5px 8px; border-radius: 7px; }
+.task-float textarea.input { resize: vertical; min-height: 58px; line-height: 1.5; }
+.task-float-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.task-float .seg button { font-size: 10.5px; padding: 2px 10px; }
+.task-float-check { font-size: 11px; }
+.task-float-hint { font-size: 10.5px; color: var(--text-faint); }
+.task-float-warn { font-size: 10.5px; line-height: 1.5; color: var(--warn, #e8b45a); background: rgba(242, 176, 77, 0.08); border: 1px solid rgba(242, 176, 77, 0.28); border-radius: 7px; padding: 5px 7px; }
+.task-float-project { display: flex; flex-direction: column; gap: 5px; }
+.task-float-err { font-size: 10.5px; color: var(--danger, #f5525d); line-height: 1.4; }
+.task-float-foot { display: flex; justify-content: flex-end; gap: 6px; padding-top: 2px; }
+.task-float-foot .btn { font-size: 11px; padding: 4px 10px; border-radius: 7px; }

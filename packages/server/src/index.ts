@@ -3870,10 +3870,10 @@ async function suggestTaskFromConversation(conversationId: string): Promise<{
   project: string;
 } | null> {
   if (!getConversation(conversationId)) return null;
-  const msgs = listMessages(conversationId, 16)
+  const msgs = listMessages(conversationId, 30)
     .filter((m) => m.status === 'done' && (m.authorType === 'user' || m.authorType === 'human' || m.authorType === 'agent') && m.text.trim());
   if (msgs.length < 2) return null;
-  const last = msgs.slice(-10);
+  const last = msgs.slice(-20);
   const transcript = last.map((m) => {
     const who = m.authorType === 'agent'
       ? (m.authorName || '智能体')
@@ -3881,11 +3881,12 @@ async function suggestTaskFromConversation(conversationId: string): Promise<{
     return `${who}：${m.text.replace(/\s+/g, ' ').trim().slice(0, 1200)}`;
   }).join('\n');
   const system = [
-    '你是任务识别助手。根据下面最近一段对话，判断这次执行过程是否产生了值得登记和跟踪的任务。',
+    '你是任务识别与摘要助手。根据下面最近一段对话（可能是一个持续进行中的工作过程），判断是否产生了值得登记和跟踪的任务，并整合最新进展生成/更新一份任务摘要。',
     '适合生成任务的情况：有明确要做/已做的事项、开发/修改/交付物、需要跟进的问题、调研/整理/评审结论落地等。',
     '不适合的情况：寒暄、简单问答、纯解释概念、确认收到、没有行动项的闲聊。',
+    '任务摘要要综合对话中已经完成和待完成的执行内容，写得具体、便于直接用于日报和周报；后续对话有新进展时，应把新进展合并进摘要。',
     '只输出一个 JSON 对象，不要输出其他文字，格式：',
-    '{"is_task":true,"title":"20字以内的任务标题","description":"任务描述：背景、要做的事/已完成内容、产出或验收点，120字以内","priority":"high|mid|low","project":"从对话推断出的项目名称，没有就空字符串"}',
+    '{"is_task":true,"title":"20字以内的任务标题","description":"任务摘要：背景、已完成/要做的事项、产出或验收点，150字以内","priority":"high|mid|low","project":"从对话推断出的项目名称，没有就空字符串"}',
     '如果不适合生成任务，输出：{"is_task":false}',
   ].join('\n');
   try {

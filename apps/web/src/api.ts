@@ -1503,6 +1503,7 @@ export interface MattermostMeta {
   mock?: boolean;
   url?: string;
   bot?: { id: string; username: string; name: string };
+  via?: 'sso' | 'bot' | 'mock';
   error?: string;
 }
 
