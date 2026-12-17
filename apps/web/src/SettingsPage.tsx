@@ -819,6 +819,29 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
       </div>
 
       <div className="set-card">
+        <div className="card-head">
+          <div>
+            <h3>软件更新</h3>
+            <p className="sub" style={{ marginBottom: 0 }}>
+              {appVersion ? `当前版本 v${appVersion}` : '当前版本未知'}
+              {updateInfo?.latest ? ` · 最新 v${updateInfo.latest}${updateInfo.hasUpdate ? '（有新版本）' : ''}` : ''}
+            </p>
+          </div>
+          <button className="btn primary" disabled={updateBusy} onClick={() => void checkUpdate()}>
+            {updateBusy ? '检查中…' : '检查更新'}
+          </button>
+        </div>
+        {updateInfo?.hasUpdate && (
+          <p className="sub" style={{ margin: '8px 0 0' }}>
+            有新版本时，右上角会出现「有新版本」入口，点开即可查看更新内容并下载安装。
+          </p>
+        )}
+        {updateInfo?.error && (
+          <p className="sub" style={{ margin: '8px 0 0', color: 'var(--warn)' }}>{updateInfo.error}</p>
+        )}
+      </div>
+
+      <div className="set-card">
         <h3>外观</h3>
         <p className="sub">选择界面配色，跟随系统会随操作系统的亮/暗模式自动切换。</p>
         <div className="theme-options">
@@ -1715,29 +1738,6 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
         <div className="settings-actions">
           <button className="btn" onClick={() => onToast('数据目录：userData/sbot.db')}>查看数据位置</button>
         </div>
-      </div>
-
-      <div className="set-card">
-        <div className="card-head">
-          <div>
-            <h3>软件更新</h3>
-            <p className="sub" style={{ marginBottom: 0 }}>
-              {appVersion ? `当前版本 v${appVersion}` : '当前版本未知'}
-              {updateInfo?.latest ? ` · 最新 v${updateInfo.latest}${updateInfo.hasUpdate ? '（有新版本）' : ''}` : ''}
-            </p>
-          </div>
-          <button className="btn" disabled={updateBusy} onClick={() => void checkUpdate()}>
-            {updateBusy ? '检查中…' : '检查更新'}
-          </button>
-        </div>
-        {updateInfo?.hasUpdate && (
-          <p className="sub" style={{ margin: '8px 0 0' }}>
-            有更新时，右上角会出现「有新版本」入口，点开即可查看更新内容并下载安装。
-          </p>
-        )}
-        {updateInfo?.error && (
-          <p className="sub" style={{ margin: '8px 0 0', color: 'var(--warn)' }}>{updateInfo.error}</p>
-        )}
       </div>
 
       <div className="set-card">
