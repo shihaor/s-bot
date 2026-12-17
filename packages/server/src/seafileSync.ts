@@ -337,20 +337,96 @@ function extMime(ext: string): string {
   }
 }
 
-async function seafileDownloadToTemp(baseUrl: string, token: string, repoId: string, filePath: string, tmpFile: string, expectedSize: number, maxBytes: number): Promise<void> {
-  const q = new URLSearchParams({ p: filePath, reuse: '1' });
-  const res = await fetch(`${baseUrl}/api2/repos/${encodeURIComponent(repoId)}/file/?${q.toString()}`, {
-    headers: seafileHeaders(token),
-    signal: AbortSignal.timeout(10 * 60 * 1000),
+/** 从 Seafile 返回的 JSON/HTML 文本中提取真实下载链接（新版 Seafile 下载接口可能先返回 {"url":"..."}） */
+function extractDownloadLink(text: string, baseUrl: string): string | null {
+  const raw = String(text ?? '').trim();
+  if (!raw) return null;
+  try {
+    const json = JSON.parse(raw) as Record<string, unknown>;
+    const candidate = json.url ?? json.download_url ?? json.file_url ?? json.link ?? json.downloadLink;
+    if (typeof candidate === 'string' && candidate.trim()) return new URL(candidate.trim(), baseUrl).toString();
+  } catch { /* 不是 JSON，尝试按 HTML/文本提取 */ }
+  const href = raw.match(/(?:href|src)\s*=\s*["']([^"']+)["']/i);
+  if (href?.[1]) {
+    try { return new URL(href[1], baseUrl).toString(); } catch { /* ignore */ }
+  }
+  const url = raw.match(/https?:\/\/[^\s"'<>]+/i);
+  if (url?.[0]) return url[0];
+  return null;
+}
+
+async function streamResponseToFile(res: Response, tmpFile: string): Promise<void> {
+  if (!res.body) throw new Error(`Seafile 下载响应没有内容体（${res.status}）`);
+  await pipeline(Readable.fromWeb(res.body as any), createWriteStream(tmpFile));
+}
+
+async function fetchDownloadUrl(url: string, baseUrl: string, token: string, timeoutMs: number): Promise<Response> {
+  let sameOrigin = false;
+  try { sameOrigin = new URL(url).origin === new URL(baseUrl).origin; } catch { sameOrigin = false; }
+  return fetch(url, {
+    headers: {
+      ...(sameOrigin ? seafileHeaders(token) : {}),
+      accept: 'application/octet-stream,*/*',
+    },
+    redirect: 'follow',
+    signal: AbortSignal.timeout(timeoutMs),
   });
-  if (!res.ok || !res.body) {
+}
+
+async function seafileDownloadToTemp(baseUrl: string, token: string, repoId: string, filePath: string, tmpFile: string, expectedSize: number, maxBytes: number): Promise<void> {
+  const timeoutMs = 10 * 60 * 1000;
+  const q = new URLSearchParams({ p: filePath, reuse: '1' });
+  const apiUrl = `${baseUrl}/api2/repos/${encodeURIComponent(repoId)}/file/?${q.toString()}`;
+  const res = await fetch(apiUrl, {
+    headers: { ...seafileHeaders(token), accept: 'application/octet-stream,*/*' },
+    redirect: 'follow',
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  if (!res.ok) {
     const text = await res.text().catch(() => '');
     throw new Error(`Seafile 下载失败（${res.status}）：${text.slice(0, 160)}`);
   }
-  await pipeline(Readable.fromWeb(res.body as any), createWriteStream(tmpFile));
-  const actual = statSync(tmpFile).size;
+  const contentType = (res.headers.get('content-type') ?? '').toLowerCase();
+  const looksLikeText = contentType.includes('json') || contentType.includes('text/') || contentType.includes('html') || contentType.includes('xml');
+  let handledAsLink = false;
+  if (looksLikeText) {
+    const text = await res.text();
+    const link = extractDownloadLink(text, baseUrl);
+    if (!link) {
+      throw new Error(`Seafile 下载返回异常内容（${res.status} ${contentType || 'unknown'}）：${text.replace(/\s+/g, ' ').slice(0, 180)}`);
+    }
+    const res2 = await fetchDownloadUrl(link, baseUrl, token, timeoutMs);
+    if (!res2.ok || !res2.body) {
+      const errText = await res2.text().catch(() => '');
+      throw new Error(`Seafile 下载链接失败（${res2.status}）：${errText.slice(0, 160)}`);
+    }
+    await streamResponseToFile(res2, tmpFile);
+    handledAsLink = true;
+  } else {
+    await streamResponseToFile(res, tmpFile);
+  }
+
+  let actual = statSync(tmpFile).size;
+  // 某些接口即使返回 octet-stream 也可能是一个很小的 JSON/HTML（例如错误或下载链接），按内容再兜底解析一次
+  if (!handledAsLink && expectedSize > 0 && actual !== expectedSize && actual <= 4096) {
+    try {
+      const text = readFileSync(tmpFile, 'utf8');
+      const link = extractDownloadLink(text, baseUrl);
+      if (link) {
+        const res2 = await fetchDownloadUrl(link, baseUrl, token, timeoutMs);
+        if (res2.ok && res2.body) {
+          await streamResponseToFile(res2, tmpFile);
+          actual = statSync(tmpFile).size;
+        }
+      }
+    } catch { /* 保留下面的校验错误 */ }
+  }
   if (expectedSize > 0 && actual !== expectedSize) {
-    throw new Error(`Seafile 下载校验失败：预期 ${expectedSize} 字节，实际 ${actual} 字节`);
+    let snippet = '';
+    try {
+      if (actual <= 4096) snippet = readFileSync(tmpFile, 'utf8').replace(/\s+/g, ' ').slice(0, 160);
+    } catch { /* ignore */ }
+    throw new Error(`Seafile 下载校验失败：预期 ${expectedSize} 字节，实际 ${actual} 字节${snippet ? `（响应内容：${snippet}）` : ''}`);
   }
   if (actual > maxBytes) throw new Error(`文件超过大小上限（${actual} 字节）`);
 }
