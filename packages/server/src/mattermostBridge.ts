@@ -104,8 +104,22 @@ interface MmPost {
   message?: string;
   root_id?: string;
   type?: string;
+  file_ids?: string[];
   props?: Record<string, unknown>;
 }
+
+interface MmFileInfo {
+  id: string;
+  name?: string;
+  mime_type?: string;
+  extension?: string;
+  size?: number;
+  width?: number;
+  height?: number;
+}
+
+type ImagePart = { type: 'image'; name: string; mime: string; size: number; dataUrl: string };
+const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 
 interface MmChannel {
   id: string;
@@ -298,7 +312,94 @@ function buildReplyTurns(convId: string, myHumanId: string): ChatTurn[] {
   return turns;
 }
 
-async function generateAutoReply(convId: string, myHumanId: string, peerName: string, myName: string): Promise<string> {
+/** 从 Mattermost post 的 file_ids 里下载图片（小图直接转 dataUrl 供 S-BOT 展示/多模态识别） */
+async function fetchPostImages(baseUrl: string, token: string, post: MmPost): Promise<ImagePart[]> {
+  const ids = Array.isArray(post.file_ids) ? post.file_ids.filter(Boolean).slice(0, 4) : [];
+  if (!ids.length) return [];
+  const out: ImagePart[] = [];
+  for (const id of ids) {
+    try {
+      const info = await mmFetch<MmFileInfo>(baseUrl, token, `/api/v4/files/${encodeURIComponent(id)}/info`);
+      const mime0 = String(info.mime_type ?? '').toLowerCase();
+      const ext = String(info.extension ?? String(info.name ?? '').split('.').pop() ?? '').toLowerCase();
+      const isImage = mime0.startsWith('image/') || ['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp'].includes(ext);
+      if (!isImage) continue;
+      if (Number(info.size ?? 0) > MAX_IMAGE_BYTES) continue;
+      const res = await fetch(`${baseUrl}/api/v4/files/${encodeURIComponent(id)}`, {
+        headers: { authorization: `Bearer ${token}` },
+        signal: AbortSignal.timeout(20_000),
+      });
+      if (!res.ok) continue;
+      const buf = Buffer.from(await res.arrayBuffer());
+      if (!buf.length || buf.length > MAX_IMAGE_BYTES) continue;
+      const mime = mime0 || `image/${ext === 'jpg' ? 'jpeg' : ext || 'png'}`;
+      out.push({
+        type: 'image',
+        name: String(info.name ?? `image.${ext || 'png'}`),
+        mime,
+        size: buf.length,
+        dataUrl: `data:${mime};base64,${buf.toString('base64')}`,
+      });
+    } catch { /* 单张图片失败不影响消息 */ }
+  }
+  return out;
+}
+
+function parseModelText(content: unknown): string {
+  if (typeof content === 'string') return content;
+  if (Array.isArray(content)) {
+    return content
+      .map((part: any) => (typeof part === 'string' ? part : String(part?.text ?? '')))
+      .join('');
+  }
+  return '';
+}
+
+/** 多模态回复：把图片以 OpenAI 兼容的 image_url 格式附在最后一条 user 消息上 */
+async function completeChatWithImages(cfg: ModelConfig, system: string, turns: ChatTurn[], images: string[]): Promise<string> {
+  const messages: Array<{ role: string; content: unknown }> = [{ role: 'system', content: system }, ...turns];
+  if (images.length) {
+    let target = -1;
+    for (let i = messages.length - 1; i >= 0; i--) {
+      if (messages[i]!.role === 'user') { target = i; break; }
+    }
+    if (target < 0) {
+      messages.push({ role: 'user', content: [{ type: 'text', text: '请看图片' }, ...images.map((url) => ({ type: 'image_url', image_url: { url } }))] });
+    } else {
+      const text = String(messages[target]!.content ?? '').trim() || '请看图片';
+      messages[target]!.content = [
+        { type: 'text', text },
+        ...images.map((url) => ({ type: 'image_url', image_url: { url } })),
+      ];
+    }
+  }
+  const res = await fetch(`${cfg.baseUrl.replace(/\/$/, '')}/chat/completions`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', authorization: `Bearer ${cfg.apiKey}` },
+    body: JSON.stringify({
+      model: cfg.model,
+      messages,
+      stream: false,
+      temperature: 0.6,
+      max_tokens: 600,
+    }),
+    signal: AbortSignal.timeout(60_000),
+  });
+  if (!res.ok) {
+    const body = await res.text().catch(() => '');
+    throw new Error(`模型请求失败 ${res.status} ${body.slice(0, 300)}`);
+  }
+  const json = (await res.json()) as { choices?: { message?: { content?: unknown } }[] };
+  return parseModelText(json?.choices?.[0]?.message?.content);
+}
+
+async function generateAutoReply(
+  convId: string,
+  myHumanId: string,
+  peerName: string,
+  myName: string,
+  images: string[] = [],
+): Promise<string> {
   const cfg = modelConfig();
   if (!cfg) throw new Error('没有可用的 HTTP 模型（请先在设置里配置默认模型）');
   const s = getSettings();
@@ -309,11 +410,23 @@ async function generateAutoReply(convId: string, myHumanId: string, peerName: st
     `你正在代替「${myName || '我'}」本人在 Mattermost 里回复同事「${peerName}」。`,
     '请严格按下面的语气/风格要求，用第一人称自然回复，只输出要发送给对方的那一条消息内容。',
     '不要解释、不要加引号、不要加"回复："之类前缀、不要暴露你是 AI 或程序。',
+    '如果对方发送了图片，请先理解图片内容再结合上下文回复，不要假装没看到。',
     '',
     '语气/风格要求：',
     persona,
   ].join('\n');
-  const reply = await completeChat(cfg, [{ role: 'system', content: system }, ...turns], { temperature: 0.6, maxTokens: 600 });
+  let reply = '';
+  if (images.length) {
+    try {
+      reply = await completeChatWithImages(cfg, system, turns, images);
+    } catch (e) {
+      console.warn('[sbot] Mattermost vision auto-reply failed, fallback to text:', String((e as Error)?.message ?? e));
+      const fallbackSystem = `${system}\n- 对方发送了一张图片，但当前模型无法识别图片内容；不要编造图片内容，可以自然说明现在看不了图片、请对方用文字说明。`;
+      reply = await completeChat(cfg, [{ role: 'system', content: fallbackSystem }, ...turns], { temperature: 0.6, maxTokens: 600 });
+    }
+  } else {
+    reply = await completeChat(cfg, [{ role: 'system', content: system }, ...turns], { temperature: 0.6, maxTokens: 600 });
+  }
   const cleaned = String(reply ?? '').trim().replace(/^["'“”]+|["'“”]+$/g, '').trim();
   if (!cleaned) throw new Error('模型返回了空回复');
   return cleaned.slice(0, 4000);
@@ -331,8 +444,9 @@ function addSbotMessage(
   text: string,
   id: string,
   createdAt: number,
+  parts: unknown[] = [],
 ): void {
-  if (!text.trim()) return;
+  if (!text.trim() && parts.length === 0) return;
   if (messageExists(id)) return;
   addMessage({
     id,
@@ -344,7 +458,7 @@ function addSbotMessage(
     authorInitial: author.initial,
     role: author.type === 'user' ? 'user' : 'user',
     text,
-    parts: [],
+    parts,
     createdAt: createdAt || Date.now(),
   });
 }
@@ -360,7 +474,9 @@ async function handleIncomingPost(
   myMmUserId: string,
 ): Promise<void> {
   const text = String(post.message ?? '').trim();
-  if (!text) return;
+  const images = await fetchPostImages(baseUrl, token, post);
+  if (!text && images.length === 0) return;
+  const displayText = text || '[图片]';
   const createdAt = Number(post.create_at) || Date.now();
   const msgId = `mm_${post.id}`;
   const isMine = post.user_id === myMmUserId;
@@ -368,14 +484,15 @@ async function handleIncomingPost(
   if (isMine) {
     // 我在 Mattermost 客户端发的消息：也同步到 S-BOT（和自动回复、手动回复的 id 去重）
     const recent = listMessages(link.convId, 12);
-    const dup = recent.some((m) => m.text === text && Math.abs(m.createdAt - createdAt) < 5000);
+    const dup = recent.some((m) => m.text === displayText && Math.abs(m.createdAt - createdAt) < 5000);
     if (!dup) {
       addSbotMessage(
         link.convId,
         { type: 'human', id: myHuman.id, name: myHuman.name, color: myHuman.color, initial: myHuman.initial },
-        text,
+        displayText,
         msgId,
         createdAt,
+        images,
       );
     }
     return;
@@ -385,14 +502,15 @@ async function handleIncomingPost(
   addSbotMessage(
     link.convId,
     { type: 'human', id: peerHuman.id, name: peerHuman.name, color: peerHuman.color, initial: peerHuman.initial },
-    text,
+    displayText,
     msgId,
     createdAt,
+    images,
   );
 
-  if (!shouldAutoReply(link.peerUsername, peerHuman.name, text)) return;
+  if (!shouldAutoReply(link.peerUsername, peerHuman.name, displayText)) return;
   try {
-    const reply = await generateAutoReply(link.convId, myHuman.id, peerHuman.name, myHuman.name);
+    const reply = await generateAutoReply(link.convId, myHuman.id, peerHuman.name, myHuman.name, images.map((img) => img.dataUrl));
     const sent = await postAsMe(baseUrl, token, channel.id ?? link.channelId, reply, post.root_id ?? '');
     if (sent?.id) markProcessed(sent.id);
     persistState();
@@ -483,7 +601,9 @@ async function handleChannelMentionPost(
   myMmUserId: string,
 ): Promise<void> {
   const text = String(post.message ?? '').trim();
-  if (!text) return;
+  const images = await fetchPostImages(baseUrl, token, post);
+  if (!text && images.length === 0) return;
+  const displayText = text || '[图片]';
   const senderMm = await getMmUser(baseUrl, token, post.user_id);
   if (!senderMm) return;
   const senderHuman = resolvePeerHuman(senderMm);
@@ -493,13 +613,14 @@ async function handleChannelMentionPost(
   addSbotMessage(
     link.convId,
     { type: 'human', id: senderHuman.id, name: senderHuman.name, color: senderHuman.color, initial: senderHuman.initial },
-    text,
+    displayText,
     `mm_${post.id}`,
     createdAt,
+    images,
   );
-  if (!shouldAutoReply(String(senderMm.username ?? ''), senderHuman.name, text)) return;
+  if (!shouldAutoReply(String(senderMm.username ?? ''), senderHuman.name, displayText)) return;
   try {
-    const reply = await generateAutoReply(link.convId, myHuman.id, senderHuman.name, myHuman.name);
+    const reply = await generateAutoReply(link.convId, myHuman.id, senderHuman.name, myHuman.name, images.map((img) => img.dataUrl));
     // 在频道里 @ 我的消息：回到原消息线程（或直接回复那条消息的线程）
     const sent = await postAsMe(baseUrl, token, channel.id ?? link.mmChannelId, reply, post.root_id || post.id);
     if (sent?.id) markProcessed(sent.id);

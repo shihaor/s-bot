@@ -1317,7 +1317,7 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
               保存回复策略
             </button>
             <span className="sub" style={{ margin: 0 }}>
-              自动回复需已单点登录 Mattermost；使用默认模型按你的语气生成，并以你的身份发出。
+              自动回复需已单点登录 Mattermost；使用默认模型按你的语气生成，并以你的身份发出。图片消息会同步显示，默认模型支持视觉时可识别图片。
             </span>
           </div>
         </div>
