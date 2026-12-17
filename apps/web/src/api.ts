@@ -574,8 +574,16 @@ export interface TopologyNode {
   meta: Record<string, unknown>;
 }
 
+export interface TopologyRelation {
+  from: string;
+  to: string;
+  label?: string;
+  kind?: string;
+}
+
 export interface TopologyData {
   nodes: TopologyNode[];
+  relations?: TopologyRelation[];
   generatedAt: number;
   summary: { online: number; warn: number; offline: number };
 }
@@ -1565,6 +1573,15 @@ export interface AppSettingsData {
   mattermostAutoReplyPersona: string;
   mattermostAutoReplyAllowList: string;
   mattermostAutoReplyKeywords: string;
+  seafileUrl: string;
+  seafileUsername: string;
+  seafilePassword: string;
+  seafileMappings: SeafileMapping[];
+  seafileSyncEnabled: boolean;
+  seafileSyncMinutes: number;
+  seafileIncludeExts: string;
+  seafileMaxFileMb: number;
+  seafileDedupByHash: boolean;
   mattermostChannelId: string;
   mattermostChannelName: string;
   gitCredentialUsername: string;
@@ -2594,6 +2611,87 @@ export async function deleteRagflowDocuments(datasetId: string, ids: string[]): 
     const body = (await res.json().catch(() => ({}))) as { error?: string };
     throw new Error(body.error ?? '删除失败');
   }
+}
+
+/* ---------- Seafile → RAGFlow 同步 ---------- */
+
+export interface SeafileMapping {
+  id: string;
+  repo: string;
+  path: string;
+  dataset: string;
+}
+
+export interface SeafileRepoInfo {
+  id: string;
+  name: string;
+  encrypted?: boolean;
+  permission?: string;
+  size?: number;
+}
+
+export interface SeafileSyncSummary {
+  startedAt: number;
+  finishedAt: number;
+  durationMs: number;
+  reason: string;
+  added: number;
+  updated: number;
+  deleted: number;
+  deduped: number;
+  recovered: number;
+  failed: number;
+  skipped: number;
+  parsed: number;
+  createdDatasets: number;
+  errors: string[];
+}
+
+export interface SeafileStatusData {
+  configured: boolean;
+  enabled: boolean;
+  running: boolean;
+  intervalMinutes: number;
+  nextRunAt: number | null;
+  lastRun: SeafileSyncSummary | null;
+  lastReconcileAt: number | null;
+  stats: {
+    files: number;
+    done: number;
+    parsing: number;
+    failed: number;
+    managedDocs: number;
+    pendingDeletes: number;
+  };
+  logs: string[];
+  stateFile: string;
+  logFile: string;
+  error?: string;
+}
+
+export async function fetchSeafileStatus(): Promise<SeafileStatusData> {
+  const r = await getJson<{ data: SeafileStatusData }>('/api/seafile/status');
+  return r.data;
+}
+
+export async function testSeafileConnection(): Promise<{ ok: boolean; repos?: SeafileRepoInfo[]; error?: string }> {
+  const res = await apiFetch('/api/seafile/test', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+  const body = (await res.json().catch(() => ({}))) as { data?: { ok: boolean; repos?: SeafileRepoInfo[]; error?: string }; error?: string };
+  return body.data ?? { ok: false, error: body.error ?? `连接失败（${res.status}）` };
+}
+
+export async function fetchSeafileRepos(): Promise<SeafileRepoInfo[]> {
+  const res = await apiFetch('/api/seafile/repos');
+  const body = (await res.json().catch(() => ({}))) as { data?: SeafileRepoInfo[]; error?: string };
+  if (!res.ok) throw new Error(body.error ?? '获取 Seafile 资料库失败');
+  return body.data ?? [];
+}
+
+export async function triggerSeafileSync(): Promise<{ started: boolean; status: SeafileStatusData }> {
+  const res = await apiFetch('/api/seafile/sync-now', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+  const body = (await res.json().catch(() => ({}))) as { data?: { started: boolean; status: SeafileStatusData }; error?: string };
+  if (!body.data) throw new Error(body.error ?? `触发同步失败（${res.status}）`);
+  return body.data;
 }
 
 export interface RagflowChunk {

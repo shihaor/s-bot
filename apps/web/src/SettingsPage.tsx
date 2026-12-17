@@ -32,6 +32,13 @@ import {
   fetchOpencodeModels,
   fetchOpencodeStatus,
   fetchSettings,
+  fetchSeafileStatus,
+  fetchSeafileRepos,
+  testSeafileConnection,
+  triggerSeafileSync,
+  type SeafileMapping,
+  type SeafileRepoInfo,
+  type SeafileStatusData,
   fetchSbotReportStatus,
   testGitlab,
   installOpencodeRuntime,
@@ -146,6 +153,20 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
   const [editKeywords, setEditKeywords] = useState('');
   const [rfUrl, setRfUrl] = useState('http://10.200.25.16:8080');
   const [rfKey, setRfKey] = useState('');
+  /* ---- Seafile → RAGFlow 同步 ---- */
+  const [sfUrl, setSfUrl] = useState('');
+  const [sfUser, setSfUser] = useState('');
+  const [sfPass, setSfPass] = useState('');
+  const [sfMappings, setSfMappings] = useState<SeafileMapping[]>([]);
+  const [sfEnabled, setSfEnabled] = useState(false);
+  const [sfMinutes, setSfMinutes] = useState(30);
+  const [sfExts, setSfExts] = useState('pdf,docx,doc,xlsx,xls,pptx,ppt,md,txt,html,htm');
+  const [sfMaxMb, setSfMaxMb] = useState(100);
+  const [sfDedup, setSfDedup] = useState(true);
+  const [sfRepos, setSfRepos] = useState<SeafileRepoInfo[]>([]);
+  const [sfStatus, setSfStatus] = useState<SeafileStatusData | null>(null);
+  const [sfBusy, setSfBusy] = useState(false);
+  const [sfReposBusy, setSfReposBusy] = useState(false);
   const [importables, setImportables] = useState<ImportableModel[]>([]);
   const [importOpen, setImportOpen] = useState(false);
   const [importPicked, setImportPicked] = useState<Set<string>>(new Set());
@@ -322,6 +343,15 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
       setOcBin(s.opencodeBin ?? '');
       setRfUrl(s.ragflowBaseUrl);
       setRfKey(s.ragflowApiKey);
+      setSfUrl(s.seafileUrl ?? '');
+      setSfUser(s.seafileUsername ?? '');
+      setSfPass(s.seafilePassword ?? '');
+      setSfMappings(Array.isArray(s.seafileMappings) ? s.seafileMappings : []);
+      setSfEnabled(s.seafileSyncEnabled === true);
+      setSfMinutes(Number(s.seafileSyncMinutes) || 30);
+      setSfExts(s.seafileIncludeExts ?? 'pdf,docx,doc,xlsx,xls,pptx,ppt,md,txt,html,htm');
+      setSfMaxMb(Number(s.seafileMaxFileMb) || 100);
+      setSfDedup(s.seafileDedupByHash !== false);
       setMmUrl(s.mattermostUrl ?? '');
       setMmToken(s.mattermostToken ?? '');
       setMmClientId(s.mattermostClientId ?? '');
@@ -627,6 +657,37 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
       .catch(() => { /* ignore */ });
   }, []);
 
+  async function loadSfStatus() {
+    try { setSfStatus(await fetchSeafileStatus()); } catch { /* ignore */ }
+  }
+
+  async function loadSfRepos(showMsg = false) {
+    setSfReposBusy(true);
+    try {
+      const list = await fetchSeafileRepos();
+      setSfRepos(list);
+      if (showMsg) onToast(list.length ? `已加载 ${list.length} 个 Seafile 资料库` : '该账号下没有可见资料库');
+    } catch (e) {
+      if (showMsg) onToast(String((e as Error)?.message ?? e));
+    } finally {
+      setSfReposBusy(false);
+    }
+  }
+
+  function saveSeafileSettings() {
+    return patchSettings({
+      seafileUrl: sfUrl.trim(),
+      seafileUsername: sfUser.trim(),
+      seafilePassword: sfPass,
+      seafileMappings: sfMappings.filter((m) => m.repo.trim() && m.dataset.trim()),
+      seafileSyncEnabled: sfEnabled,
+      seafileSyncMinutes: Math.max(1, Math.round(Number(sfMinutes) || 30)),
+      seafileIncludeExts: sfExts,
+      seafileMaxFileMb: Math.max(1, Math.round(Number(sfMaxMb) || 100)),
+      seafileDedupByHash: sfDedup,
+    });
+  }
+
   useEffect(() => {
     void refresh();
     void loadRuntime();
@@ -634,6 +695,9 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
     void loadImportables();
     void fetchMattermostStatus().then(setMmStatus).catch(() => setMmStatus({ configured: false, ok: false }));
     void loadMmChannels();
+    void loadSfStatus();
+    const sfTimer = window.setInterval(() => { void loadSfStatus(); }, 5000);
+    return () => window.clearInterval(sfTimer);
   }, []);
 
   /* 按关键词过滤配置卡片；卡片内容会随设置变化，所以每次输入都重新算一遍 */
@@ -1374,6 +1438,206 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
             已启用 {kbs.filter((k) => k.enabled).length} 个 · 共 {kbs.length} 个
           </span>
         </div>
+      </div>
+
+      <div className="set-card">
+        <div className="card-head">
+          <div>
+            <h3>Seafile 同步到知识库</h3>
+            <p className="sub" style={{ marginBottom: 0 }}>
+              定时把 Seafile 指定资料库/目录同步到 RAGFlow 数据集（使用上方 RAGFlow 配置；增量检测 + 内容去重，Seafile 只读）。
+            </p>
+          </div>
+          <b className={sfStatus?.configured ? (sfStatus.enabled ? (sfStatus.error ? 'warn-text' : 'ok-text') : 'warn-text') : 'warn-text'}>
+            {sfStatus?.running ? '● 同步中…' : sfStatus?.configured ? (sfStatus.enabled ? '● 已启用' : '● 未启用') : '● 未配置'}
+          </b>
+        </div>
+
+        <div className="two" style={{ marginTop: 12 }}>
+          <label className="field"><span>Seafile 地址</span>
+            <input className="input" value={sfUrl} onChange={(e) => setSfUrl(e.target.value)} placeholder="http://10.201.2.46:8000" />
+          </label>
+          <label className="field"><span>同步账号</span>
+            <input className="input" value={sfUser} onChange={(e) => setSfUser(e.target.value)} placeholder="只读专用账号" />
+          </label>
+          <label className="field"><span>密码</span>
+            <input className="input" type="password" value={sfPass} onChange={(e) => setSfPass(e.target.value)} placeholder="Seafile 密码" />
+          </label>
+          <label className="field"><span>同步周期（分钟）</span>
+            <input className="input" type="number" min={1} max={1440} value={sfMinutes} onChange={(e) => setSfMinutes(Number(e.target.value) || 30)} />
+          </label>
+        </div>
+
+        <div className="settings-actions">
+          <button
+            className="btn"
+            disabled={sfBusy || sfReposBusy}
+            onClick={async () => {
+              setSfBusy(true);
+              try {
+                await patchSettings({ seafileUrl: sfUrl.trim(), seafileUsername: sfUser.trim(), seafilePassword: sfPass });
+                const r = await testSeafileConnection();
+                if (r.ok) {
+                  setSfRepos(r.repos ?? []);
+                  onToast(`Seafile 连接成功，可见 ${r.repos?.length ?? 0} 个资料库`);
+                } else {
+                  onToast(r.error ?? 'Seafile 连接失败');
+                }
+                await loadSfStatus();
+              } catch (e) {
+                onToast(String((e as Error)?.message ?? e));
+              } finally {
+                setSfBusy(false);
+              }
+            }}
+          >
+            保存并测试连接
+          </button>
+          <button
+            className="btn"
+            disabled={sfReposBusy || !sfUrl.trim() || !sfUser.trim() || !sfPass}
+            onClick={() => void loadSfRepos(true)}
+          >
+            {sfReposBusy ? '加载中…' : '加载资料库'}
+          </button>
+          {sfRepos.length > 0 && <span className="sub" style={{ margin: 0 }}>可见 {sfRepos.length} 个资料库</span>}
+        </div>
+
+        <div style={{ marginTop: 12 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 6 }}>
+            <b style={{ fontSize: 12 }}>同步映射</b>
+            <span className="sub" style={{ margin: 0 }}>资料库/目录 → RAGFlow 数据集（数据集不存在会自动创建）</span>
+            <button
+              className="btn"
+              style={{ marginLeft: 'auto' }}
+              onClick={() => setSfMappings((prev) => [...prev, {
+                id: `mp_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+                repo: '',
+                path: '/',
+                dataset: '',
+              }])}
+            >
+              添加映射
+            </button>
+          </div>
+          {sfMappings.length === 0 && <div className="sub">还没有映射，点「添加映射」配置一条。</div>}
+          {sfMappings.map((m, idx) => (
+            <div key={m.id || idx} className="sf-mapping-row">
+              <input
+                className="input"
+                list="seafile-repo-list"
+                value={m.repo}
+                placeholder="Seafile 资料库（名称或 repo_id）"
+                onChange={(e) => setSfMappings((prev) => prev.map((x) => (x.id === m.id ? { ...x, repo: e.target.value } : x)))}
+              />
+              <input
+                className="input"
+                value={m.path}
+                placeholder="目录路径，如 /项目资料（/ 表示全库）"
+                onChange={(e) => setSfMappings((prev) => prev.map((x) => (x.id === m.id ? { ...x, path: e.target.value } : x)))}
+              />
+              <input
+                className="input"
+                list="seafile-dataset-list"
+                value={m.dataset}
+                placeholder="RAGFlow 数据集名称"
+                onChange={(e) => setSfMappings((prev) => prev.map((x) => (x.id === m.id ? { ...x, dataset: e.target.value } : x)))}
+              />
+              <button
+                className="btn danger"
+                style={{ width: 'auto' }}
+                onClick={() => setSfMappings((prev) => prev.filter((x) => x.id !== m.id))}
+              >
+                删除
+              </button>
+            </div>
+          ))}
+          <datalist id="seafile-repo-list">
+            {sfRepos.map((r) => (
+              <option key={r.id} value={r.name}>{r.id}{r.encrypted ? ' · 已加密' : ''}</option>
+            ))}
+          </datalist>
+          <datalist id="seafile-dataset-list">
+            {kbs.map((k) => <option key={k.id} value={k.name} />)}
+          </datalist>
+        </div>
+
+        <div className="two" style={{ marginTop: 10 }}>
+          <label className="field"><span>文件类型白名单（逗号分隔）</span>
+            <input className="input" value={sfExts} onChange={(e) => setSfExts(e.target.value)} />
+          </label>
+          <label className="field"><span>单文件大小上限（MB）</span>
+            <input className="input" type="number" min={1} max={10240} value={sfMaxMb} onChange={(e) => setSfMaxMb(Number(e.target.value) || 100)} />
+          </label>
+        </div>
+
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 14, alignItems: 'center', marginTop: 10 }}>
+          <label className="mm-toggle">
+            <input type="checkbox" checked={sfEnabled} onChange={(e) => setSfEnabled(e.target.checked)} />
+            启用定时同步（S-BOT 运行时生效）
+          </label>
+          <label className="mm-toggle">
+            <input type="checkbox" checked={sfDedup} onChange={(e) => setSfDedup(e.target.checked)} />
+            内容哈希去重（同内容多路径只存一份）
+          </label>
+        </div>
+
+        <div className="settings-actions" style={{ marginTop: 12 }}>
+          <button
+            className="btn primary"
+            disabled={sfBusy}
+            onClick={async () => {
+              setSfBusy(true);
+              try {
+                await saveSeafileSettings();
+                onToast(sfEnabled ? 'Seafile 同步设置已保存，将按周期运行' : 'Seafile 同步设置已保存（定时同步未启用）');
+                await loadSfStatus();
+              } catch (e) {
+                onToast(String((e as Error)?.message ?? e));
+              } finally {
+                setSfBusy(false);
+              }
+            }}
+          >
+            保存同步设置
+          </button>
+          <button
+            className="btn"
+            disabled={sfBusy || sfStatus?.running}
+            onClick={async () => {
+              setSfBusy(true);
+              try {
+                const r = await triggerSeafileSync();
+                setSfStatus(r.status);
+                onToast(r.started ? '已开始同步，稍后查看状态和日志' : '同步正在进行中');
+              } catch (e) {
+                onToast(String((e as Error)?.message ?? e));
+              } finally {
+                setSfBusy(false);
+              }
+            }}
+          >
+            {sfStatus?.running ? '同步中…' : '立即同步'}
+          </button>
+          {sfStatus?.lastRun && (
+            <span className="sub" style={{ margin: 0 }}>
+              上次同步 {new Date(sfStatus.lastRun.finishedAt).toLocaleString()}：新增 {sfStatus.lastRun.added} / 更新 {sfStatus.lastRun.updated} / 删除 {sfStatus.lastRun.deleted} / 去重 {sfStatus.lastRun.deduped} / 失败 {sfStatus.lastRun.failed}
+            </span>
+          )}
+        </div>
+
+        {sfStatus && (
+          <div className="sub" style={{ marginTop: 8 }}>
+            已跟踪 {sfStatus.stats.files} 个文件（已完成 {sfStatus.stats.done} / 解析中 {sfStatus.stats.parsing} / 失败 {sfStatus.stats.failed}），管理 {sfStatus.stats.managedDocs} 个 RAGFlow 文档。
+            {sfStatus.error && <span style={{ color: 'var(--warn)' }}> 最近错误：{sfStatus.error}</span>}
+          </div>
+        )}
+        {sfStatus && sfStatus.logs.length > 0 && (
+          <details style={{ marginTop: 8 }}>
+            <summary className="sub" style={{ cursor: 'pointer' }}>最近同步日志（{sfStatus.logs.length} 行）</summary>
+            <pre className="sf-log-preview">{sfStatus.logs.slice(-40).join('\n')}</pre>
+          </details>
+        )}
       </div>
 
       <div className="set-card">

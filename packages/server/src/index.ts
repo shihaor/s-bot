@@ -176,6 +176,7 @@ import {
   startMattermostAuth,
 } from './mattermostAuth.js';
 import { forwardSbotMessageToMattermost, mattermostBridgeStatus, refreshMattermostBridge, startMattermostBridge } from './mattermostBridge.js';
+import { getSeafileStatus, refreshSeafileSync, seafileReposForUi, startSeafileSync, testSeafileConnection, triggerSeafileSync } from './seafileSync.js';
 import { broadcast, bus } from './events.js';
 import { generateWorkflow, validateWorkflow } from './workflow.js';
 import { resolveWorkflowApproval, runWorkflow } from './workflowRunner.js';
@@ -698,6 +699,29 @@ app.patch('/api/settings', async (c) => {
     mattermostAutoReplyPersona: typeof b?.mattermostAutoReplyPersona === 'string' ? b.mattermostAutoReplyPersona : undefined,
     mattermostAutoReplyAllowList: typeof b?.mattermostAutoReplyAllowList === 'string' ? b.mattermostAutoReplyAllowList : undefined,
     mattermostAutoReplyKeywords: typeof b?.mattermostAutoReplyKeywords === 'string' ? b.mattermostAutoReplyKeywords : undefined,
+    seafileUrl: typeof b?.seafileUrl === 'string' ? b.seafileUrl.trim() : undefined,
+    seafileUsername: typeof b?.seafileUsername === 'string' ? b.seafileUsername.trim() : undefined,
+    seafilePassword: typeof b?.seafilePassword === 'string' ? b.seafilePassword : undefined,
+    seafileMappings: Array.isArray(b?.seafileMappings)
+      ? b.seafileMappings
+          .filter((m: any) => m && typeof m === 'object')
+          .map((m: any, i: number) => ({
+            id: String(m.id ?? `mp_${i}_${Date.now().toString(36)}`),
+            repo: String(m.repo ?? '').trim(),
+            path: String(m.path ?? '').trim(),
+            dataset: String(m.dataset ?? '').trim(),
+          }))
+          .filter((m: any) => m.repo && m.dataset)
+      : undefined,
+    seafileSyncEnabled: typeof b?.seafileSyncEnabled === 'boolean' ? b.seafileSyncEnabled : undefined,
+    seafileSyncMinutes: Number.isFinite(Number(b?.seafileSyncMinutes))
+      ? Math.min(1440, Math.max(1, Math.round(Number(b.seafileSyncMinutes))))
+      : undefined,
+    seafileIncludeExts: typeof b?.seafileIncludeExts === 'string' ? b.seafileIncludeExts : undefined,
+    seafileMaxFileMb: Number.isFinite(Number(b?.seafileMaxFileMb))
+      ? Math.min(10240, Math.max(1, Math.round(Number(b.seafileMaxFileMb))))
+      : undefined,
+    seafileDedupByHash: typeof b?.seafileDedupByHash === 'boolean' ? b.seafileDedupByHash : undefined,
     mattermostChannelId: typeof b?.mattermostChannelId === 'string' ? b.mattermostChannelId.trim() : undefined,
     mattermostChannelName: typeof b?.mattermostChannelName === 'string' ? b.mattermostChannelName.trim() : undefined,
     gitCredentialUsername: typeof b?.gitCredentialUsername === 'string' ? b.gitCredentialUsername.trim() : undefined,
@@ -728,6 +752,19 @@ app.patch('/api/settings', async (c) => {
     b?.mattermostAutoReplyKeywords !== undefined
   ) {
     refreshMattermostBridge();
+  }
+  if (
+    b?.seafileUrl !== undefined ||
+    b?.seafileUsername !== undefined ||
+    b?.seafilePassword !== undefined ||
+    b?.seafileMappings !== undefined ||
+    b?.seafileSyncEnabled !== undefined ||
+    b?.seafileSyncMinutes !== undefined ||
+    b?.seafileIncludeExts !== undefined ||
+    b?.seafileMaxFileMb !== undefined ||
+    b?.seafileDedupByHash !== undefined
+  ) {
+    refreshSeafileSync();
   }
   resetBinaryCache();
   return c.json({ data: getSettings() });
@@ -1140,6 +1177,24 @@ app.post('/api/opencode/install', async (c) => {
 });
 
 app.get('/api/kb/status', async (c) => c.json({ data: await ragflowStatus() }));
+
+/* ---------- Seafile → RAGFlow 定时同步 ---------- */
+app.get('/api/seafile/status', (c) => c.json({ data: getSeafileStatus() }));
+app.post('/api/seafile/test', async (c) => {
+  const result = await testSeafileConnection();
+  return c.json({ data: result, error: result.error }, result.ok ? 200 : 400);
+});
+app.get('/api/seafile/repos', async (c) => {
+  try {
+    return c.json({ data: await seafileReposForUi() });
+  } catch (e) {
+    return c.json({ error: String((e as Error).message ?? e), data: [] }, 400);
+  }
+});
+app.post('/api/seafile/sync-now', (c) => {
+  const started = triggerSeafileSync('manual');
+  return c.json({ data: { started, status: getSeafileStatus() } }, started ? 202 : 409);
+});
 
 app.get('/api/kb/datasets', async (c) => {
   try {
@@ -2666,6 +2721,13 @@ const SERVICE_DOCS: Record<string, { role: string; purpose: string; what: string
     why: '模型不知道公司制度、规范和项目资料；接上知识库，S-BOT 的回答有依据、可追溯来源。',
     form: '远程 RAGFlow 服务（地址 + API Key），启用后注册 kb_search 工具；未配置时不启用。',
   },
+  seafile: {
+    role: '知识库资料源',
+    purpose: '资料源：把 Seafile 云盘文件增量同步进知识库',
+    what: '内网 Seafile 云盘客户端，按资料库/目录读取文档并推送到 RAGFlow 数据集。',
+    why: '团队资料持续更新在 Seafile 里，自动同步到 RAGFlow 后，智能体检索的内容才能保持最新，不用手工上传。',
+    form: 'Seafile API（只读专用账号）+ 定时增量同步：按内容哈希去重、解析状态轮询、只删除本程序管理的 RAGFlow 文档。',
+  },
   gitlab: {
     role: '代码协作',
     purpose: '代码协作：围绕真实仓库和 MR 工作',
@@ -2762,6 +2824,35 @@ app.get('/api/topology', async (c) => {
       address: s.ragflowBaseUrl || '未配置',
       meta: { configured: !!(s.ragflowBaseUrl && s.ragflowApiKey), datasets: rf?.datasets ?? s.ragflowEnabledKbs.length },
     }),
+    (() => {
+      const sf = getSeafileStatus();
+      const sfConfigured = sf.configured;
+      const sfStatus: 'online' | 'warn' | 'offline' = !sfConfigured
+        ? 'offline'
+        : (sf.enabled ? (sf.error ? 'warn' : 'online') : 'warn');
+      const last = sf.lastRun;
+      const detail = !sfConfigured
+        ? '未配置 Seafile 地址、账号或同步映射。'
+        : !sf.enabled
+          ? '已配置 Seafile，但未开启定时同步。'
+          : last
+            ? `最近同步：新增 ${last.added} / 更新 ${last.updated} / 删除 ${last.deleted} / 去重 ${last.deduped}${last.errors?.length ? ` · 最近错误：${last.errors[last.errors.length - 1]}` : ''}`
+            : '已启用定时同步，等待首次同步。';
+      return node({
+        id: 'seafile', name: 'Seafile 云盘', sub: 'FILE SOURCE', kind: 'data', status: sfStatus, icon: 'seafile',
+        detail,
+        address: s.seafileUrl || '未配置',
+        meta: {
+          configured: sfConfigured,
+          enabled: sf.enabled,
+          intervalMinutes: sf.intervalMinutes,
+          mappings: s.seafileMappings.length,
+          lastRun: last ?? null,
+          running: sf.running,
+          stats: sf.stats,
+        },
+      });
+    })(),
     node({
       id: 'gitlab', name: 'GitLab', sub: 'CODE / MR', kind: 'service',
       status: gitlabConfigured() ? 'online' : 'offline', icon: 'gitlab',
@@ -2827,6 +2918,9 @@ app.get('/api/topology', async (c) => {
 
   const data = {
     nodes,
+    relations: [
+      { from: 'seafile', to: 'ragflow', label: '文件同步', kind: 'sync' },
+    ],
     generatedAt: Date.now(),
     summary: {
       online: nodes.filter((n) => n.status === 'online').length,
@@ -7477,6 +7571,9 @@ ensureBrowserMcpStarted();
 
 // Mattermost 私聊同步 / 自动回复轮询
 startMattermostBridge();
+
+// Seafile → RAGFlow 定时增量同步
+startSeafileSync();
 
 /** 手动上报 / 查看上报状态（设置页用） */
 app.post('/api/sbot/report-now', async (c) => {

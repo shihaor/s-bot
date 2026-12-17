@@ -57,6 +57,9 @@ function Glyph({ icon }: { icon: string }) {
   if (icon === 'lan') {
     return <svg viewBox="0 0 24 24" {...common}><circle cx="12" cy="12" r="2.2" /><circle cx="4" cy="6" r="1.8" /><circle cx="20" cy="6" r="1.8" /><circle cx="4" cy="18" r="1.8" /><circle cx="20" cy="18" r="1.8" /><path d="m5.6 7.2 4.6 3.6m8.2-3.6-4.6 3.6M5.6 16.8l4.6-3.6m8.2 3.6-4.6-3.6" /></svg>;
   }
+  if (icon === 'seafile') {
+    return <svg viewBox="0 0 24 24" {...common}><path d="M7 18h10a4 4 0 0 0 .6-7.96A6 6 0 0 0 6 9.5 4.5 4.5 0 0 0 7 18z" /><path d="M12 11v5m-2.2-2.2L12 16l2.2-2.2" /></svg>;
+  }
   return <svg viewBox="0 0 24 24" {...common}><path d="M12 2.6 14.5 9l6.5 2.4-6.5 2.4L12 20.4 9.5 13.8 3 11.4 9.5 9z" /><circle cx="12" cy="11.4" r="1.8" /></svg>;
 }
 
@@ -203,7 +206,7 @@ export function ModelTopology({
   const directionOf = (n: TopologyNode): 'in' | 'out' | 'both' => {
     if (n.id === 'lan') return 'both';
     if (n.kind === 'model') return 'in';
-    if (['ragflow', 'gitlab', 'mattermost', 'center'].includes(n.id)) return 'in';
+    if (['ragflow', 'gitlab', 'mattermost', 'center', 'seafile'].includes(n.id)) return 'in';
     return 'out';
   };
 
@@ -275,11 +278,14 @@ export function ModelTopology({
       <div className="topo-layout">
         <div className="topo-canvas" ref={canvasRef} onClick={(e) => { if (e.target === e.currentTarget) setSelectedId(null); }}>
           <div className="topo-grid" />
-          <div className="topo-hint">拖拽节点可调整位置 · 悬浮看摘要 · 点击看详情；光带方向：模型/数据服务 → 客户端，工具类由客户端发起</div>
+          <div className="topo-hint">拖拽节点可调整位置 · 悬浮看摘要 · 点击看详情；光带方向：模型/数据服务 → 客户端，工具类由客户端发起；绿色连线为 Seafile → RAGFlow 文件同步</div>
           <svg className="topo-links" width={size.w} height={size.h}>
             <defs>
               <marker id="topo-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
                 <path d="M 0 0 L 10 5 L 0 10 z" fill="#7fb6e8" />
+              </marker>
+              <marker id="topo-rel-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                <path d="M 0 0 L 10 5 L 0 10 z" fill="#3ddc97" />
               </marker>
             </defs>
             {client && pos.client && visible.filter((n) => n.id !== 'client').map((n) => {
@@ -301,6 +307,28 @@ export function ModelTopology({
                   />
                   {n.status === 'online' && <path className={`topo-flow ${dir}${dim}`} d={main} />}
                   {dir === 'both' && <path className={`topo-edge ${n.status} in${dim}`} d={back} />}
+                </g>
+              );
+            })}
+            {(data?.relations ?? []).map((rel, i) => {
+              const a = pos[rel.from];
+              const b = pos[rel.to];
+              if (!a || !b) return null;
+              if (!visible.some((n) => n.id === rel.from) || !visible.some((n) => n.id === rel.to)) return null;
+              const dx = b.x - a.x;
+              const dy = b.y - a.y;
+              const len = Math.hypot(dx, dy) || 1;
+              const off = Math.min(60, len * 0.18);
+              const cx = (a.x + b.x) / 2 - (dy / len) * off;
+              const cy = (a.y + b.y) / 2 + (dx / len) * off;
+              const path = `M ${a.x} ${a.y} Q ${cx} ${cy} ${b.x} ${b.y}`;
+              const lx = (a.x + 2 * cx + b.x) / 4;
+              const ly = (a.y + 2 * cy + b.y) / 4;
+              return (
+                <g key={`rel-${i}`} className="topo-relation">
+                  <path className="topo-edge relation" d={path} markerEnd="url(#topo-rel-arrow)" />
+                  <path className="topo-flow relation" d={path} />
+                  <text className="topo-rel-label" x={lx} y={ly - 8} textAnchor="middle">{rel.label ?? '关联'}</text>
                 </g>
               );
             })}

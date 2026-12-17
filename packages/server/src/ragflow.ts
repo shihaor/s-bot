@@ -163,17 +163,60 @@ function mapDocument(d: any): RfDocument {
 }
 
 export async function listDocuments(datasetId: string): Promise<RfDocument[]> {
-  const json = await rf(
-    `/api/v1/datasets/${encodeURIComponent(datasetId)}/documents?page=1&page_size=100&orderby=create_time&desc=true`,
-    {},
-    15000,
-  );
-  const docs: any[] = Array.isArray(json?.data?.docs)
-    ? json.data.docs
-    : Array.isArray(json?.data)
-      ? json.data
-      : [];
-  return docs.map(mapDocument).filter((d: RfDocument) => d.id);
+  const all: RfDocument[] = [];
+  for (let page = 1; page <= 100; page++) {
+    const json = await rf(
+      `/api/v1/datasets/${encodeURIComponent(datasetId)}/documents?page=${page}&page_size=100&orderby=create_time&desc=true`,
+      {},
+      15000,
+    );
+    const docs: any[] = Array.isArray(json?.data?.docs)
+      ? json.data.docs
+      : Array.isArray(json?.data)
+        ? json.data
+        : [];
+    const mapped = docs.map(mapDocument).filter((d: RfDocument) => d.id);
+    all.push(...mapped);
+    const total = Number(json?.data?.total ?? json?.total ?? NaN);
+    if (mapped.length < 100 || (Number.isFinite(total) && all.length >= total)) break;
+  }
+  return all;
+}
+
+/** Seafile 同步用：上传单个文件并触发解析；解析触发失败不丢 docId（返回 parseError 供后续重试/记录） */
+export async function uploadDocumentForSync(
+  datasetId: string,
+  docName: string,
+  buffer: Buffer,
+  mime = 'application/octet-stream',
+): Promise<{ doc: RfDocument; parseError?: string }> {
+  const { baseUrl, apiKey } = ragflowConfig();
+  const form = new FormData();
+  form.append('file', new Blob([new Uint8Array(buffer)], { type: mime }), docName);
+  const res = await fetch(`${baseUrl}/api/v1/datasets/${encodeURIComponent(datasetId)}/documents`, {
+    method: 'POST',
+    headers: apiKey ? { authorization: `Bearer ${apiKey}` } : {},
+    body: form,
+    signal: AbortSignal.timeout(300000),
+  });
+  const text = await res.text();
+  let json: any = null;
+  try {
+    json = text ? JSON.parse(text) : {};
+  } catch {
+    throw new Error(`RAGFlow 返回了非 JSON（HTTP ${res.status}）`);
+  }
+  if (!res.ok) throw new Error(json?.message ?? `RAGFlow HTTP ${res.status}`);
+  if (json?.code !== undefined && json.code !== 0) throw new Error(json?.message ?? `RAGFlow code ${json.code}`);
+  const docs: RfDocument[] = (Array.isArray(json?.data) ? json.data : []).map(mapDocument).filter((d: RfDocument) => d.id);
+  if (!docs.length) throw new Error('RAGFlow 上传成功但未返回文档 id');
+  let parseError: string | undefined;
+  try {
+    await parseDocuments(datasetId, [docs[0]!.id]);
+  } catch (e) {
+    parseError = String((e as Error)?.message ?? e);
+  }
+  return { doc: docs[0]!, parseError };
 }
 
 /** 上传文件（multipart），上传成功后立刻触发解析 */

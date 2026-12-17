@@ -1318,6 +1318,16 @@ export function deleteServer(id: string): void {
 
 /* ---------- 设置 ---------- */
 
+export interface SeafileMapping {
+  id: string;
+  /** Seafile 资料库：repo_id 或资料库名称 */
+  repo: string;
+  /** Seafile 目录路径，空或 / 表示整个资料库 */
+  path: string;
+  /** RAGFlow 数据集名称 */
+  dataset: string;
+}
+
 export interface AppSettings {
   baseUrl: string;
   apiKey: string;
@@ -1342,6 +1352,16 @@ export interface AppSettings {
   mattermostAutoReplyAllowList: string;
   /** 触发自动回复的关键词（逗号/换行分隔） */
   mattermostAutoReplyKeywords: string;
+  /** Seafile 同步到 RAGFlow 的配置 */
+  seafileUrl: string;
+  seafileUsername: string;
+  seafilePassword: string;
+  seafileMappings: SeafileMapping[];
+  seafileSyncEnabled: boolean;
+  seafileSyncMinutes: number;
+  seafileIncludeExts: string;
+  seafileMaxFileMb: number;
+  seafileDedupByHash: boolean;
   /** 默认转发频道（Mattermost channel id / 名称，方便下次直接发送） */
   mattermostChannelId: string;
   mattermostChannelName: string;
@@ -1420,6 +1440,22 @@ export function getSettings(): AppSettings {
     const parsed = JSON.parse(map.sbot_shared_skills ?? '[]');
     if (Array.isArray(parsed)) sharedSkills = parsed.map(String);
   } catch { /* ignore */ }
+  let seafileMappings: SeafileMapping[] = [];
+  try {
+    const parsed = JSON.parse(map.seafile_mappings ?? '[]');
+    if (Array.isArray(parsed)) {
+      seafileMappings = parsed
+        .filter((x) => x && typeof x === 'object')
+        .map((x) => ({
+          id: String((x as any).id ?? ''),
+          repo: String((x as any).repo ?? ''),
+          path: String((x as any).path ?? ''),
+          dataset: String((x as any).dataset ?? ''),
+        }))
+        .filter((x) => x.repo && x.dataset);
+    }
+  } catch { /* ignore */ }
+  const seafileMinutesRaw = Number(map.seafile_sync_minutes ?? '30');
   return {
     baseUrl: map.llm_base_url ?? process.env.LLM_BASE_URL ?? '',
     apiKey: map.llm_api_key ?? process.env.LLM_API_KEY ?? '',
@@ -1442,6 +1478,17 @@ export function getSettings(): AppSettings {
     mattermostAutoReplyPersona: map.mattermost_auto_reply_persona ?? '',
     mattermostAutoReplyAllowList: map.mattermost_auto_reply_allowlist ?? '',
     mattermostAutoReplyKeywords: map.mattermost_auto_reply_keywords ?? '',
+    seafileUrl: map.seafile_url ?? process.env.SEAFILE_URL ?? '',
+    seafileUsername: map.seafile_username ?? process.env.SEAFILE_USERNAME ?? '',
+    seafilePassword: map.seafile_password ?? process.env.SEAFILE_PASSWORD ?? '',
+    seafileMappings,
+    seafileSyncEnabled: map.seafile_sync_enabled === '1' || map.seafile_sync_enabled === 'true',
+    seafileSyncMinutes: Number.isFinite(seafileMinutesRaw) && seafileMinutesRaw >= 1 ? Math.min(1440, Math.round(seafileMinutesRaw)) : 30,
+    seafileIncludeExts: map.seafile_include_exts ?? 'pdf,docx,doc,xlsx,xls,pptx,ppt,md,txt,html,htm',
+    seafileMaxFileMb: Math.max(1, Number(map.seafile_max_file_mb ?? '100') || 100),
+    seafileDedupByHash: map.seafile_dedup_by_hash === undefined
+      ? true
+      : (map.seafile_dedup_by_hash === '1' || map.seafile_dedup_by_hash === 'true'),
     mattermostChannelId: map.mattermost_channel_id ?? '',
     mattermostChannelName: map.mattermost_channel_name ?? '',
     gitCredentialUsername: map.git_credential_username ?? '',
@@ -1482,6 +1529,15 @@ export function saveSettings(next: Partial<AppSettings>): void {
   if (next.mattermostAutoReplyPersona !== undefined) stmt.run('mattermost_auto_reply_persona', next.mattermostAutoReplyPersona);
   if (next.mattermostAutoReplyAllowList !== undefined) stmt.run('mattermost_auto_reply_allowlist', next.mattermostAutoReplyAllowList);
   if (next.mattermostAutoReplyKeywords !== undefined) stmt.run('mattermost_auto_reply_keywords', next.mattermostAutoReplyKeywords);
+  if (next.seafileUrl !== undefined) stmt.run('seafile_url', next.seafileUrl);
+  if (next.seafileUsername !== undefined) stmt.run('seafile_username', next.seafileUsername);
+  if (next.seafilePassword !== undefined) stmt.run('seafile_password', next.seafilePassword);
+  if (next.seafileMappings !== undefined) stmt.run('seafile_mappings', JSON.stringify(next.seafileMappings));
+  if (next.seafileSyncEnabled !== undefined) stmt.run('seafile_sync_enabled', next.seafileSyncEnabled ? '1' : '0');
+  if (next.seafileSyncMinutes !== undefined) stmt.run('seafile_sync_minutes', String(next.seafileSyncMinutes));
+  if (next.seafileIncludeExts !== undefined) stmt.run('seafile_include_exts', next.seafileIncludeExts);
+  if (next.seafileMaxFileMb !== undefined) stmt.run('seafile_max_file_mb', String(next.seafileMaxFileMb));
+  if (next.seafileDedupByHash !== undefined) stmt.run('seafile_dedup_by_hash', next.seafileDedupByHash ? '1' : '0');
   if (next.mattermostChannelId !== undefined) stmt.run('mattermost_channel_id', next.mattermostChannelId);
   if (next.mattermostChannelName !== undefined) stmt.run('mattermost_channel_name', next.mattermostChannelName);
   if (next.gitCredentialUsername !== undefined) stmt.run('git_credential_username', next.gitCredentialUsername);
