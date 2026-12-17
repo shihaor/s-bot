@@ -1,7 +1,7 @@
 {
   "name": "s-bot",
   "private": true,
-  "version": "0.2.55",
+  "version": "0.2.56",
   "license": "AGPL-3.0",
   "type": "module",
   "workspaces": [
