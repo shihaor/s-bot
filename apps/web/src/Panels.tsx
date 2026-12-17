@@ -1,8 +1,8 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { Agent, Conversation, GroupWorkflow, HandoffPackage, Message, ModelInfo, Task } from '@sbot/shared';
-import type { AgentCoachDraft, GlobalSearchResult } from './api';
+import type { AgentCoachDraft, CenterProject, GlobalSearchResult, TaskSuggestion } from './api';
 import AgentCoach from './AgentCoach';
-import { exportConversation as exportConversationApi, previewGroupWorkflow, searchAll } from './api';
+import { exportConversation as exportConversationApi, fetchCenterProjects, previewGroupWorkflow, searchAll } from './api';
 import WorkflowEditor from './WorkflowEditor';
 import WorkflowCoach from './WorkflowCoach';
 import { Markdown } from './markdown';
@@ -482,6 +482,180 @@ export function ShareDialog({
             转发到 Mattermost
           </button>
           <button className="btn" onClick={onClose}>关闭</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** 检测到可生成任务时的弹窗：确认任务信息、选择/新建技术组件中心项目并登记 */
+export function TaskSuggestionDialog({
+  suggestion,
+  conversationTitle,
+  onClose,
+  onGenerate,
+}: {
+  suggestion: TaskSuggestion;
+  conversationTitle: string;
+  onClose: () => void;
+  onGenerate: (input: {
+    title: string;
+    description: string;
+    priority: 'high' | 'mid' | 'low';
+    projectId: string | null;
+    projectTitle: string;
+    registerCenter: boolean;
+  }) => Promise<void>;
+}) {
+  const [title, setTitle] = useState(suggestion.title);
+  const [description, setDescription] = useState(suggestion.description);
+  const [priority, setPriority] = useState<'high' | 'mid' | 'low'>(suggestion.priority);
+  const [projects, setProjects] = useState<CenterProject[]>([]);
+  const [projectsLoading, setProjectsLoading] = useState(true);
+  const [centerAvailable, setCenterAvailable] = useState(true);
+  const [centerError, setCenterError] = useState('');
+  const [registerCenter, setRegisterCenter] = useState(true);
+  const [projectId, setProjectId] = useState('');
+  const [newProject, setNewProject] = useState(suggestion.project || '');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    let cancelled = false;
+    setProjectsLoading(true);
+    setCenterError('');
+    void fetchCenterProjects()
+      .then((list) => {
+        if (cancelled) return;
+        setProjects(list);
+        setCenterAvailable(true);
+        const sug = (suggestion.project || '').trim();
+        const match = sug ? list.find((p) => p.title.trim().toLowerCase() === sug.toLowerCase()) : undefined;
+        if (match) {
+          setProjectId(match.id);
+          setNewProject('');
+        } else if (sug) {
+          setProjectId('__new__');
+          setNewProject(sug);
+        } else if (list.length) {
+          setProjectId(list[0]!.id);
+          setNewProject('');
+        } else {
+          setProjectId('__new__');
+          setNewProject('');
+        }
+        setRegisterCenter(true);
+      })
+      .catch((e) => {
+        if (cancelled) return;
+        setCenterAvailable(false);
+        setRegisterCenter(false);
+        setCenterError(String((e as Error)?.message ?? e));
+      })
+      .finally(() => {
+        if (!cancelled) setProjectsLoading(false);
+      });
+    return () => { cancelled = true; };
+  }, [suggestion]);
+
+  const needProject = registerCenter && centerAvailable;
+
+  async function submit() {
+    const t = title.trim();
+    if (!t) { setError('任务标题不能为空'); return; }
+    let pid: string | null = null;
+    let ptitle = '';
+    if (needProject) {
+      if (projectId === '__new__') {
+        ptitle = newProject.trim();
+        if (!ptitle) { setError('请填写新项目名称'); return; }
+      } else {
+        if (!projectId) { setError('请选择现有项目，或选择新建项目'); return; }
+        const p = projects.find((x) => x.id === projectId);
+        pid = projectId;
+        ptitle = p?.title ?? '';
+      }
+    }
+    setBusy(true);
+    setError('');
+    try {
+      await onGenerate({
+        title: t,
+        description: description.trim(),
+        priority,
+        projectId: pid,
+        projectTitle: ptitle,
+        registerCenter: needProject,
+      });
+    } catch (e) {
+      setError(String((e as Error)?.message ?? e));
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="overlay" onMouseDown={(e) => { if (e.target === e.currentTarget && !busy) onClose(); }}>
+      <div className="sheet task-suggest-sheet">
+        <div className="sheet-head">
+          <h3>检测到可以生成任务</h3>
+          <p>「{conversationTitle}」这次执行过程可以沉淀为任务，确认后加入 S-BOT 任务列表，并可同步登记到技术组件中心（用于日报/周报）。</p>
+        </div>
+        <div className="sheet-body">
+          <label className="field"><span>任务标题 <i className="req">*</i></span>
+            <input className="input" value={title} onChange={(e) => { setTitle(e.target.value); setError(''); }} placeholder="任务标题" autoFocus />
+          </label>
+          <label className="field"><span>任务详情</span>
+            <textarea className="input" rows={4} value={description} onChange={(e) => setDescription(e.target.value)} placeholder="背景、要做的事、产出或验收点" />
+          </label>
+          <div className="field" style={{ marginBottom: 4 }}><span>优先级</span>
+            <div className="seg" style={{ width: 'fit-content' }}>
+              {([['high', '高'], ['mid', '中'], ['low', '低']] as const).map(([k, n]) => (
+                <button key={k} type="button" className={priority === k ? 'on' : ''} onClick={() => setPriority(k)}>{n}</button>
+              ))}
+            </div>
+          </div>
+
+          <div className="task-suggest-center">
+            <label className="mm-toggle">
+              <input
+                type="checkbox"
+                checked={registerCenter}
+                disabled={!centerAvailable || projectsLoading}
+                onChange={(e) => setRegisterCenter(e.target.checked)}
+              />
+              登记到技术组件中心（便于生成日报和周报）
+            </label>
+            {projectsLoading && <div className="sub" style={{ margin: '6px 0 0' }}>正在读取技术组件中心项目列表…</div>}
+            {!centerAvailable && !projectsLoading && (
+              <div className="sf-missing-hint" style={{ marginTop: 6 }}>
+                未登录 Mattermost 或技术组件中心不可用，不会登录中心；生成的任务只保存在 S-BOT。
+                {centerError ? `（${centerError}）` : ''}
+              </div>
+            )}
+            {needProject && !projectsLoading && (
+              <div className="task-suggest-project">
+                <label className="field"><span>所属项目 <i className="req">*</i></span>
+                  <select className="input" value={projectId} onChange={(e) => { setProjectId(e.target.value); setError(''); }}>
+                    <option value="">请选择项目</option>
+                    {projects.map((p) => <option key={p.id} value={p.id}>{p.title}</option>)}
+                    <option value="__new__">＋ 新建项目…</option>
+                  </select>
+                </label>
+                {projectId === '__new__' && (
+                  <label className="field" style={{ marginTop: 8 }}><span>新项目名称 <i className="req">*</i></span>
+                    <input className="input" value={newProject} onChange={(e) => { setNewProject(e.target.value); setError(''); }} placeholder="输入新项目名称" />
+                  </label>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+        <div className="sheet-foot">
+          {error && <span className="foot-error">{error}</span>}
+          <button className="btn" disabled={busy} onClick={onClose}>暂不生成</button>
+          <button className="btn primary" disabled={busy || projectsLoading} onClick={() => void submit()}>
+            {busy ? '生成中…' : needProject ? '生成任务并登记中心' : '生成任务'}
+          </button>
         </div>
       </div>
     </div>

@@ -2359,3 +2359,8 @@ html { transition: background-color 0.16s ease, color 0.16s ease; }
 .share-sheet { width: 720px; }
 .share-preview { margin: 0; padding: 12px 14px; max-height: 46vh; overflow: auto; border-radius: 10px; border: 1px solid var(--border-soft); background: var(--bg-soft); color: var(--text-dim); font-size: 12px; line-height: 1.65; white-space: pre-wrap; word-break: break-word; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; }
 .share-empty { padding: 24px 0; text-align: center; color: var(--text-faint); font-size: 12px; }
+
+/* 任务建议弹窗 */
+.task-suggest-sheet { width: 620px; }
+.task-suggest-center { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--border-soft); }
+.task-suggest-project { margin-top: 10px; }

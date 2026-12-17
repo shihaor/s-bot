@@ -135,7 +135,7 @@ import {
 } from './opencode.js';
 import { createDataset, deleteDatasets, deleteDocuments, kbNameOf, listChunks, listDatasets, listDocuments, ragflowStatus, retrieve, updateChunk, uploadDocuments } from './ragflow.js';
 import { getLanIdentity, getLanPeers, registerPeer, setLanIdentity, setLanPaused, setLanPort } from './lan.js';
-import { reporterStatus, reportToCenter, startReporter } from './sbotCenter.js';
+import { getCenterStatus, listCenterProjects, registerCenterTask, reporterStatus, reportToCenter, startReporter } from './sbotCenter.js';
 import { browserToolkitInfo, ensureBrowserMcpStarted, openBrowserDir } from './browserMcp.js';
 import { browserKitInstallState, browserKitStatus, installBrowserKit } from './browserKit.js';
 import { ensureGitBaseline, listDir, listTree, originalFile, readWorkspaceFile, refreshGitBaseline, safeRel, searchFiles, workspaceChanges } from './workspace.js';
@@ -3834,6 +3834,87 @@ app.post('/api/tasks', async (c) => {
   });
   broadcast('task', task, task.conversationId ?? undefined);
   return c.json({ data: task }, 201);
+});
+
+/* ---------- 技术组件中心：按当前 Mattermost 身份读取项目 / 登记任务 ---------- */
+app.get('/api/center/status', async (c) => c.json({ data: await getCenterStatus() }));
+app.get('/api/center/projects', async (c) => {
+  const q = String(c.req.query('q') ?? '');
+  try {
+    return c.json({ data: await listCenterProjects(q) });
+  } catch (e) {
+    return c.json({ error: String((e as Error)?.message ?? e), data: [] }, 400);
+  }
+});
+app.post('/api/center/tasks', async (c) => {
+  const b = await c.req.json().catch(() => ({} as any));
+  try {
+    const data = await registerCenterTask({
+      projectId: b?.projectId ? String(b.projectId) : null,
+      projectTitle: typeof b?.projectTitle === 'string' ? b.projectTitle : '',
+      taskName: String(b?.taskName ?? b?.title ?? ''),
+      describe: String(b?.describe ?? b?.description ?? ''),
+      priority: ['high', 'mid', 'low'].includes(b?.priority) ? b.priority : 'mid',
+    });
+    return c.json({ data });
+  } catch (e) {
+    return c.json({ error: String((e as Error)?.message ?? e) }, 400);
+  }
+});
+
+/** 从最近一段对话里识别是否产生了可登记的任务，给出任务草稿 */
+async function suggestTaskFromConversation(conversationId: string): Promise<{
+  title: string;
+  description: string;
+  priority: 'high' | 'mid' | 'low';
+  project: string;
+} | null> {
+  if (!getConversation(conversationId)) return null;
+  const msgs = listMessages(conversationId, 16)
+    .filter((m) => m.status === 'done' && (m.authorType === 'user' || m.authorType === 'human' || m.authorType === 'agent') && m.text.trim());
+  if (msgs.length < 2) return null;
+  const last = msgs.slice(-10);
+  const transcript = last.map((m) => {
+    const who = m.authorType === 'agent'
+      ? (m.authorName || '智能体')
+      : (m.authorType === 'user' ? '用户' : (m.authorName || '同事'));
+    return `${who}：${m.text.replace(/\s+/g, ' ').trim().slice(0, 1200)}`;
+  }).join('\n');
+  const system = [
+    '你是任务识别助手。根据下面最近一段对话，判断这次执行过程是否产生了值得登记和跟踪的任务。',
+    '适合生成任务的情况：有明确要做/已做的事项、开发/修改/交付物、需要跟进的问题、调研/整理/评审结论落地等。',
+    '不适合的情况：寒暄、简单问答、纯解释概念、确认收到、没有行动项的闲聊。',
+    '只输出一个 JSON 对象，不要输出其他文字，格式：',
+    '{"is_task":true,"title":"20字以内的任务标题","description":"任务描述：背景、要做的事/已完成内容、产出或验收点，120字以内","priority":"high|mid|low","project":"从对话推断出的项目名称，没有就空字符串"}',
+    '如果不适合生成任务，输出：{"is_task":false}',
+  ].join('\n');
+  try {
+    const reply = await coachReply(system, [{ role: 'user', content: transcript }], { temperature: 0.2, maxTokens: 500 });
+    const raw = String(reply ?? '').match(/\{[\s\S]*\}/);
+    if (!raw) return null;
+    const json = JSON.parse(raw[0]) as Record<string, unknown>;
+    if (json?.is_task !== true) return null;
+    const title = String(json.title ?? '').trim().slice(0, 80);
+    if (!title) return null;
+    return {
+      title,
+      description: String(json.description ?? '').trim().slice(0, 1000),
+      priority: (['high', 'mid', 'low'].includes(String(json.priority)) ? json.priority : 'mid') as 'high' | 'mid' | 'low',
+      project: String(json.project ?? '').trim().slice(0, 80),
+    };
+  } catch {
+    return null;
+  }
+}
+
+app.get('/api/conversations/:id/task-suggestion', async (c) => {
+  const id = c.req.param('id');
+  if (!getConversation(id)) return c.json({ error: 'conversation not found' }, 404);
+  try {
+    return c.json({ data: { suggestion: await suggestTaskFromConversation(id) } });
+  } catch {
+    return c.json({ data: { suggestion: null } });
+  }
 });
 
 app.patch('/api/tasks/:id', async (c) => {

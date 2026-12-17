@@ -1000,6 +1000,7 @@ export async function createTask(input: {
   title: string;
   description?: string;
   conversationId?: string | null;
+  creatorName?: string;
   priority?: 'high' | 'mid' | 'low';
   assigneeId?: string | null;
 }): Promise<Task> {
@@ -1011,6 +1012,59 @@ export async function createTask(input: {
   if (!res.ok) throw new Error('创建任务失败');
   const r = (await res.json()) as { data: Task };
   return r.data;
+}
+
+/* ---------- 任务建议 & 技术组件中心 ---------- */
+
+export interface TaskSuggestion {
+  title: string;
+  description: string;
+  priority: 'high' | 'mid' | 'low';
+  project: string;
+}
+
+export async function fetchTaskSuggestion(conversationId: string): Promise<TaskSuggestion | null> {
+  const r = await getJson<{ data?: { suggestion?: TaskSuggestion | null } }>(
+    `/api/conversations/${encodeURIComponent(conversationId)}/task-suggestion`,
+  );
+  return r.data?.suggestion ?? null;
+}
+
+export interface CenterProject {
+  id: string;
+  title: string;
+  describe: string;
+}
+
+export async function fetchCenterProjects(q = ''): Promise<CenterProject[]> {
+  const res = await apiFetch(`/api/center/projects${q ? `?q=${encodeURIComponent(q)}` : ''}`);
+  const body = (await res.json().catch(() => ({}))) as { data?: CenterProject[]; error?: string };
+  if (!res.ok) throw new Error(body.error || `读取技术组件中心项目失败（${res.status}）`);
+  return body.data ?? [];
+}
+
+export interface RegisterCenterTaskResult {
+  projectId: string;
+  projectTitle: string;
+  taskId: string;
+  createdProject: boolean;
+}
+
+export async function registerCenterTask(input: {
+  projectId?: string | null;
+  projectTitle?: string;
+  taskName: string;
+  describe?: string;
+  priority?: 'high' | 'mid' | 'low';
+}): Promise<RegisterCenterTaskResult> {
+  const res = await apiFetch('/api/center/tasks', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(input),
+  });
+  const body = (await res.json().catch(() => ({}))) as { data?: RegisterCenterTaskResult; error?: string };
+  if (!res.ok || !body.data) throw new Error(body.error || `登记技术组件中心失败（${res.status}）`);
+  return body.data;
 }
 
 export async function updateTask(

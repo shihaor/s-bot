@@ -32,6 +32,9 @@ import {
   fetchWorkspaceFile,
   type WorkspaceEntry,
   searchAll as searchAllApi,
+  fetchTaskSuggestion,
+  registerCenterTask,
+  type TaskSuggestion,
   parseGitRemotePath,
   fetchLanPeers,
   fetchMessages,
@@ -124,6 +127,7 @@ import {
   GlobalSearchDialog,
   ShareDialog,
   TaskDialog,
+  TaskSuggestionDialog,
   UpdateDialog,
   WorkflowApprovalDialog,
   type MenuItem,
@@ -813,6 +817,10 @@ export default function App() {
   const [kbs, setKbs] = useState<KbDataset[]>([]);
   const [tasks, setTasks] = useState<Task[]>([]);
   const [taskDialog, setTaskDialog] = useState<{ task: Task | null } | null>(null);
+  /** 检测到本次执行过程可以生成任务时的建议弹窗 */
+  const [taskSuggestion, setTaskSuggestion] = useState<{ convId: string; suggestion: TaskSuggestion } | null>(null);
+  const taskSuggestionRef = useRef<{ convId: string; suggestion: TaskSuggestion } | null>(null);
+  const taskSuggestionSeenRef = useRef<Set<string>>(new Set());
   const [chatTasksOpen, setChatTasksOpen] = useState(false);
   /** 实验室：新建任务成功后 +1，触发“进门领任务”动画 */
   const [labTaskSignal, setLabTaskSignal] = useState(0);
@@ -2239,6 +2247,65 @@ export default function App() {
     }
   }
 
+  /** 一轮执行结束后调用后端识别是否产生了可登记任务；有则在当前会话弹出确认窗 */
+  async function maybeSuggestTask(convId: string, messageId: string) {
+    if (!messageId || taskSuggestionSeenRef.current.has(messageId)) return;
+    if (activeIdRef.current !== convId || runningIdsRef.current.has(convId)) return;
+    if (taskSuggestionRef.current) return;
+    taskSuggestionSeenRef.current.add(messageId);
+    try {
+      const sug = await fetchTaskSuggestion(convId);
+      if (!sug?.title) return;
+      if (activeIdRef.current !== convId || runningIdsRef.current.has(convId) || taskSuggestionRef.current) return;
+      const next = { convId, suggestion: sug };
+      taskSuggestionRef.current = next;
+      setTaskSuggestion(next);
+    } catch { /* 识别失败忽略，不影响聊天 */ }
+  }
+
+  /** 用户确认任务建议：生成本地任务，并按选择登记到技术组件中心 */
+  async function createSuggestedTask(input: {
+    title: string;
+    description: string;
+    priority: 'high' | 'mid' | 'low';
+    projectId: string | null;
+    projectTitle: string;
+    registerCenter: boolean;
+  }) {
+    const cur = taskSuggestionRef.current;
+    if (!cur) return;
+    const convId = cur.convId;
+    const creatorName = (profile.name && profile.name !== '未知') ? profile.name : (user?.name ?? '未知');
+    const task = await createTaskApi({
+      title: input.title,
+      description: input.description,
+      conversationId: convId,
+      creatorName,
+      priority: input.priority,
+      assigneeId: null,
+    });
+    await refreshTasks();
+    let centerNote = '';
+    if (input.registerCenter) {
+      try {
+        const r = await registerCenterTask({
+          projectId: input.projectId,
+          projectTitle: input.projectTitle,
+          taskName: input.title,
+          describe: input.description,
+          priority: input.priority,
+        });
+        centerNote = `，已登记到技术组件中心项目「${r.projectTitle}」`;
+      } catch (e) {
+        centerNote = `；登记技术组件中心失败：${String((e as Error)?.message ?? e)}`;
+      }
+    }
+    taskSuggestionRef.current = null;
+    setTaskSuggestion(null);
+    setLabTaskSignal((n) => n + 1);
+    showToast(`已生成任务「${task.title}」${centerNote}`);
+  }
+
   /** 对话式创建出来的草案 → 真正生成智能体 */
   async function createAgentFromDraft(draft: AgentCoachDraft): Promise<Agent | null> {
     try {
@@ -3523,6 +3590,7 @@ export default function App() {
 
     const controller = new AbortController();
     if (!isSteer) abortMap.current.set(runConv, controller);
+    let lastFinishedId = '';
 
     try {
       await sendMessage(
@@ -3633,6 +3701,7 @@ export default function App() {
             markRunning(runConv, false);
             showToast(`执行失败：${String(e.error ?? '未知错误')}`);
           } else if (e.type === 'message.end') {
+            lastFinishedId = e.savedId;
             clearStreaming(runConv);
             const who = agents.find((a) => a.id === e.agentId)?.name ?? '智能体';
             const where = conversations.find((c) => c.id === runConv)?.title ?? 'S-BOT';
@@ -3687,6 +3756,10 @@ export default function App() {
         if (next) {
           updateQueue(runConv, (list) => list.slice(1));
           void sendPrepared(runConv, next.text, next.parts, false);
+        } else if (lastFinishedId && !controller.signal.aborted) {
+          // 这一轮正常结束：检测对话过程是否产生了可以登记的任务
+          const finishedId = lastFinishedId;
+          window.setTimeout(() => { void maybeSuggestTask(runConv, finishedId); }, 700);
         }
       }
       refreshConversations();
@@ -5402,6 +5475,17 @@ export default function App() {
           agents={agents}
           onCancel={() => setNewGroupOpen(false)}
           onCreate={(title, ids, graph, mode) => void handleCreateGroup(title, ids, graph, mode)}
+        />
+      )}
+      {taskSuggestion && (
+        <TaskSuggestionDialog
+          suggestion={taskSuggestion.suggestion}
+          conversationTitle={conversations.find((c) => c.id === taskSuggestion.convId)?.title ?? '当前会话'}
+          onClose={() => {
+            taskSuggestionRef.current = null;
+            setTaskSuggestion(null);
+          }}
+          onGenerate={createSuggestedTask}
         />
       )}
       {taskDialog && (

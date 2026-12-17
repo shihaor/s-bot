@@ -2,6 +2,7 @@ import { networkInterfaces } from 'node:os';
 import { getSettings, getOrCreateInstanceId, listAgents, listTasks, getAgent, getConversation, listModels } from './repo.js';
 import { getLanIdentity } from './lan.js';
 import { readLocalSkills } from './opencode.js';
+import { latestMattermostSession } from './mattermostAuth.js';
 
 /**
  * 把本机 S-BOT 的信息上报给服务端（技术组件中心 /item/sbot/report）：
@@ -56,6 +57,236 @@ export interface ReportResult {
   updated?: boolean;
 }
 
+/* ---------- 技术组件中心登录（Mattermost SSO 换取中心会话） ---------- */
+
+interface CenterSession {
+  mmUserId: string;
+  cookie: string;
+  userId: string;
+  account: string;
+  realName: string;
+  roleName: string;
+  loggedInAt: number;
+}
+
+let centerSession: CenterSession | null = null;
+let centerLastError = '';
+
+function idValue(v: string): string | number {
+  return /^\d+$/.test(v) ? Number(v) : v;
+}
+
+function centerUserId(): string | number | null {
+  if (!centerSession?.userId) return null;
+  return idValue(centerSession.userId);
+}
+
+/**
+ * 用当前 Mattermost 单点登录身份换取技术组件中心会话：
+ * POST {center}/login/inByMethod  { account: mattermostId, loginMethod: "mattermostSSOLogin" }
+ * 响应头 Set-Cookie 里的 CSRF_TOKEN 作为后续请求的 Cookie。
+ * 没有登录 Mattermost 时不调用中心登录。
+ */
+export async function ensureCenterSession(force = false): Promise<CenterSession> {
+  const mm = latestMattermostSession();
+  if (!mm) {
+    centerLastError = '请先使用 Mattermost 单点登录，再连接技术组件中心';
+    throw new Error(centerLastError);
+  }
+  if (!force && centerSession && centerSession.mmUserId === mm.mmUserId) return centerSession;
+  const base = normalizeCenterBase(getSettings().sbotCenterUrl ?? '');
+  const accounts = [...new Set([mm.mmUserId, mm.mmUsername].map((x) => String(x ?? '').trim()).filter(Boolean))];
+  let lastErr = '';
+  for (const account of accounts) {
+    try {
+      const res = await fetch(`${base}/login/inByMethod`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ account, loginMethod: 'mattermostSSOLogin' }),
+        signal: AbortSignal.timeout(10_000),
+      });
+      const text = await res.text();
+      let json: any = null;
+      try { json = text ? JSON.parse(text) : null; } catch { json = null; }
+      if (!res.ok || !json || (json.code !== undefined && json.code !== 0)) {
+        lastErr = String(json?.msg ?? json?.message ?? `HTTP ${res.status}`).slice(0, 200);
+        continue;
+      }
+      const headers = res.headers as unknown as { getSetCookie?: () => string[] };
+      const cookies: string[] = typeof headers.getSetCookie === 'function'
+        ? headers.getSetCookie()
+        : [res.headers.get('set-cookie')].filter(Boolean) as string[];
+      const rawCookie = cookies.join('; ');
+      const m = rawCookie.match(/CSRF_TOKEN=([^;]+)/i);
+      const cookie = m ? `CSRF_TOKEN=${m[1]}` : '';
+      if (!cookie) {
+        lastErr = '登录成功但响应未返回 CSRF_TOKEN';
+        continue;
+      }
+      const data = json.data ?? {};
+      centerSession = {
+        mmUserId: mm.mmUserId,
+        cookie,
+        userId: String(data.id ?? ''),
+        account: String(data.account ?? account),
+        realName: String(data.realName ?? mm.human.name ?? ''),
+        roleName: String(data.roleName ?? ''),
+        loggedInAt: Date.now(),
+      };
+      centerLastError = '';
+      return centerSession;
+    } catch (e) {
+      lastErr = String((e as Error)?.message ?? e).slice(0, 200);
+    }
+  }
+  centerLastError = `技术组件中心登录失败：${lastErr || '未知错误'}`;
+  throw new Error(centerLastError);
+}
+
+async function centerPost(path: string, body: unknown): Promise<any> {
+  const base = normalizeCenterBase(getSettings().sbotCenterUrl ?? '');
+  let session = await ensureCenterSession();
+  const call = async (sess: CenterSession) => {
+    const res = await fetch(`${base}${path}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie: sess.cookie },
+      body: JSON.stringify(body ?? {}),
+      signal: AbortSignal.timeout(20_000),
+    });
+    const text = await res.text();
+    let json: any = null;
+    try { json = text ? JSON.parse(text) : null; } catch { json = null; }
+    return { res, json, text };
+  };
+  let result = await call(session);
+  if (result.json?.code === 3003) {
+    session = await ensureCenterSession(true);
+    result = await call(session);
+  }
+  if (!result.res.ok) throw new Error(`技术组件中心 HTTP ${result.res.status}：${result.text.slice(0, 160)}`);
+  if (!result.json) throw new Error('技术组件中心返回了非 JSON 响应');
+  if (result.json.code !== undefined && result.json.code !== 0) {
+    throw new Error(String(result.json.msg ?? result.json.message ?? `技术组件中心 code=${result.json.code}`));
+  }
+  return result.json;
+}
+
+export function centerSessionInfo(): { loggedIn: boolean; user?: { id: string; account: string; realName: string; roleName: string }; error?: string } {
+  const mm = latestMattermostSession();
+  if (!mm) return { loggedIn: false, error: '未登录 Mattermost，无需登录技术组件中心' };
+  if (!centerSession || centerSession.mmUserId !== mm.mmUserId) {
+    return { loggedIn: false, error: centerLastError || '尚未登录技术组件中心' };
+  }
+  return {
+    loggedIn: true,
+    user: {
+      id: centerSession.userId,
+      account: centerSession.account,
+      realName: centerSession.realName,
+      roleName: centerSession.roleName,
+    },
+  };
+}
+
+export async function getCenterStatus(): Promise<{
+  centerUrl: string;
+  mattermostLoggedIn: boolean;
+  loggedIn: boolean;
+  user?: { id: string; account: string; realName: string; roleName: string };
+  error?: string;
+}> {
+  const centerUrl = normalizeCenterBase(getSettings().sbotCenterUrl ?? '');
+  const mm = latestMattermostSession();
+  if (!mm) return { centerUrl, mattermostLoggedIn: false, loggedIn: false, error: '未登录 Mattermost，无需登录技术组件中心' };
+  try {
+    const sess = await ensureCenterSession();
+    return {
+      centerUrl,
+      mattermostLoggedIn: true,
+      loggedIn: true,
+      user: { id: sess.userId, account: sess.account, realName: sess.realName, roleName: sess.roleName },
+    };
+  } catch (e) {
+    return { centerUrl, mattermostLoggedIn: true, loggedIn: false, error: String((e as Error)?.message ?? e) };
+  }
+}
+
+export interface CenterProject {
+  id: string;
+  title: string;
+  describe: string;
+}
+
+export async function listCenterProjects(keyword = ''): Promise<CenterProject[]> {
+  const body: Record<string, unknown> = { startPage: 1, limit: 100 };
+  if (keyword.trim()) body.title = keyword.trim();
+  const json = await centerPost('/business/listAll', body);
+  const data = json?.data;
+  const list: any[] = Array.isArray(data) ? data : Array.isArray(data?.list) ? data.list : [];
+  return list
+    .filter((x) => x && (x.id !== undefined && x.id !== null) && (x.title || x.name))
+    .map((x) => ({ id: String(x.id), title: String(x.title ?? x.name ?? ''), describe: String(x.describe ?? '') }));
+}
+
+export interface RegisterCenterTaskInput {
+  projectId?: string | null;
+  projectTitle?: string;
+  taskName: string;
+  describe?: string;
+  priority?: 'high' | 'mid' | 'low';
+}
+
+export async function registerCenterTask(input: RegisterCenterTaskInput): Promise<{
+  projectId: string;
+  projectTitle: string;
+  taskId: string;
+  createdProject: boolean;
+}> {
+  const taskName = String(input.taskName ?? '').trim();
+  if (!taskName) throw new Error('任务标题不能为空');
+  const session = await ensureCenterSession();
+  const uid = centerUserId();
+  let projectId = input.projectId ? String(input.projectId).trim() : '';
+  let projectTitle = String(input.projectTitle ?? '').trim();
+  let createdProject = false;
+
+  if (!projectId) {
+    if (!projectTitle) throw new Error('请选择项目或填写新项目名称');
+    const existing = await listCenterProjects(projectTitle);
+    const exact = existing.find((p) => p.title.trim() === projectTitle);
+    if (exact) {
+      projectId = exact.id;
+      projectTitle = exact.title;
+    } else {
+      const created = await centerPost('/business/add', {
+        title: projectTitle,
+        describe: projectTitle,
+        userId: uid,
+      });
+      const data = created?.data;
+      const pid = data && typeof data === 'object' ? (data.id ?? data.businessId) : data;
+      if (pid === undefined || pid === null || pid === '') throw new Error('技术组件中心创建项目未返回 id');
+      projectId = String(pid);
+      createdProject = true;
+    }
+  }
+
+  const level = input.priority === 'high' ? 'IMPORTANT' : input.priority === 'low' ? 'LOWER' : 'NORMAL';
+  const json = await centerPost('/business/task/add', {
+    taskName,
+    businessId: idValue(projectId),
+    describe: String(input.describe ?? ''),
+    dutyUserId: uid,
+    userId: uid,
+    level,
+  });
+  const data = json?.data;
+  const tid = data && typeof data === 'object' ? (data.id ?? data.taskId) : data;
+  if (tid === undefined || tid === null || tid === '') throw new Error('技术组件中心登记任务未返回 id');
+  void session;
+  return { projectId, projectTitle, taskId: String(tid), createdProject };
+}
+
 export async function reportToCenter(): Promise<ReportResult> {
   const settings = getSettings();
   const base = normalizeCenterBase(settings.sbotCenterUrl ?? '');
@@ -63,6 +294,7 @@ export async function reportToCenter(): Promise<ReportResult> {
   const sharedSkills = new Set(settings.sbotSharedSkills ?? []);
   const models = listModels();
   const identity = getLanIdentity();
+  const mmSession = latestMattermostSession();
 
   const agents = listAgents()
     .filter((a) => a.shared === true)
@@ -119,6 +351,9 @@ export async function reportToCenter(): Promise<ReportResult> {
     color: identity.color ?? '',
     initial: identity.initial ?? '',
     reportedAt: Date.now(),
+    /** Mattermost 单点登录用户 ID（未登录时为空） */
+    mattermostId: mmSession?.mmUserId ?? '',
+    mattermostUsername: mmSession?.mmUsername ?? '',
     agents,
     skills,
     tasks,
