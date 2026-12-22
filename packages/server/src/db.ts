@@ -177,6 +177,7 @@ ensureColumn('conversations', 'p2p_token', 'p2p_token TEXT');
 ensureColumn('conversations', 'p2p_peers', "p2p_peers TEXT NOT NULL DEFAULT '[]'");
 /** 会话绑定的外部代码目录（拖入仓库目录时设置）；空表示用默认工作区 */
 ensureColumn('conversations', 'workspace_dir', "workspace_dir TEXT NOT NULL DEFAULT ''");
+ensureColumn('conversations', 'permission_mode', "permission_mode TEXT NOT NULL DEFAULT 'supervised'");
 /** 模型的能力画像（JSON：标签、上下文长度、测评结果）和价格（每百万 token 美元） */
 ensureColumn('models', 'meta', "meta TEXT NOT NULL DEFAULT '{}'");
 ensureColumn('models', 'input_price', 'input_price REAL NOT NULL DEFAULT 0');
@@ -223,6 +224,17 @@ ensureColumn('tasks', 'project_title', "project_title TEXT NOT NULL DEFAULT ''")
 ensureColumn('tasks', 'center_task_id', 'center_task_id TEXT');
 ensureColumn('tasks', 'center_task_url', "center_task_url TEXT NOT NULL DEFAULT ''");
 ensureColumn('tasks', 'source', "source TEXT NOT NULL DEFAULT 'manual'");
+ensureColumn('tasks', 'pinned', 'pinned INTEGER NOT NULL DEFAULT 0');
+ensureColumn('tasks', 'snoozed_until', 'snoozed_until INTEGER');
+ensureColumn('tasks', 'archived_at', 'archived_at INTEGER');
+ensureColumn('tasks', 'parent_task_id', 'parent_task_id TEXT');
+ensureColumn('tasks', 'checklist_json', "checklist_json TEXT NOT NULL DEFAULT '[]'");
+ensureColumn('tasks', 'workspace_mode', "workspace_mode TEXT NOT NULL DEFAULT 'shared'");
+ensureColumn('tasks', 'repo_dir', "repo_dir TEXT NOT NULL DEFAULT ''");
+ensureColumn('tasks', 'worktree_path', "worktree_path TEXT NOT NULL DEFAULT ''");
+ensureColumn('tasks', 'base_branch', "base_branch TEXT NOT NULL DEFAULT ''");
+ensureColumn('tasks', 'branch_name', "branch_name TEXT NOT NULL DEFAULT ''");
+ensureColumn('tasks', 'base_commit', "base_commit TEXT NOT NULL DEFAULT ''");
 
 db.exec(`
 CREATE TABLE IF NOT EXISTS skill_versions (

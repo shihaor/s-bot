@@ -6,7 +6,7 @@ import { homedir } from 'node:os';
 import AdmZip from 'adm-zip';
 import { dirname, join, resolve } from 'node:path';
 import { OpenCode } from '@opencode/client';
-import type { Agent, ModelInfo } from '@sbot/shared';
+import type { Agent, ModelInfo, PermissionMode } from '@sbot/shared';
 import { conversationWorkspaceDir, getAgentSession, getDefaultModel, getSettings, listModels, saveAgentSession, saveSettings } from './repo.js';
 import { officePluginDir } from './office.js';
 import { ensureMcpShim, kitChromium } from './browserKit.js';
@@ -1448,8 +1448,10 @@ interface RunInput {
   sessionId: string;
   prompt: string;
   signal: AbortSignal;
-  /** 本次任务始终允许工具操作，不再逐次等待审批 */
+  /** 本次任务始终允许工具操作，不再逐次等待审批（内部实现计划用，等价于 full） */
   autoApprove?: boolean;
+  /** 执行权限模式：严格审批 / 自动编辑 / 全自动 */
+  permissionMode?: PermissionMode;
   /** opencode 的自定义 agent 名（sbot-<agentId>），用它的 system prompt 作为人设 */
   opencodeAgent?: string;
 }
@@ -1608,7 +1610,12 @@ export async function* runAgent(input: RunInput): AsyncGenerator<OpencodeEvent> 
         }
         case 'permission.asked': {
           const requestID = String(raw.data.id);
-          if (input.autoApprove) {
+          const permAction = String(raw.data.action ?? '');
+          const permMode: PermissionMode = input.permissionMode ?? (input.autoApprove ? 'full' : 'supervised');
+          const isEditAction = /(edit|write|patch|create|apply|file)/i.test(permAction)
+            && !/(bash|shell|command|exec|delete|remove|web|fetch)/i.test(permAction);
+          const autoAllow = permMode === 'full' || (permMode === 'auto-edit' && isEditAction) || !!input.autoApprove;
+          if (autoAllow) {
             try {
               await client.permission.reply({ sessionID: sessionId, requestID, decision: 'always' });
             } catch { /* 请求可能已超时 */ }

@@ -100,6 +100,7 @@ import {
   conversationWorkspaceDir,
   setConversationWorkspaceDir,
   resetAgentSessions,
+  rewindMessages,
 } from './repo.js';
 import { generateReply, completeChat, probeModelCapabilities, type ChatTurn, type ModelCapabilities, type ModelConfig } from './runtime.js';
 import { pickModelFor, markModelFailure } from './router.js';
@@ -120,6 +121,7 @@ import {
   openDataDir,
   resetBinaryCache,
   refreshConfig,
+  resetSession,
   resetSkillInventory,
   restartSidecar,
   resolveForm,
@@ -135,7 +137,7 @@ import {
 } from './opencode.js';
 import { createDataset, deleteDatasets, deleteDocuments, kbNameOf, listChunks, listDatasets, listDocuments, ragflowStatus, retrieve, updateChunk, uploadDocuments } from './ragflow.js';
 import { getLanIdentity, getLanPeers, registerPeer, setLanIdentity, setLanPaused, setLanPort } from './lan.js';
-import { ensureCenterSession, getCenterStatus, listCenterMyTasks, listCenterProjects, listWorkReports, registerCenterTask, reporterStatus, reportToCenter, startReporter } from './sbotCenter.js';
+import { ensureCenterSession, getCenterStatus, getCenterTaskDetail, listCenterMyTasks, listCenterProjects, listWorkReports, registerCenterTask, reporterStatus, reportToCenter, startReporter } from './sbotCenter.js';
 import { browserToolkitInfo, ensureBrowserMcpStarted, openBrowserDir } from './browserMcp.js';
 import { browserKitInstallState, browserKitStatus, installBrowserKit } from './browserKit.js';
 import { ensureGitBaseline, listDir, listTree, originalFile, readWorkspaceFile, refreshGitBaseline, safeRel, searchFiles, workspaceChanges } from './workspace.js';
@@ -143,6 +145,7 @@ import {
   cancelGitNetwork, gitBranches, gitCachedDiff, gitCommit, gitCommitDetail, gitConflictFile, gitCreateBranch, gitDiscardFile, gitFetch,
   gitFileDiff, gitLog, gitMarkResolved, gitMergeAbort, gitMergeContinue, gitPull, gitPush, gitResolveConflict,
   gitStage, gitStageHunks, gitStashDrop, gitStashFinish, gitStashList, gitStashPop, gitStashSave, gitStatus, gitSwitchBranch, gitUndoLastCommit,
+  gitWorktreeAdd, gitWorktreeRemove, gitRevParse, gitResetHard,
 } from './git.js';
 import {
   diffToPrompt, createMr, extractReviewNote, getMr, getMrDiff, getProject, gitlabConfigured, listBranches, listCommits, listProjectMembers,
@@ -4363,6 +4366,13 @@ app.post('/api/tasks', async (c) => {
     source: ['manual', 'suggestion', 'gitlab', 'center', 'import'].includes(String(b?.source))
       ? (String(b.source) as 'manual' | 'suggestion' | 'gitlab' | 'center' | 'import')
       : 'manual',
+    pinned: b?.pinned === true,
+    parentTaskId: b?.parentTaskId ? String(b.parentTaskId) : null,
+    checklist: Array.isArray(b?.checklist)
+      ? b.checklist
+          .filter((x: any) => x && typeof x.text === 'string' && x.text.trim())
+          .map((x: any, i: number) => ({ id: String(x.id ?? `ci_${Date.now().toString(36)}_${i}`), text: String(x.text).trim(), done: !!x.done }))
+      : [],
   });
   broadcast('task', task, task.conversationId ?? undefined);
   return c.json({ data: task }, 201);
@@ -4418,6 +4428,13 @@ app.get('/api/center/tasks/mine', async (c) => {
     return c.json({ data: await listCenterMyTasks() });
   } catch (e) {
     return c.json({ error: String((e as Error)?.message ?? e), data: [] }, 400);
+  }
+});
+app.get('/api/center/tasks/:id', async (c) => {
+  try {
+    return c.json({ data: await getCenterTaskDetail(c.req.param('id')) });
+  } catch (e) {
+    return c.json({ error: String((e as Error)?.message ?? e) }, 400);
   }
 });
 
@@ -4503,6 +4520,21 @@ app.patch('/api/tasks/:id', async (c) => {
     centerTaskId: b?.centerTaskId === null ? null : typeof b?.centerTaskId === 'string' ? b.centerTaskId : undefined,
     centerTaskUrl: typeof b?.centerTaskUrl === 'string' ? b.centerTaskUrl : undefined,
     source: ['manual', 'suggestion', 'gitlab', 'center', 'import'].includes(String(b?.source)) ? b.source : undefined,
+    pinned: typeof b?.pinned === 'boolean' ? b.pinned : undefined,
+    snoozedUntil: b?.snoozedUntil === null ? null : b?.snoozedUntil !== undefined && Number.isFinite(Number(b.snoozedUntil)) ? Number(b.snoozedUntil) : undefined,
+    archivedAt: b?.archivedAt === null ? null : b?.archivedAt !== undefined && Number.isFinite(Number(b.archivedAt)) ? Number(b.archivedAt) : undefined,
+    parentTaskId: b?.parentTaskId === null ? null : typeof b?.parentTaskId === 'string' ? b.parentTaskId : undefined,
+    checklist: Array.isArray(b?.checklist)
+      ? b.checklist
+          .filter((x: any) => x && typeof x.text === 'string' && x.text.trim())
+          .map((x: any, i: number) => ({ id: String(x.id ?? `ci_${Date.now().toString(36)}_${i}`), text: String(x.text).trim(), done: !!x.done }))
+      : undefined,
+    workspaceMode: b?.workspaceMode === 'worktree' || b?.workspaceMode === 'shared' ? b.workspaceMode : undefined,
+    repoDir: typeof b?.repoDir === 'string' ? b.repoDir : undefined,
+    worktreePath: typeof b?.worktreePath === 'string' ? b.worktreePath : undefined,
+    baseBranch: typeof b?.baseBranch === 'string' ? b.baseBranch : undefined,
+    branchName: typeof b?.branchName === 'string' ? b.branchName : undefined,
+    baseCommit: typeof b?.baseCommit === 'string' ? b.baseCommit : undefined,
   });
   const task = getTask(id);
   broadcast('task', task, task?.conversationId ?? undefined);
@@ -4662,8 +4694,33 @@ app.patch('/api/conversations/:id', async (c) => {
     supModel: b?.supModel === null ? null : typeof b?.supModel === 'string' ? b.supModel : undefined,
     maxTurns: typeof b?.maxTurns === 'number' ? b.maxTurns : undefined,
     discussionMode: b?.discussionMode === 'free' || b?.discussionMode === 'workflow' ? b.discussionMode : undefined,
+    permissionMode: ['supervised', 'auto-edit', 'full'].includes(String(b?.permissionMode))
+      ? (String(b.permissionMode) as 'supervised' | 'auto-edit' | 'full')
+      : undefined,
   });
   return c.json({ data: getConversation(id) });
+});
+
+/** 对话回退：保留指定消息及之前的内容，之后全部删除并重置执行会话上下文 */
+app.post('/api/conversations/:id/rewind', async (c) => {
+  const id = c.req.param('id');
+  const conv = getConversation(id);
+  if (!conv) return c.json({ error: 'conversation not found' }, 404);
+  const b = await c.req.json().catch(() => ({} as any));
+  const messageId = String(b?.messageId ?? '').trim();
+  if (!messageId) return c.json({ error: 'messageId required' }, 400);
+  const exists = listMessages(id, 100000).some((m) => m.id === messageId);
+  if (!exists) return c.json({ error: 'message not found' }, 404);
+  const result = rewindMessages(id, messageId);
+  if (!result) return c.json({ error: 'rewind failed' }, 400);
+  clearAgentSessions(id);
+  for (const m of conv.members) {
+    if (m.memberType === 'agent') {
+      try { await resetSession(id, m.memberId); } catch { /* ignore */ }
+    }
+  }
+  broadcast('conversations', getConversation(id));
+  return c.json({ data: { ...result, messages: listMessages(id, 2000) } });
 });
 
 app.delete('/api/conversations/:id', (c) => {
@@ -7063,6 +7120,203 @@ app.post('/api/tasks/:id/mr', async (c) => {
   return c.json({ data: getTask(id) });
 });
 
+/* ---------- 任务代码工作区（Worktree）、Diff 审查与提交/MR ---------- */
+
+function taskWorkspaceDir(task: NonNullable<ReturnType<typeof getTask>>): string {
+  if (task.worktreePath && existsSync(task.worktreePath)) return task.worktreePath;
+  if (task.repoDir && existsSync(task.repoDir)) return task.repoDir;
+  if (task.conversationId) return workspaceDirFor(task.conversationId);
+  return '';
+}
+
+/** 为任务创建独立 Git Worktree（只有 Git 仓库根目录可用） */
+app.post('/api/tasks/:id/worktree', async (c) => {
+  const id = c.req.param('id');
+  const task = getTask(id);
+  if (!task) return c.json({ error: 'task not found' }, 404);
+  const b = await c.req.json().catch(() => ({} as any));
+  if (task.workspaceMode === 'worktree' && task.worktreePath && existsSync(task.worktreePath)) {
+    return c.json({ data: task });
+  }
+  let repoDir = String(b?.repoDir ?? '').trim() || task.repoDir || '';
+  if (!repoDir && task.conversationId) {
+    const conv = getConversation(task.conversationId);
+    if (conv?.workspaceDir) repoDir = conv.workspaceDir;
+  }
+  if (!repoDir) return c.json({ error: '请先选择 Git 仓库根目录，再创建独立工作区' }, 400);
+  const st = await gitStatus(repoDir);
+  if (!st.isGit) return c.json({ error: st.error || '所选目录不是 Git 仓库' }, 400);
+  const repoRoot = resolve(st.root || repoDir);
+  const baseCommit = await gitRevParse(repoRoot, 'HEAD');
+  if (!baseCommit) return c.json({ error: '仓库还没有任何提交，无法创建独立工作区' }, 400);
+  const baseBranch = String(b?.baseBranch ?? '').trim() || st.branch || 'HEAD';
+  const safeId = task.id.replace(/[^a-zA-Z0-9_-]/g, '').slice(-36);
+  const branchName = (String(b?.branchName ?? '').trim() || `sbot/${safeId}`).slice(0, 100);
+  const worktreePath = join(dataDir, 'worktrees', task.id);
+  const r = await gitWorktreeAdd(repoRoot, branchName, worktreePath, baseBranch);
+  if (!r.ok) return c.json({ error: r.error || '创建独立工作区失败' }, 400);
+  updateTask(id, {
+    workspaceMode: 'worktree',
+    repoDir: repoRoot,
+    worktreePath,
+    baseBranch,
+    branchName,
+    baseCommit,
+  });
+  const fresh = getTask(id);
+  broadcast('task', fresh, fresh?.conversationId ?? undefined);
+  return c.json({ data: fresh });
+});
+
+/** 移除任务的独立 Worktree（有未提交改动时需 force） */
+app.post('/api/tasks/:id/worktree/remove', async (c) => {
+  const id = c.req.param('id');
+  const task = getTask(id);
+  if (!task) return c.json({ error: 'task not found' }, 404);
+  if (!task.worktreePath) return c.json({ error: '该任务没有独立工作区' }, 400);
+  const b = await c.req.json().catch(() => ({} as any));
+  const repoDir = task.repoDir || (task.conversationId ? conversationWorkspaceDir(task.conversationId) || '' : '');
+  if (!repoDir) return c.json({ error: '找不到原仓库目录' }, 400);
+  const r = await gitWorktreeRemove(repoDir, task.worktreePath, b?.force === true);
+  if (!r.ok) return c.json({ error: r.error || '移除独立工作区失败', code: r.code }, 400);
+  updateTask(id, {
+    workspaceMode: 'shared',
+    worktreePath: '',
+    branchName: '',
+    baseBranch: '',
+    baseCommit: '',
+  });
+  const fresh = getTask(id);
+  broadcast('task', fresh, fresh?.conversationId ?? undefined);
+  return c.json({ data: fresh });
+});
+
+app.get('/api/tasks/:id/git/status', async (c) => {
+  const task = getTask(c.req.param('id'));
+  if (!task) return c.json({ error: 'task not found' }, 404);
+  const dir = taskWorkspaceDir(task);
+  if (!dir) return c.json({ error: '任务还没有关联代码目录或独立工作区' }, 400);
+  return c.json({ data: await gitStatus(dir) });
+});
+
+app.get('/api/tasks/:id/git/diff', async (c) => {
+  const task = getTask(c.req.param('id'));
+  if (!task) return c.json({ error: 'task not found' }, 404);
+  const dir = taskWorkspaceDir(task);
+  if (!dir) return c.json({ error: '任务还没有关联代码目录或独立工作区' }, 400);
+  const file = String(c.req.query('file') ?? '').trim();
+  if (!file) return c.json({ error: 'file required' }, 400);
+  const scope = c.req.query('scope') === 'cached' ? 'cached' : 'unstaged';
+  return c.json({ data: await gitFileDiff(dir, file, scope) });
+});
+
+app.post('/api/tasks/:id/git/suggest-message', async (c) => {
+  const task = getTask(c.req.param('id'));
+  if (!task) return c.json({ error: 'task not found' }, 404);
+  const dir = taskWorkspaceDir(task);
+  const st = dir ? await gitStatus(dir) : null;
+  let message = `${task.title}`.slice(0, 72);
+  const cfg = toConfig(getDefaultModel());
+  if (cfg?.apiKey) {
+    try {
+      const summary = st?.files.slice(0, 30).map((f) => `${f.status}: ${f.path}`).join('\n') || '（无文件状态）';
+      const text = await completeChat(cfg, [
+        { role: 'system', content: '你是 Git 提交助手。根据任务标题和变更文件，只输出一条简洁的中文 commit message（建议 conventional commits 风格，如 feat/fix/chore/docs/refactor，不超过 72 字），不要输出解释和引号。' },
+        { role: 'user', content: `任务：${task.title}\n描述：${task.description || '（无）'}\n变更文件：\n${summary}` },
+      ], { temperature: 0.2, maxTokens: 120 });
+      const clean = text.trim().split(/\r?\n/)[0]?.replace(/^["'`]|["'`]$/g, '').trim();
+      if (clean) message = clean.slice(0, 120);
+    } catch { /* 模型不可用时使用任务标题 */ }
+  }
+  return c.json({ data: { message } });
+});
+
+app.post('/api/tasks/:id/git/commit', async (c) => {
+  const id = c.req.param('id');
+  const task = getTask(id);
+  if (!task) return c.json({ error: 'task not found' }, 404);
+  const dir = taskWorkspaceDir(task);
+  if (!dir) return c.json({ error: '任务还没有关联代码目录或独立工作区' }, 400);
+  const b = await c.req.json().catch(() => ({} as any));
+  const message = String(b?.message ?? '').trim();
+  if (!message) return c.json({ error: '请填写提交信息' }, 400);
+  const st = await gitStatus(dir);
+  if (!st.isGit) return c.json({ error: st.error || '不是 Git 仓库' }, 400);
+  const wanted = Array.isArray(b?.files) ? b.files.map(String).filter(Boolean) : null;
+  const targets = wanted && wanted.length ? wanted : st.files.map((f) => f.path);
+  if (!targets.length) return c.json({ error: '没有可提交的改动' }, 400);
+  for (const file of targets) {
+    const r = await gitStage(dir, file, true);
+    if (!r.ok) return c.json({ error: r.error || `暂存失败：${file}` }, 400);
+  }
+  const result = await gitCommit(dir, message);
+  if (result.ok) broadcast('git', { conversationId: task.conversationId ?? '', action: 'task-commit', taskId: id });
+  return c.json({ data: result });
+});
+
+app.post('/api/tasks/:id/git/push', async (c) => {
+  const id = c.req.param('id');
+  const task = getTask(id);
+  if (!task) return c.json({ error: 'task not found' }, 404);
+  const dir = taskWorkspaceDir(task);
+  if (!dir) return c.json({ error: '任务还没有关联代码目录或独立工作区' }, 400);
+  const st = await gitStatus(dir);
+  if (!st.isGit) return c.json({ error: st.error || '不是 Git 仓库' }, 400);
+  if (['main', 'master'].includes(st.branch)) {
+    return c.json({ error: '禁止直接推送主分支，请先为任务创建独立 Worktree/分支' }, 400);
+  }
+  const b = await c.req.json().catch(() => ({} as any));
+  const result = await gitPush(dir, b?.setUpstream !== false);
+  return c.json({ data: result });
+});
+
+app.post('/api/tasks/:id/git/mr', async (c) => {
+  const id = c.req.param('id');
+  const task = getTask(id);
+  if (!task) return c.json({ error: 'task not found' }, 404);
+  const dir = taskWorkspaceDir(task);
+  if (!dir) return c.json({ error: '任务还没有关联代码目录或独立工作区' }, 400);
+  const b = await c.req.json().catch(() => ({} as any));
+  const link = task.conversationId ? getGitlabLink(task.conversationId) : null;
+  const projectId = String(b?.projectId ?? link?.projectId ?? '').trim();
+  if (!projectId) return c.json({ error: '请先给关联会话绑定 GitLab 仓库，或指定 GitLab 项目 ID' }, 400);
+  const st = await gitStatus(dir);
+  if (!st.isGit) return c.json({ error: st.error || '不是 Git 仓库' }, 400);
+  if (['main', 'master'].includes(st.branch)) {
+    return c.json({ error: '禁止从主分支直接创建 MR，请使用任务独立 Worktree/分支' }, 400);
+  }
+  const pushed = await gitPush(dir, true);
+  if (!pushed.ok) return c.json({ error: pushed.error || '推送分支失败' }, 400);
+  const sourceBranch = String(b?.sourceBranch ?? st.branch).trim();
+  const targetBranch = String(b?.targetBranch ?? task.baseBranch ?? link?.branch ?? 'main').trim();
+  if (sourceBranch === targetBranch) return c.json({ error: '源分支与目标分支不能相同' }, 400);
+  const title = String(b?.title ?? task.title).trim() || task.title;
+  const description = String(b?.description ?? `任务：${task.title}\n\n${task.description || ''}\n\n由 S-BOT 任务创建。`).trim();
+  try {
+    const mr = await createMr(projectId, { sourceBranch, targetBranch, title, description });
+    setTaskMr(id, mr.webUrl, mr.title);
+    updateTask(id, { status: task.status === 'done' ? task.status : 'awaiting' });
+    const fresh = getTask(id);
+    broadcast('task', fresh, fresh?.conversationId ?? undefined);
+    return c.json({ data: { mr, task: fresh } }, 201);
+  } catch (e) {
+    return c.json({ error: String((e as Error)?.message ?? e) }, 502);
+  }
+});
+
+/** 代码回退：仅限任务独立 Worktree，回退到创建时的基准提交（需用户确认） */
+app.post('/api/tasks/:id/rewind-code', async (c) => {
+  const id = c.req.param('id');
+  const task = getTask(id);
+  if (!task) return c.json({ error: 'task not found' }, 404);
+  if (!task.worktreePath || !task.baseCommit) {
+    return c.json({ error: '只有启用了独立 Worktree 的任务才能回退代码' }, 400);
+  }
+  const r = await gitResetHard(task.worktreePath, task.baseCommit);
+  if (!r.ok) return c.json({ error: r.error || '代码回退失败' }, 400);
+  return c.json({ data: r });
+});
+
 /** ---------- 会话工作区（代码面板） ---------- */
 
 /** 弹系统文件夹选择框（桌面端）：拖拽拿不到路径时的兜底 */
@@ -7903,7 +8157,7 @@ app.post('/api/conversations/:id/messages', async (c) => {
             sessionId: sess.sessionId,
             prompt: attempt === 0 ? prompt : CONTINUE_NUDGE,
             signal: abortCtl.signal,
-            autoApprove: agent.tools?.shell === true,
+            permissionMode: conv.permissionMode ?? 'supervised',
           })) {
             if (aborted) break;
             if (ev.type === 'delta') {

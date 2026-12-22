@@ -109,6 +109,7 @@ const mapConversation = (r: any, withMembers = true): Conversation => ({
   autoReply: r.auto_reply === undefined ? true : !!r.auto_reply,
   supModel: r.sup_model ?? null,
   maxTurns: r.max_turns ?? 0,
+  permissionMode: r.permission_mode === 'auto-edit' || r.permission_mode === 'full' ? r.permission_mode : 'supervised',
   discussionMode: r.discussion_mode === 'free' ? 'free' : 'workflow',
   workflowDone: !!r.workflow_done,
   p2pGroupId: r.p2p_group_id ?? null,
@@ -164,6 +165,22 @@ export function listMessages(conversationId: string, limit = 200): Message[] {
     )
     .all(conversationId, limit) as any[];
   return rows.map(mapMessage);
+}
+
+/** 对话回退：保留 messageId 及之前的消息，删除之后的全部消息 */
+export function rewindMessages(conversationId: string, messageId: string): { deleted: number; kept: number } | null {
+  const rows = db
+    .prepare('SELECT id FROM messages WHERE conversation_id = ? ORDER BY created_at ASC, rowid ASC')
+    .all(conversationId) as Array<{ id: string }>;
+  const idx = rows.findIndex((r) => r.id === messageId);
+  if (idx < 0) return null;
+  const keep = new Set(rows.slice(0, idx + 1).map((r) => r.id));
+  const toDelete = rows.slice(idx + 1).map((r) => r.id);
+  const del = db.prepare('DELETE FROM messages WHERE conversation_id = ? AND id = ?');
+  for (const id of toDelete) {
+    if (!keep.has(id)) del.run(conversationId, id);
+  }
+  return { deleted: toDelete.length, kept: keep.size };
 }
 
 /* ---------- 全局搜索（会话标题 + 消息正文） ---------- */
@@ -998,13 +1015,31 @@ const mapTask = (r: any): Task => ({
   source: r.source ?? 'manual',
   mrUrl: r.mr_url ?? '',
   mrTitle: r.mr_title ?? '',
+  pinned: !!r.pinned,
+  snoozedUntil: r.snoozed_until ?? null,
+  archivedAt: r.archived_at ?? null,
+  parentTaskId: r.parent_task_id ?? null,
+  checklist: (() => {
+    try {
+      const parsed = JSON.parse(r.checklist_json ?? '[]');
+      return Array.isArray(parsed) ? parsed.filter((x) => x && typeof x.text === 'string').map((x) => ({ id: String(x.id ?? ''), text: String(x.text), done: !!x.done })) : [];
+    } catch {
+      return [];
+    }
+  })(),
+  workspaceMode: r.workspace_mode === 'worktree' ? 'worktree' : 'shared',
+  repoDir: r.repo_dir ?? '',
+  worktreePath: r.worktree_path ?? '',
+  baseBranch: r.base_branch ?? '',
+  branchName: r.branch_name ?? '',
+  baseCommit: r.base_commit ?? '',
   createdAt: r.created_at,
   completedAt: r.completed_at ?? null,
 });
 
 export function listTasks(): Task[] {
   return db
-    .prepare("SELECT * FROM tasks ORDER BY CASE status WHEN 'done' THEN 1 WHEN 'canceled' THEN 2 ELSE 0 END, created_at DESC")
+    .prepare("SELECT * FROM tasks ORDER BY pinned DESC, CASE status WHEN 'done' THEN 1 WHEN 'canceled' THEN 2 ELSE 0 END, created_at DESC")
     .all()
     .map(mapTask);
 }
@@ -1027,11 +1062,16 @@ export function createTask(input: {
   centerTaskId?: string | null;
   centerTaskUrl?: string;
   source?: Task['source'];
+  pinned?: boolean;
+  snoozedUntil?: number | null;
+  archivedAt?: number | null;
+  parentTaskId?: string | null;
+  checklist?: Task['checklist'];
 }): Task {
   const id = `task_${Date.now().toString(36)}_${(seq++).toString(36)}`;
   db.prepare(
-    `INSERT INTO tasks (id, title, description, conversation_id, creator_name, status, priority, assignee_id, due_date, project_id, project_title, center_task_id, center_task_url, source, created_at, completed_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
+    `INSERT INTO tasks (id, title, description, conversation_id, creator_name, status, priority, assignee_id, due_date, project_id, project_title, center_task_id, center_task_url, source, pinned, snoozed_until, archived_at, parent_task_id, checklist_json, created_at, completed_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
   ).run(
     id,
     input.title,
@@ -1047,6 +1087,11 @@ export function createTask(input: {
     input.centerTaskId ?? null,
     input.centerTaskUrl ?? '',
     input.source ?? 'manual',
+    input.pinned ? 1 : 0,
+    input.snoozedUntil ?? null,
+    input.archivedAt ?? null,
+    input.parentTaskId ?? null,
+    JSON.stringify(input.checklist ?? []),
     Date.now(),
   );
   return getTask(id)!;
@@ -1067,6 +1112,17 @@ export function updateTask(
     centerTaskId?: string | null;
     centerTaskUrl?: string;
     source?: Task['source'];
+    pinned?: boolean;
+    snoozedUntil?: number | null;
+    archivedAt?: number | null;
+    parentTaskId?: string | null;
+    checklist?: Task['checklist'];
+    workspaceMode?: 'shared' | 'worktree';
+    repoDir?: string;
+    worktreePath?: string;
+    baseBranch?: string;
+    branchName?: string;
+    baseCommit?: string;
   },
 ): void {
   const fields: string[] = [];
@@ -1082,6 +1138,17 @@ export function updateTask(
   if (patch.centerTaskId !== undefined) { fields.push('center_task_id = ?'); values.push(patch.centerTaskId); }
   if (patch.centerTaskUrl !== undefined) { fields.push('center_task_url = ?'); values.push(patch.centerTaskUrl); }
   if (patch.source !== undefined) { fields.push('source = ?'); values.push(patch.source); }
+  if (patch.pinned !== undefined) { fields.push('pinned = ?'); values.push(patch.pinned ? 1 : 0); }
+  if (patch.snoozedUntil !== undefined) { fields.push('snoozed_until = ?'); values.push(patch.snoozedUntil); }
+  if (patch.archivedAt !== undefined) { fields.push('archived_at = ?'); values.push(patch.archivedAt); }
+  if (patch.parentTaskId !== undefined) { fields.push('parent_task_id = ?'); values.push(patch.parentTaskId); }
+  if (patch.checklist !== undefined) { fields.push('checklist_json = ?'); values.push(JSON.stringify(patch.checklist)); }
+  if (patch.workspaceMode !== undefined) { fields.push('workspace_mode = ?'); values.push(patch.workspaceMode); }
+  if (patch.repoDir !== undefined) { fields.push('repo_dir = ?'); values.push(patch.repoDir); }
+  if (patch.worktreePath !== undefined) { fields.push('worktree_path = ?'); values.push(patch.worktreePath); }
+  if (patch.baseBranch !== undefined) { fields.push('base_branch = ?'); values.push(patch.baseBranch); }
+  if (patch.branchName !== undefined) { fields.push('branch_name = ?'); values.push(patch.branchName); }
+  if (patch.baseCommit !== undefined) { fields.push('base_commit = ?'); values.push(patch.baseCommit); }
   if (patch.status !== undefined) {
     fields.push('status = ?');
     values.push(patch.status);
@@ -1598,6 +1665,7 @@ export function updateConversation(
     supModel?: string | null;
     maxTurns?: number;
     discussionMode?: 'workflow' | 'free';
+    permissionMode?: 'supervised' | 'auto-edit' | 'full';
   },
 ): void {
   const fields: string[] = [];
@@ -1605,6 +1673,10 @@ export function updateConversation(
   if (patch.title !== undefined) {
     fields.push('title = ?');
     values.push(patch.title);
+  }
+  if (patch.permissionMode !== undefined) {
+    fields.push('permission_mode = ?');
+    values.push(patch.permissionMode);
   }
   if (patch.pinned !== undefined) {
     fields.push('pinned = ?');

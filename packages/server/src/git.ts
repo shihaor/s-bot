@@ -1086,3 +1086,75 @@ export async function gitPush(dir: string, setUpstream = false): Promise<GitActi
   if (!r.ok) return { ok: false, output: r.out, error: friendlyGitError(r.out, '推送失败'), status };
   return { ok: true, output: r.out || `已推送 ${fresh.ahead} 个提交到 ${fresh.upstream}`, status };
 }
+
+/* ---------- Worktree 隔离 / 回退辅助 ---------- */
+
+export async function gitRevParse(dir: string, ref = 'HEAD'): Promise<string | null> {
+  const { root, ok } = await resolveRoot(dir);
+  if (!ok) return null;
+  const r = await runGit(root, ['rev-parse', '--verify', ref]);
+  return r.ok ? r.out.trim().split(/\r?\n/)[0] || null : null;
+}
+
+export async function gitCurrentBranch(dir: string): Promise<string> {
+  const { root, ok } = await resolveRoot(dir);
+  if (!ok) return '';
+  const r = await runGit(root, ['symbolic-ref', '--short', '-q', 'HEAD']);
+  return r.ok ? r.out.trim() : '';
+}
+
+export async function gitWorktreeAdd(
+  dir: string,
+  branchName: string,
+  worktreePath: string,
+  baseBranch?: string,
+): Promise<GitActionResult> {
+  const { root, ok, error } = await resolveRoot(dir);
+  if (!ok) return { ok: false, output: '', error: error ?? '不是 Git 仓库' };
+  const branch = String(branchName ?? '').trim();
+  if (!branchNameOk(branch)) return { ok: false, output: '', error: '分支名不合法（不能包含空格、~ ^ : ? * [ \\ | 等字符，也不能以 - 开头）' };
+  if (!worktreePath) return { ok: false, output: '', error: 'Worktree 路径不能为空' };
+  if (existsSync(worktreePath)) return { ok: false, output: '', error: `Worktree 目录已存在：${worktreePath}` };
+  const list = await gitBranches(root);
+  if (list.branches.some((b) => b.name === branch)) return { ok: false, output: '', error: `分支已存在：${branch}` };
+  const baseRef = String(baseBranch ?? '').trim() || 'HEAD';
+  const base = await gitRevParse(root, baseRef);
+  if (!base) return { ok: false, output: '', error: `找不到基准分支：${baseRef}` };
+  mkdirSync(dirname(resolve(worktreePath)), { recursive: true });
+  const r = await runGit(root, ['worktree', 'add', '-b', branch, resolve(worktreePath), baseRef], 60000);
+  if (!r.ok) return { ok: false, output: r.out, error: friendlyGitError(r.out, '创建 Worktree 失败') };
+  return { ok: true, output: r.out || `已创建独立工作区：${worktreePath}（分支 ${branch}）` };
+}
+
+export async function gitWorktreeRemove(
+  dir: string,
+  worktreePath: string,
+  force = false,
+): Promise<GitActionResult> {
+  const { root, ok, error } = await resolveRoot(dir);
+  if (!ok) return { ok: false, output: '', error: error ?? '不是 Git 仓库' };
+  const target = resolve(String(worktreePath ?? ''));
+  if (!target || target === resolve(root)) return { ok: false, output: '', error: '不能移除主工作区' };
+  if (existsSync(target) && !force) {
+    const st = await gitStatus(target);
+    if (st.dirty > 0) return { ok: false, output: '', code: 'dirty', error: '独立工作区还有未提交改动，请先提交或确认强制移除', status: st };
+  }
+  const r = await runGit(root, ['worktree', 'remove', ...(force ? ['--force'] : []), target], 60000);
+  if (!r.ok) {
+    const prune = await runGit(root, ['worktree', 'prune']);
+    if (prune.ok) return { ok: true, output: '已清理失效的 Worktree 记录' };
+    return { ok: false, output: r.out, error: friendlyGitError(r.out, '移除 Worktree 失败') };
+  }
+  return { ok: true, output: r.out || '已移除独立工作区（分支仍保留）' };
+}
+
+/** 仅用于用户明确确认后的代码回退：重置已跟踪文件到指定提交，不删除未跟踪文件 */
+export async function gitResetHard(dir: string, commit: string): Promise<GitActionResult> {
+  const { root, ok, error } = await resolveRoot(dir);
+  if (!ok) return { ok: false, output: '', error: error ?? '不是 Git 仓库' };
+  if (!/^[0-9a-f]{6,40}$/i.test(String(commit ?? '').trim())) return { ok: false, output: '', error: '回退提交号不合法' };
+  const r = await runGit(root, ['reset', '--hard', commit], 30000);
+  if (!r.ok) return { ok: false, output: r.out, error: friendlyGitError(r.out, '代码回退失败') };
+  const status = await gitStatus(root);
+  return { ok: true, output: r.out || `已回退到 ${commit.slice(0, 7)}`, status };
+}

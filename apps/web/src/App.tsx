@@ -62,6 +62,7 @@ import {
   apiUrl,
   approveWorkflow,
   removeMember as removeMemberApi,
+  rewindConversation,
   replyHumanWait,
   replyPermission,
   replyForm,
@@ -2049,6 +2050,27 @@ export default function App() {
       .catch(() => showToast('复制失败，请手动选中复制'));
   }
 
+  function confirmRewind(m: Message) {
+    if (!activeId) return;
+    const convId = activeId;
+    setConfirmState({
+      title: '回退对话',
+      message: `将保留这条消息及之前的内容，删除它之后的全部消息，并重置该会话的执行上下文。此操作不会回退代码文件，确认继续？`,
+      danger: true,
+      onConfirm: () => {
+        void (async () => {
+          try {
+            const r = await rewindConversation(convId, m.id);
+            if (activeIdRef.current === convId) setMessages(r.messages);
+            showToast(`已回退，删除 ${r.deleted} 条消息`);
+          } catch (e) {
+            showToast(String((e as Error)?.message ?? e));
+          }
+        })();
+      },
+    });
+  }
+
   function saveLocalProfile(next: LocalProfile) {
     setProfile(next);
     try { localStorage.setItem('sbot.profile', JSON.stringify(next)); } catch { /* ignore */ }
@@ -2848,16 +2870,22 @@ export default function App() {
     }
   }
 
-  async function patchConv(c: Conversation, patch: { title?: string; pinned?: boolean; muted?: boolean; discussionMode?: 'workflow' | 'free' }) {
+  async function patchConv(c: Conversation, patch: { title?: string; pinned?: boolean; muted?: boolean; discussionMode?: 'workflow' | 'free'; permissionMode?: 'supervised' | 'auto-edit' | 'full' }) {
     try {
       await updateConversation(c.id, patch);
       await reloadActive();
       showToast(
-        patch.muted === undefined
-          ? '已更新'
-          : patch.muted
-            ? '已设为只显示数量不提醒'
-            : '已恢复消息提醒',
+        patch.permissionMode !== undefined
+          ? patch.permissionMode === 'full'
+            ? '已切换为全自动权限（请谨慎使用）'
+            : patch.permissionMode === 'auto-edit'
+              ? '已切换为自动编辑权限'
+              : '已切换为严格审批权限'
+          : patch.muted === undefined
+            ? '已更新'
+            : patch.muted
+              ? '已设为只显示数量不提醒'
+              : '已恢复消息提醒',
       );
     } catch (e) {
       showToast(String(e));
@@ -4665,7 +4693,10 @@ export default function App() {
                 onOpenConversation={(convId) => { setView('chat'); setActiveId(convId); }}
                 onDispatchTask={(task) => {
                   if (!task.assigneeId) { showToast('请先给任务指派一个智能体'); return; }
-                  const wsDir = task.conversationId ? (conversations.find((c) => c.id === task.conversationId)?.workspaceDir ?? '') : '';
+                  const wsDir = task.worktreePath
+                    || (task.conversationId ? (conversations.find((c) => c.id === task.conversationId)?.workspaceDir ?? '') : '')
+                    || task.repoDir
+                    || '';
                   setView('chat');
                   void dispatchTaskToAgent(task.assigneeId, task.title, task.description, { workspaceDir: wsDir });
                 }}
@@ -4847,6 +4878,16 @@ export default function App() {
                 </div>
                 <div className="spacer" />
                 <div className="chip">{runtime || '本地'}</div>
+                <select
+                  className={`perm-mode-select ${(active.permissionMode ?? 'supervised') === 'full' ? 'danger' : ''}`}
+                  title="执行权限模式：严格审批 / 自动编辑 / 全自动"
+                  value={active.permissionMode ?? 'supervised'}
+                  onChange={(e) => void patchConv(active, { permissionMode: e.target.value as 'supervised' | 'auto-edit' | 'full' })}
+                >
+                  <option value="supervised">严格审批</option>
+                  <option value="auto-edit">自动编辑</option>
+                  <option value="full">全自动</option>
+                </select>
                 {active.type === 'group' && active.p2pGroupId && (
                   <div className="chip p2p-chip" title="联邦群聊：消息同步到其他客户端，智能体在各自创建者机器执行">
                     <i className="p2p-dot" />
@@ -4996,6 +5037,7 @@ export default function App() {
                               <div className="meta user-meta"><span className="name">{m.authorName}</span><span className="role">导入</span></div>
                             )}
                             <div className="bubble">{m.text}</div>
+                            <button className="msg-rewind-user" title="回退到此消息（删除之后的消息）" onClick={() => confirmRewind(m)}>回退到此</button>
                             {renderParts(m, (id, status) => void handleTaskStatus(id, status), decidedTasks, (c) => setSelectedCitation(c), (p) => void saveMessageFile(p), handoffCtl)}
                           </div>
                         </div>
@@ -5048,6 +5090,13 @@ export default function App() {
                               onClick={() => setMmForward({ text: m.text, source: `会话「${active.title}」` })}
                             >
                               转发
+                            </button>
+                            <button
+                              className="copy-btn msg-rewind-btn"
+                              title="回退到此消息（删除之后的消息，不改代码）"
+                              onClick={() => confirmRewind(m)}
+                            >
+                              回退
                             </button>
                           </div>
                           {renderParts(m, (id, status) => void handleTaskStatus(id, status), decidedTasks, (c) => setSelectedCitation(c), (p) => void saveMessageFile(p), handoffCtl)}

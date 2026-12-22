@@ -401,7 +401,7 @@ export async function approveWorkflow(runId: string, nodeId: string, decision: '
 
 export async function updateConversation(
   id: string,
-  patch: { title?: string; pinned?: boolean; muted?: boolean; modelId?: string | null; discussionMode?: 'workflow' | 'free' },
+  patch: { title?: string; pinned?: boolean; muted?: boolean; modelId?: string | null; discussionMode?: 'workflow' | 'free'; permissionMode?: 'supervised' | 'auto-edit' | 'full' },
 ): Promise<Conversation> {
   const res = await apiFetch(`/api/conversations/${id}`, {
     method: 'PATCH',
@@ -1009,6 +1009,11 @@ export async function createTask(input: {
   centerTaskId?: string | null;
   centerTaskUrl?: string;
   source?: Task['source'];
+  pinned?: boolean;
+  snoozedUntil?: number | null;
+  archivedAt?: number | null;
+  parentTaskId?: string | null;
+  checklist?: Task['checklist'];
 }): Promise<Task> {
   const res = await apiFetch('/api/tasks', {
     method: 'POST',
@@ -1100,6 +1105,14 @@ export async function fetchCenterMyTasks(): Promise<CenterProjectTask[]> {
   return body.data ?? [];
 }
 
+/** 读取单个技术组件中心任务详情 */
+export async function fetchCenterTaskDetail(id: string): Promise<CenterProjectTask> {
+  const res = await apiFetch(`/api/center/tasks/${encodeURIComponent(id)}`);
+  const body = (await res.json().catch(() => ({}))) as { data?: CenterProjectTask; error?: string };
+  if (!res.ok || !body.data) throw new Error(body.error || `读取中心任务详情失败（${res.status}）`);
+  return body.data;
+}
+
 export interface CenterStatusData {
   centerUrl: string;
   mattermostLoggedIn: boolean;
@@ -1163,6 +1176,17 @@ export async function updateTask(
     centerTaskId?: string | null;
     centerTaskUrl?: string;
     source?: Task['source'];
+    pinned?: boolean;
+    snoozedUntil?: number | null;
+    archivedAt?: number | null;
+    parentTaskId?: string | null;
+    checklist?: Task['checklist'];
+    workspaceMode?: 'shared' | 'worktree';
+    repoDir?: string;
+    worktreePath?: string;
+    baseBranch?: string;
+    branchName?: string;
+    baseCommit?: string;
   },
 ): Promise<Task> {
   const res = await apiFetch(`/api/tasks/${id}`, {
@@ -1178,6 +1202,94 @@ export async function updateTask(
 export async function deleteTask(id: string): Promise<void> {
   const res = await apiFetch(`/api/tasks/${id}`, { method: 'DELETE' });
   if (!res.ok) throw new Error('删除任务失败');
+}
+
+/* ---------- 任务独立工作区 / Git / MR / Rewind ---------- */
+
+async function taskJson<T>(res: Response, fallback: string): Promise<T> {
+  const body = (await res.json().catch(() => ({}))) as { data?: T; error?: string; code?: string };
+  if (!res.ok || body.data === undefined) {
+    const err = new Error(body.error || `${fallback}（${res.status}）`) as Error & { code?: string };
+    err.code = body.code;
+    throw err;
+  }
+  return body.data;
+}
+
+export async function createTaskWorktree(taskId: string, input: { repoDir?: string; baseBranch?: string; branchName?: string } = {}): Promise<Task> {
+  const res = await apiFetch(`/api/tasks/${encodeURIComponent(taskId)}/worktree`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(input),
+  });
+  return taskJson<Task>(res, '创建独立工作区失败');
+}
+
+export async function removeTaskWorktree(taskId: string, force = false): Promise<Task> {
+  const res = await apiFetch(`/api/tasks/${encodeURIComponent(taskId)}/worktree/remove`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ force }),
+  });
+  return taskJson<Task>(res, '移除独立工作区失败');
+}
+
+export async function fetchTaskGitStatus(taskId: string): Promise<GitStatus> {
+  const res = await apiFetch(`/api/tasks/${encodeURIComponent(taskId)}/git/status`);
+  return taskJson<GitStatus>(res, '读取任务 Git 状态失败');
+}
+
+export async function fetchTaskGitDiff(taskId: string, file: string, scope: 'unstaged' | 'cached' = 'unstaged'): Promise<GitFileDiff> {
+  const res = await apiFetch(`/api/tasks/${encodeURIComponent(taskId)}/git/diff?file=${encodeURIComponent(file)}&scope=${scope}`);
+  return taskJson<GitFileDiff>(res, '读取文件差异失败');
+}
+
+export async function suggestTaskCommitMessage(taskId: string): Promise<string> {
+  const res = await apiFetch(`/api/tasks/${encodeURIComponent(taskId)}/git/suggest-message`, { method: 'POST' });
+  const data = await taskJson<{ message: string }>(res, '生成提交信息失败');
+  return data.message;
+}
+
+export function commitTaskGit(taskId: string, message: string, files?: string[]): Promise<GitActionResult> {
+  return apiFetch(`/api/tasks/${encodeURIComponent(taskId)}/git/commit`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ message, files }),
+  }).then((res) => taskJson<GitActionResult>(res, '提交失败'));
+}
+
+export function pushTaskGit(taskId: string): Promise<GitActionResult> {
+  return apiFetch(`/api/tasks/${encodeURIComponent(taskId)}/git/push`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ setUpstream: true }),
+  }).then((res) => taskJson<GitActionResult>(res, '推送失败'));
+}
+
+export async function createTaskGitMr(taskId: string, input: { projectId?: string; targetBranch?: string; title?: string; description?: string } = {}): Promise<{ mr: GitlabCreatedMr; task: Task }> {
+  const res = await apiFetch(`/api/tasks/${encodeURIComponent(taskId)}/git/mr`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(input),
+  });
+  return taskJson<{ mr: GitlabCreatedMr; task: Task }>(res, '创建 MR 失败');
+}
+
+export function rewindTaskCode(taskId: string): Promise<GitActionResult> {
+  return apiFetch(`/api/tasks/${encodeURIComponent(taskId)}/rewind-code`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: '{}',
+  }).then((res) => taskJson<GitActionResult>(res, '代码回退失败'));
+}
+
+export async function rewindConversation(conversationId: string, messageId: string): Promise<{ deleted: number; kept: number; messages: Message[] }> {
+  const res = await apiFetch(`/api/conversations/${encodeURIComponent(conversationId)}/rewind`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ messageId }),
+  });
+  return taskJson<{ deleted: number; kept: number; messages: Message[] }>(res, '对话回退失败');
 }
 
 /** 实验室：让服务端按这个智能体最近的记忆生成梦境（去噪 / 去重 / 摘要 → 3 句梦） */

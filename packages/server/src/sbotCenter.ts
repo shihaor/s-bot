@@ -171,6 +171,33 @@ async function centerPost(path: string, body: unknown): Promise<any> {
   return result.json;
 }
 
+async function centerGet(path: string): Promise<any> {
+  const base = normalizeCenterBase(getSettings().sbotCenterUrl ?? '');
+  let session = await ensureCenterSession();
+  const call = async (sess: CenterSession) => {
+    const res = await fetch(`${base}${path}`, {
+      method: 'GET',
+      headers: { cookie: sess.cookie },
+      signal: AbortSignal.timeout(20_000),
+    });
+    const text = await res.text();
+    let json: any = null;
+    try { json = text ? JSON.parse(text) : null; } catch { json = null; }
+    return { res, json, text };
+  };
+  let result = await call(session);
+  if (result.json?.code === 3003) {
+    session = await ensureCenterSession(true);
+    result = await call(session);
+  }
+  if (!result.res.ok) throw new Error(`技术组件中心 HTTP ${result.res.status}：${result.text.slice(0, 160)}`);
+  if (!result.json) throw new Error('技术组件中心返回了非 JSON 响应');
+  if (result.json.code !== undefined && result.json.code !== 0) {
+    throw new Error(String(result.json.msg ?? result.json.message ?? `技术组件中心 code=${result.json.code}`));
+  }
+  return result.json;
+}
+
 export function centerSessionInfo(): { loggedIn: boolean; user?: { id: string; account: string; realName: string; roleName: string }; error?: string } {
   const mm = latestMattermostSession();
   if (!mm) return { loggedIn: false, error: '未登录 Mattermost，无需登录技术组件中心' };
@@ -361,6 +388,45 @@ export async function listCenterMyTasks(): Promise<CenterProjectTask[]> {
     if (list.length < 100 || all.length >= 500 || (Number.isFinite(total) && all.length >= total)) break;
   }
   return all;
+}
+
+/** 技术组件中心任务详情（用于任务管理里点击中心任务打开详细页） */
+export async function getCenterTaskDetail(id: string): Promise<CenterProjectTask> {
+  const rawId = String(id ?? '').trim();
+  if (!rawId) throw new Error('任务 ID 不能为空');
+  let t: any = null;
+  try {
+    const json = await centerGet(`/business/task/view?id=${encodeURIComponent(rawId)}`);
+    t = json?.data ?? json;
+  } catch {
+    // 视图接口不可用时回退到列表里查找
+    const all = await listCenterMyTasks();
+    const found = all.find((x) => x.id === rawId);
+    if (found) return found;
+    throw new Error('无法读取技术组件中心任务详情');
+  }
+  if (!t || typeof t !== 'object') throw new Error('技术组件中心没有返回该任务');
+  const projects = await listCenterProjects().catch(() => [] as CenterProject[]);
+  const titleMap = new Map(projects.map((p) => [p.id, p.title]));
+  const businessId = String(t.businessId ?? t.business_id ?? '');
+  const numOrNull = (v: unknown) => (v === undefined || v === null || v === '' ? null : Number(v) || null);
+  return {
+    id: String(t.id ?? rawId),
+    taskName: String(t.taskName ?? t.title ?? ''),
+    describe: String(t.describe ?? ''),
+    businessId,
+    projectTitle: titleMap.get(businessId) ?? String(t.businessName ?? t.projectName ?? ''),
+    status: String(t.status ?? ''),
+    level: String(t.level ?? ''),
+    dutyUserId: String(t.dutyUserId ?? ''),
+    userId: String(t.userId ?? ''),
+    startTime: numOrNull(t.startTime),
+    deadLine: numOrNull(t.deadLine ?? t.deadline),
+    createTime: numOrNull(t.createTime),
+    finishTime: numOrNull(t.finishTime),
+    completeUser: String(t.completeUser ?? ''),
+    testUser: String(t.testUser ?? ''),
+  };
 }
 
 export interface RegisterCenterTaskInput {

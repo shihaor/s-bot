@@ -64,6 +64,8 @@ export interface Conversation {
   autoReply: boolean;
   supModel: string | null;
   maxTurns: number;
+  /** 执行权限模式：严格审批 / 自动编辑 / 全自动 */
+  permissionMode?: PermissionMode;
   /** 群聊模式：workflow=按聊天逻辑图执行；free=自由讨论（多智能体持续对话） */
   discussionMode: 'workflow' | 'free';
   /** 流程是否已跑完/已出结论：为 true 时后续消息走自由对话，不再按聊天逻辑重跑 */
@@ -157,6 +159,13 @@ export interface ModelInfo {
 
 export type TaskStatus = 'todo' | 'doing' | 'awaiting' | 'done' | 'canceled';
 export type TaskSource = 'manual' | 'suggestion' | 'gitlab' | 'center' | 'import';
+export type PermissionMode = 'supervised' | 'auto-edit' | 'full';
+
+export interface TaskChecklistItem {
+  id: string;
+  text: string;
+  done: boolean;
+}
 
 /** 群聊的聊天逻辑图：节点 + 条件连线 */
 export type WorkflowNodeType = 'start' | 'agent' | 'human' | 'parallel' | 'accept' | 'end';
@@ -234,6 +243,19 @@ export interface Task {
   /** 关联的 GitLab MR 链接与标题 */
   mrUrl?: string;
   mrTitle?: string;
+  /** 任务管理增强：置顶、稍后提醒、归档、父子任务、检查清单 */
+  pinned?: boolean;
+  snoozedUntil?: number | null;
+  archivedAt?: number | null;
+  parentTaskId?: string | null;
+  checklist?: TaskChecklistItem[];
+  /** 独立代码工作区（Worktree） */
+  workspaceMode?: 'shared' | 'worktree';
+  repoDir?: string;
+  worktreePath?: string;
+  baseBranch?: string;
+  branchName?: string;
+  baseCommit?: string;
   createdAt: number;
   completedAt: number | null;
 }

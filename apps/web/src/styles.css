@@ -2438,6 +2438,16 @@ html { transition: background-color 0.16s ease, color 0.16s ease; }
 .taskm-stat.danger b { color: #ff9aa2; }
 .taskm-search { min-width: 240px; flex: 1 1 240px; max-width: 380px; }
 .taskm-layout-seg { margin-left: auto; }
+.taskm-filter-bar { display: flex; align-items: flex-start; gap: 8px; min-width: 0; }
+.taskm-filter-row { flex: 1 1 auto; min-width: 0; }
+.taskm-filter-row.collapsed { flex-wrap: nowrap; overflow: hidden; }
+.taskm-filter-row.expanded { flex-wrap: wrap; overflow: visible; }
+.taskm-filter-row > * { flex: 0 0 auto; }
+.taskm-filter-row .taskm-search { flex: 1 1 200px; min-width: 150px; max-width: 320px; }
+.taskm-filter-row.expanded .taskm-search { flex: 1 1 240px; max-width: 380px; }
+.taskm-filter-row .taskm-layout-seg { margin-left: 0; }
+.taskm-filter-toggle-wrap { flex: 0 0 76px; width: 76px; display: flex; justify-content: flex-end; align-items: center; min-height: 30px; }
+.taskm-filter-toggle { white-space: nowrap; }
 .taskm-batch { padding-top: 8px; border-top: 1px dashed var(--border-soft); }
 .taskm-batch-count { font-size: 12px; color: #9fd0ff; margin-right: 4px; }
 .taskm-mini { padding: 4px 9px; font-size: 11.5px; line-height: 1.3; }
@@ -2502,8 +2512,24 @@ html { transition: background-color 0.16s ease, color 0.16s ease; }
 .taskm-drawer-body .task-meta { grid-template-columns: 82px 1fr; gap: 7px 10px; }
 .taskm-drawer-actions { display: flex; flex-wrap: wrap; gap: 8px; padding: 12px 18px; border-top: 1px solid var(--border-soft); }
 
+.taskm-page > * { flex-shrink: 0; }
+.taskm-list-scroll { max-height: calc(100vh - 300px); min-height: 240px; overflow-y: auto; overscroll-behavior: contain; border-radius: 12px; scrollbar-gutter: stable; }
+.taskm-list-scroll .taskm-list { overflow: visible; }
+.taskm-list-scroll .taskm-list-head { position: sticky; top: 0; z-index: 3; border-radius: 11px 11px 0 0; }
 .taskm-center-list { display: flex; flex-direction: column; gap: 10px; }
 .taskm-center-card.is-overdue { border-color: rgba(245, 82, 93, 0.45); }
+.taskm-center-card.clickable { cursor: pointer; transition: border-color 0.15s ease, transform 0.15s ease, background 0.15s ease; }
+.taskm-center-card.clickable:hover { border-color: var(--accent); background: color-mix(in srgb, var(--bg-elev) 88%, var(--accent)); }
+.taskm-center-card.clickable:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.taskm-center-open-hint { margin-left: auto; font-size: 11px; color: #8fb4ff; white-space: nowrap; }
+.taskm-center-detail { display: flex; flex-direction: column; gap: 12px; }
+.taskm-center-detail-head { display: flex; align-items: center; gap: 8px; }
+.taskm-center-detail-title { margin: 0; font-size: 16px; color: var(--text); }
+.taskm-center-detail-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 10px; margin-top: 12px; }
+.taskm-center-detail-grid > div { display: flex; flex-direction: column; gap: 3px; padding: 8px 10px; border-radius: 8px; background: var(--bg-soft); border: 1px solid var(--border-soft); min-width: 0; }
+.taskm-center-detail-grid span { font-size: 10.5px; color: var(--text-faint); }
+.taskm-center-detail-grid b { font-size: 12.5px; color: var(--text); font-weight: 500; word-break: break-word; }
+.taskm-center-detail-desc { font-size: 13px; line-height: 1.75; color: var(--text-dim); white-space: pre-wrap; word-break: break-word; }
 .taskm-center-card .work-card-head { margin-bottom: 6px; }
 .taskm-center-desc { font-size: 12.5px; color: var(--text-dim); line-height: 1.65; white-space: pre-wrap; word-break: break-word; margin-bottom: 6px; }
 .taskm-center-meta { margin-top: 2px; }
@@ -2518,6 +2544,51 @@ html { transition: background-color 0.16s ease, color 0.16s ease; }
 .group-invite-sheet { width: 600px; max-width: calc(100vw - 32px); }
 .group-invite-link-row { display: flex; align-items: center; gap: 8px; }
 .group-invite-link-row .input { flex: 1; min-width: 0; font-size: 11.5px; }
+
+/* ---------- 权限模式 / 回退 / 任务管理增强 ---------- */
+.perm-mode-select { height: 24px; border: 1px solid var(--border-soft); border-radius: 999px; background: var(--bg-soft); color: var(--text-dim); font-size: 10.5px; padding: 0 6px; outline: none; cursor: pointer; }
+.perm-mode-select.danger { color: #ff9aa2; border-color: rgba(245, 82, 93, 0.5); background: rgba(245, 82, 93, 0.1); }
+.msg-rewind-btn { right: 92px; }
+.msg-rewind-user { display: block; margin: 4px 2px 0 auto; opacity: 0; border: 1px solid var(--border-soft); background: var(--bg-elev); color: var(--text-faint); font-size: 10px; padding: 2px 7px; border-radius: 6px; cursor: pointer; transition: opacity 0.12s; }
+.msg.user:hover .msg-rewind-user { opacity: 1; }
+.msg-rewind-user:hover { color: var(--text); border-color: var(--border); }
+
+.taskm-pin { display: inline-block; font-size: 9.5px; color: #ffd28a; border: 1px solid rgba(245, 165, 36, 0.35); background: rgba(245, 165, 36, 0.1); border-radius: 4px; padding: 0 4px; margin-right: 5px; line-height: 15px; vertical-align: 1px; }
+.taskm-row-tags { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 3px; }
+.taskm-tag { font-size: 9.5px; color: var(--text-faint); border: 1px solid var(--border-soft); border-radius: 4px; padding: 0 4px; line-height: 15px; white-space: nowrap; }
+.taskm-tag.wt { color: #9fd0ff; border-color: rgba(77, 155, 255, 0.32); background: rgba(77, 155, 255, 0.08); }
+.taskm-section { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--border-soft); }
+.taskm-section-title { font-size: 11.5px; font-weight: 600; color: var(--text-dim); margin-bottom: 8px; }
+.taskm-section-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.taskm-checklist { display: flex; flex-direction: column; gap: 5px; }
+.taskm-check-item { display: flex; align-items: center; gap: 7px; font-size: 12px; color: var(--text); padding: 4px 6px; border-radius: 7px; background: var(--bg-soft); border: 1px solid var(--border-soft); }
+.taskm-check-item span { flex: 1; min-width: 0; word-break: break-word; }
+.taskm-check-item.done span { color: var(--text-faint); text-decoration: line-through; }
+.taskm-x { border: none; background: transparent; color: var(--text-faint); cursor: pointer; font-size: 14px; line-height: 1; padding: 0 3px; }
+.taskm-x:hover { color: #ff9aa2; }
+.taskm-inline-add { display: flex; align-items: center; gap: 6px; margin-top: 6px; }
+.taskm-inline-add .input { flex: 1; min-width: 0; padding: 5px 8px; font-size: 12px; }
+.taskm-subtask-assignee { max-width: 130px; }
+.taskm-subtask-row { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding: 5px 6px; border-radius: 7px; background: var(--bg-soft); border: 1px solid var(--border-soft); margin-bottom: 5px; }
+.taskm-subtask-row .dlink { font-size: 12px; }
+.taskm-worktree-box { padding: 9px 10px; border-radius: 9px; border: 1px solid var(--border-soft); background: var(--bg-soft); font-size: 12px; line-height: 1.6; }
+.taskm-git-panel { margin-top: 10px; }
+.taskm-git-meta { display: flex; flex-wrap: wrap; gap: 6px 10px; font-size: 11px; color: var(--text-faint); }
+.taskm-git-meta b { color: var(--text); }
+.taskm-git-files { display: flex; flex-direction: column; gap: 4px; margin-top: 6px; max-height: 170px; overflow-y: auto; }
+.taskm-git-file { display: flex; align-items: center; gap: 6px; padding: 4px 6px; border-radius: 6px; background: var(--bg-soft); border: 1px solid var(--border-soft); }
+.taskm-git-st { font-size: 9.5px; min-width: 50px; color: #f3c48b; }
+.taskm-git-st.added, .taskm-git-st.untracked { color: #8fe3b8; }
+.taskm-git-st.deleted, .taskm-git-st.conflict { color: #ff9aa2; }
+.taskm-git-file-path { flex: 1; min-width: 0; text-align: left; font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.taskm-diff-box { margin-top: 8px; border: 1px solid var(--border-soft); border-radius: 8px; overflow: hidden; background: #0a0c10; }
+.taskm-diff-head { display: flex; align-items: center; justify-content: space-between; padding: 5px 8px; background: var(--bg-soft); font-size: 11px; }
+.taskm-diff-pre { margin: 0; padding: 8px; font-size: 11px; line-height: 1.55; overflow: auto; max-height: 230px; white-space: pre; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; }
+.taskm-diff-pre .diff-line.add { color: #8fe3b8; background: rgba(61, 220, 151, 0.08); display: block; }
+.taskm-diff-pre .diff-line.del { color: #ff9aa2; background: rgba(245, 82, 93, 0.08); display: block; }
+.taskm-diff-pre .diff-line.ctx { color: var(--text-dim); display: block; }
+.taskm-git-commit-row { display: flex; align-items: center; gap: 6px; margin-top: 8px; }
+.taskm-git-commit-row .input { flex: 1; min-width: 0; padding: 6px 8px; font-size: 12px; }
 
 @media (max-width: 1080px) {
   .taskm-stats { grid-template-columns: repeat(3, minmax(0, 1fr)); }
