@@ -114,6 +114,7 @@ export const S_BOT_MANUAL = [
   '## 十六、全局搜索与导出/分享',
   '- 按 Ctrl/Cmd+K 或会话顶栏搜索按钮打开全局搜索，可按「全部会话 / 当前会话」搜索会话标题和所有消息正文，关键词高亮，点击结果会切换到对应会话并定位消息。',
   '- 会话顶栏导出按钮或会话右键「导出 / 分享…」：可复制 Markdown、下载 Markdown、下载独立 HTML，或转发到 Mattermost；内容包含完整消息、文件/代码引用和任务清单。',
+  '- 在左侧会话列表右键群聊（或会话）可选择「只显示数量不提醒」：该会话来新消息时侧边栏照常累计未读数字，但不再弹桌面通知；再次右键选择「恢复消息提醒」即可恢复。',
   '',
   '## 十七、Mattermost 单点登录与私聊同步',
   '- 设置 → Mattermost 填写服务器地址、Bot Token，以及 OAuth 2.0 应用的 Client ID / Client Secret；回调地址填「当前访问地址/api/auth/mattermost/callback」（打包版为 http://127.0.0.1:17070/api/auth/mattermost/callback）。保存后会自动打开浏览器用 Mattermost 单点登录，登录成功后头像旁和「我」资料弹窗会标注 Mattermost 账号与在线状态；下次启动自动恢复登录。',

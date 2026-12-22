@@ -5560,6 +5560,11 @@ interface HumanWaitEntry {
   runId: string;
   conversationId: string;
   humanId: string;
+  /** 等待对象的成员快照：真人在 humans 表里临时找不到时仍能正常以他的身份回复 */
+  name: string;
+  role: string;
+  color: string;
+  initial: string;
   resolve: (decision: HumanWaitDecision) => void;
 }
 
@@ -5614,7 +5619,16 @@ function waitForHuman(
     };
 
     timer = setTimeout(() => finish('timeout'), HUMAN_WAIT_SECONDS * 1000);
-    humanWaits.set(runId, { runId, conversationId, humanId: human.memberId, resolve: finish });
+    humanWaits.set(runId, {
+      runId,
+      conversationId,
+      humanId: human.memberId,
+      name: human.name,
+      role: human.role,
+      color: human.color,
+      initial: human.initial,
+      resolve: finish,
+    });
     bus.on('event', onMessage);
 
     broadcast('human.wait', {
@@ -8198,8 +8212,16 @@ app.post('/api/runs/:runId/reply', async (c) => {
   const text = String(b?.text ?? '').trim();
   if (!text) return c.json({ error: 'text required' }, 400);
 
-  const human = getHuman(entry.humanId);
-  if (!human) return c.json({ error: 'human not found' }, 404);
+  const conv = getConversation(entry.conversationId);
+  const memberSnapshot = conv?.members.find((m) => m.memberId === entry.humanId && m.memberType === 'human');
+  const humanRecord = getHuman(entry.humanId);
+  const human = humanRecord ?? {
+    id: entry.humanId,
+    name: entry.name || memberSnapshot?.name || '同事',
+    color: entry.color || memberSnapshot?.color || '#5B8CFF',
+    initial: entry.initial || memberSnapshot?.initial || (entry.name || memberSnapshot?.name || '同').slice(0, 1),
+  };
+  if (!human.id) return c.json({ error: 'human not found' }, 404);
 
   const message = addMessage({
     conversationId: entry.conversationId,

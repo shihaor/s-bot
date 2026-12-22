@@ -1127,11 +1127,12 @@ export default function App() {
           // 自己的 run 已在 message.end 里提醒，这里用「该会话是否在跑」排除，避免重复弹。
           const incoming = p.authorType === 'agent' || p.authorType === 'human';
           const ownHuman = p.authorType === 'human' && !!p.authorId && p.authorId === localStorage.getItem('sbot.user');
-          if (incoming && !ownHuman && !runningIdsRef.current.has(p.conversationId)) {
+          const targetConv = conversationsRef.current.find((c) => c.id === p.conversationId);
+          if (incoming && !ownHuman && !targetConv?.muted && !runningIdsRef.current.has(p.conversationId)) {
             const who = p.authorType === 'agent'
               ? (agentsRef.current.find((a) => a.id === p.authorId)?.name ?? '智能体')
               : (p.authorName ?? '同事');
-            const where = conversationsRef.current.find((c) => c.id === p.conversationId)?.title ?? 'S-BOT';
+            const where = targetConv?.title ?? 'S-BOT';
             notifyDesktop(`${who} · ${where}`, (p.text ?? '').slice(0, 90));
           }
           if (p.conversationId === activeIdRef.current && !runningIdsRef.current.has(p.conversationId)) {
@@ -2605,7 +2606,7 @@ export default function App() {
               deadline: Date.now() + e.seconds * 1000,
             });
             setWaitReply('');
-            notifyDesktop(`${e.name} · ${conv.title}`, '智能体在等你拍板');
+            if (!conv.muted) notifyDesktop(`${e.name} · ${conv.title}`, '智能体在等你拍板');
           } else if (e.type === 'human.resume') {
             setHumanWait((cur) => (cur?.runId === e.runId ? null : cur));
           } else if (e.type === 'message.error') {
@@ -2636,7 +2637,7 @@ export default function App() {
             }
             void refreshTasks();
           } else if (e.type === 'task.confirm') {
-            notifyDesktop('S-BOT', '有任务等你确认');
+            if (!conv.muted) notifyDesktop('S-BOT', '有任务等你确认');
             void refreshTasks();
             showToast('有任务等你确认');
           } else if (e.type === 'task.bound') {
@@ -2851,7 +2852,13 @@ export default function App() {
     try {
       await updateConversation(c.id, patch);
       await reloadActive();
-      showToast('已更新');
+      showToast(
+        patch.muted === undefined
+          ? '已更新'
+          : patch.muted
+            ? '已设为只显示数量不提醒'
+            : '已恢复消息提醒',
+      );
     } catch (e) {
       showToast(String(e));
     }
@@ -3071,7 +3078,7 @@ export default function App() {
   function convMenuItems(c: Conversation): MenuItem[] {
     const items: MenuItem[] = [
       { label: c.pinned ? '取消置顶' : '置顶聊天', onClick: () => void patchConv(c, { pinned: !c.pinned }) },
-      { label: c.muted ? '取消免打扰' : '消息免打扰', onClick: () => void patchConv(c, { muted: !c.muted }) },
+      { label: c.muted ? '恢复消息提醒' : '只显示数量不提醒', onClick: () => void patchConv(c, { muted: !c.muted }) },
       { label: '重命名', onClick: () => setRenameTarget(c) },
     ];
     if (c.type === 'group') {
@@ -3840,8 +3847,8 @@ export default function App() {
               deadline: Date.now() + e.seconds * 1000,
             });
             setWaitReply('');
-            const where = conversations.find((c) => c.id === runConv)?.title ?? 'S-BOT';
-            notifyDesktop(`${e.name} · ${where}`, '智能体在等你拍板');
+            const waitConv = conversations.find((c) => c.id === runConv);
+            if (!waitConv?.muted) notifyDesktop(`${e.name} · ${waitConv?.title ?? 'S-BOT'}`, '智能体在等你拍板');
           } else if (e.type === 'human.resume') {
             setHumanWait((cur) => (cur?.runId === e.runId ? null : cur));
           } else if (e.type === 'workflow.start') {
@@ -3868,8 +3875,8 @@ export default function App() {
             lastFinishedId = e.savedId;
             clearStreaming(runConv);
             const who = agents.find((a) => a.id === e.agentId)?.name ?? '智能体';
-            const where = conversations.find((c) => c.id === runConv)?.title ?? 'S-BOT';
-            notifyDesktop(`${who} · ${where}`, e.text.slice(0, 90));
+            const doneConv = conversations.find((c) => c.id === runConv);
+            if (!doneConv?.muted) notifyDesktop(`${who} · ${doneConv?.title ?? 'S-BOT'}`, e.text.slice(0, 90));
             if (activeIdRef.current === runConv) {
               setMessages((prev) => [
                 ...prev,
@@ -3890,7 +3897,7 @@ export default function App() {
               setUnread((prev) => ({ ...prev, [runConv]: (prev[runConv] ?? 0) + 1 }));
             }
           } else if (e.type === 'task.confirm') {
-            notifyDesktop('S-BOT', '有任务等你确认');
+            if (!conversations.find((c) => c.id === runConv)?.muted) notifyDesktop('S-BOT', '有任务等你确认');
             if (activeIdRef.current === runConv) setMessages((prev) => [...prev, e.message]);
             else setUnread((prev) => ({ ...prev, [runConv]: (prev[runConv] ?? 0) + 1 }));
             void refreshTasks();
@@ -4230,7 +4237,7 @@ export default function App() {
             {groups.map((c) => (
               <div
                 key={c.id}
-                className={`conv ${activeId === c.id ? 'active' : ''} ${dropTargetId === c.id ? 'drop-target' : ''}`}
+                className={`conv ${activeId === c.id ? 'active' : ''} ${dropTargetId === c.id ? 'drop-target' : ''} ${c.muted ? 'quiet' : ''}`}
                 onClick={() => { setActiveId(c.id); setView('chat'); setDrawerOpen(false); setSearchOpen(false); }}
                 onContextMenu={(e) => { e.preventDefault(); setCtxMenu({ x: e.clientX, y: e.clientY, conv: c }); }}
                 {...convDirDrop(c.id)}
@@ -4263,6 +4270,7 @@ export default function App() {
                   <div className="conv-top">
                     <span className="conv-name">{c.title}</span>
                     <span className="conv-right">
+                      {c.muted && <span className="conv-quiet-tag" title="只显示数量不提醒">不提醒</span>}
                       <span className="conv-time">{c.lastMessage ? fmtTime(c.lastMessage.at) : ''}</span>
                       <span className="conv-badges">
                         {activeTaskCount(c.id) > 0 && <span className="cb-task">{activeTaskCount(c.id)} 任务</span>}
@@ -4283,7 +4291,7 @@ export default function App() {
               return (
                 <div
                   key={c.id}
-                  className={`conv ${activeId === c.id ? 'active' : ''} ${draggingMember?.id === m?.memberId ? 'dragging' : ''}`}
+                  className={`conv ${activeId === c.id ? 'active' : ''} ${draggingMember?.id === m?.memberId ? 'dragging' : ''} ${c.muted ? 'quiet' : ''}`}
                   draggable={!!m}
                   {...convDirDrop(c.id)}
                   onDragStart={(e) => {
@@ -4305,6 +4313,7 @@ export default function App() {
                     <div className="conv-top">
                       <span className="conv-name">{c.title}</span>
                       <span className="conv-right">
+                        {c.muted && <span className="conv-quiet-tag" title="只显示数量不提醒">不提醒</span>}
                         <span className="conv-time">{c.lastMessage ? fmtTime(c.lastMessage.at) : ''}</span>
                         <span className="conv-badges">
                           {activeTaskCount(c.id) > 0 && <span className="cb-task">{activeTaskCount(c.id)} 任务</span>}
