@@ -122,6 +122,7 @@ export const S_BOT_MANUAL = [
   '- 自动回复策略可选：不自动回复、全部自动回复、仅白名单联系人（按 Mattermost 用户名/姓名）、仅消息包含关键词；对私聊消息和频道/群组里 @你 的消息都生效。可填写「我的语气 / 自动回复要求」，S-BOT 会调用默认模型按该风格以你的口吻生成回复，并以你的身份发到 Mattermost（频道里的自动回复会回到原消息线程），同时写入 S-BOT 聊天记录。',
   '- 自动回复与同步需要已通过 Mattermost 单点登录（使用你本人的 Mattermost 访问令牌）；支持同步图片消息（png/jpg/gif/webp/bmp，单张 ≤5MB，最多 4 张），图片会直接显示在 S-BOT 消息里。自动回复时如果默认模型支持视觉识别（如 Qwen-VL、GPT-4o 等），会把图片一起发给模型理解后按你的语气回复；普通纯文本模型会提示看不了图片并请对方用文字说明。其他文件附件暂不同步。',
   '- 登录 Mattermost 后，S-BOT 上报技术组件中心时会带上 Mattermost 用户 ID；登记中心任务/读取中心项目时会用当前 Mattermost 身份通过中心新增的 Mattermost 单点登录方式换取中心会话，不需要单独登录中心；未登录 Mattermost 时无需登录中心。',
+  '- 智能体也可以直接使用设置面板配置的 Mattermost 身份发送消息：S-BOT 会向执行引擎注册 Mattermost 工具（MCP），智能体可用 `mattermost_list_channels` 查询账号可访问的频道，用 `mattermost_send_channel` 向指定频道 ID 发送消息（支持 `@here`/`@channel` 等提及，也支持通过 `file_paths` 上传本地附件，单文件 ≤50MB）。智能体不需要也不应该知道你的 Mattermost Token；该工具仅在设置中配置了 Mattermost 地址和可用凭据（或完成单点登录）后出现。',
   '',
   '## 十八、Seafile 同步到知识库',
   '- 在「设置 → 知识库（RAGFlow）」下方配置「Seafile 同步到知识库」：填 Seafile 地址、只读专用账号和密码，点「保存并测试连接」；连接成功后可点「加载资料库」查看账号能访问的资料库。',

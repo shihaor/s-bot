@@ -757,6 +757,15 @@ app.patch('/api/settings', async (c) => {
     refreshMattermostBridge();
   }
   if (
+    b?.mattermostUrl !== undefined ||
+    b?.mattermostToken !== undefined ||
+    b?.mattermostClientId !== undefined ||
+    b?.mattermostClientSecret !== undefined
+  ) {
+    // Mattermost 配置变化后重启执行引擎，让智能体拿到最新的 Mattermost MCP 凭据/工具
+    restartSidecar();
+  }
+  if (
     b?.seafileUrl !== undefined ||
     b?.seafileUsername !== undefined ||
     b?.seafilePassword !== undefined ||
@@ -1434,6 +1443,8 @@ app.get('/api/auth/mattermost/callback', async (c) => {
     markHumanOnline(result.human.id);
     broadcast('humans', {});
     refreshMattermostBridge();
+    // 单点登录令牌更新后重启执行引擎，让 Mattermost MCP 使用当前用户令牌
+    restartSidecar();
     return c.html(mmAuthHtml('登录成功', `${result.human.name}，已通过 Mattermost 单点登录。`, true));
   } catch (e) {
     return c.html(mmAuthHtml('登录失败', String((e as Error)?.message ?? e), false), 400);
@@ -1462,7 +1473,10 @@ app.get('/api/auth/mattermost/me', (c) => {
 app.post('/api/auth/mattermost/logout', (c) => {
   const auth = c.req.header('authorization') ?? '';
   const token = auth.toLowerCase().startsWith('bearer ') ? auth.slice(7).trim() : '';
-  if (token) mattermostAuthLogout(token);
+  if (token) {
+    mattermostAuthLogout(token);
+    restartSidecar();
+  }
   return c.json({ ok: true });
 });
 

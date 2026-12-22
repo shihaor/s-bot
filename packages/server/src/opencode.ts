@@ -11,6 +11,7 @@ import { conversationWorkspaceDir, getAgentSession, getDefaultModel, getSettings
 import { officePluginDir } from './office.js';
 import { ensureMcpShim, kitChromium } from './browserKit.js';
 import { kbMcpConfig } from './kbMcp.js';
+import { mattermostMcpConfig } from './mattermostMcp.js';
 import { ensureGitBaseline } from './workspace.js';
 
 const isWin = process.platform === 'win32';
@@ -642,6 +643,9 @@ function writeConfig(preferred?: ModelInfo | null) {
     const kb = kbMcpConfig();
     if (kb) servers['sbot-kb'] = kb;
     else delete servers['sbot-kb'];
+    const mm = mattermostMcpConfig();
+    if (mm) servers['sbot-mattermost'] = mm;
+    else delete servers['sbot-mattermost'];
     if (Object.keys(servers).length) {
       config.mcp = { ...current, servers };
       delete (config.mcp as Record<string, unknown>).browser;

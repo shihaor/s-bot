@@ -72,6 +72,7 @@ S-BOT 为开源软件，**系统本身不涉及收费、订阅或内购**；模�
 - **图片同步**：支持 png / jpg / gif / webp / bmp，单张不超过 5MB、每条最多 4 张；支持视觉模型识别，非视觉模型自动降级为文字提示；
 - **转发与分享**：会话可复制 / 下载 Markdown、下载独立 HTML、转发到 Mattermost；
 - **群邀请**：群主可在 S-BOT 群聊顶部「邀请到 Mattermost」发送带加入链接的邀请卡片，或复制邀请链接；链接 7 天内有效，接收方点击链接打开落地页并唤起 `sbot://` 协议，在确认弹窗中点击「接受并加入」后通过 P2P 群聊逻辑入群。
+- **智能体 Mattermost 工具（MCP）**：配置 Mattermost 后，执行引擎自动获得 `mattermost_list_channels`（查询可访问频道）和 `mattermost_send_channel`（向频道 ID 发送消息，支持 `@here`/`@channel` 提及与本地文件附件）；智能体直接复用设置面板里的 Mattermost 身份，不需要接触 Token。
 
 ### Seafile 同步知识库
 
