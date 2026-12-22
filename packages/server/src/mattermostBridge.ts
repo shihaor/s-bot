@@ -775,6 +775,11 @@ export function refreshMattermostBridge(): void {
   void pollBridge();
 }
 
+/** 该 S-BOT 会话是否已绑定某个 Mattermost 频道 */
+export function linkedMattermostChannelId(conversationId: string): string | null {
+  return state.channelLinks[conversationId]?.mmChannelId ?? null;
+}
+
 export function mattermostBridgeStatus(): {
   running: boolean;
   lastPollAt: number;

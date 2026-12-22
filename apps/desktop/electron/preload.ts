@@ -54,4 +54,12 @@ contextBridge.exposeInMainWorld('sbot', {
   /** 把代码面板脱离主窗口，在独立窗口打开 */
   openCodeWindow: (payload: { conversationId: string; title?: string }) =>
     ipcRenderer.invoke('sbot:open-code-window', payload) as Promise<{ ok: boolean; error?: string }>,
+  /** 监听 sbot:// 深链（如群聊邀请加入链接） */
+  onDeepLink: (cb: (url: string) => void) => {
+    const handler = (_e: unknown, url: string) => cb(String(url ?? ''));
+    ipcRenderer.on('app:deep-link', handler);
+    return () => ipcRenderer.removeListener('app:deep-link', handler);
+  },
+  /** 读取启动时携带的 sbot:// 深链（只返回一次） */
+  consumeDeepLink: () => ipcRenderer.invoke('sbot:consume-deep-link') as Promise<string | null>,
 });

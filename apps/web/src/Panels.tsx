@@ -505,6 +505,7 @@ export function TaskSuggestionDialog({
     title: string;
     description: string;
     priority: 'high' | 'mid' | 'low';
+    dueDate: number | null;
     projectId: string | null;
     projectTitle: string;
     registerCenter: boolean;
@@ -513,6 +514,7 @@ export function TaskSuggestionDialog({
   const [title, setTitle] = useState(suggestion.title);
   const [description, setDescription] = useState(suggestion.description);
   const [priority, setPriority] = useState<'high' | 'mid' | 'low'>(suggestion.priority);
+  const [dueDate, setDueDate] = useState(suggestion.dueDate ?? '');
   const [projects, setProjects] = useState<CenterProject[]>([]);
   const [projectsLoading, setProjectsLoading] = useState(true);
   const [centerAvailable, setCenterAvailable] = useState(true);
@@ -540,6 +542,7 @@ export function TaskSuggestionDialog({
     setTitle(suggestion.title);
     setDescription(suggestion.description);
     setPriority(suggestion.priority);
+    setDueDate(suggestion.dueDate ?? '');
     if (!projectTouchedRef.current) {
       const sug = (suggestion.project || '').trim();
       const match = sug ? projects.find((p) => p.title.trim().toLowerCase() === sug.toLowerCase()) : undefined;
@@ -606,6 +609,11 @@ export function TaskSuggestionDialog({
         ptitle = p?.title ?? '';
       }
     }
+    let dueTs: number | null = null;
+    if (dueDate) {
+      const parsed = new Date(`${dueDate}T23:59:59`).getTime();
+      if (Number.isFinite(parsed)) dueTs = parsed;
+    }
     setBusy(true);
     setError('');
     try {
@@ -613,6 +621,7 @@ export function TaskSuggestionDialog({
         title: t,
         description: description.trim(),
         priority,
+        dueDate: dueTs,
         projectId: pid,
         projectTitle: ptitle,
         registerCenter: needProject,
@@ -671,6 +680,15 @@ export function TaskSuggestionDialog({
             登记中心
           </label>
         </div>
+        <label className="task-float-field">
+          <span>截止时间（可选）</span>
+          <input
+            className="input"
+            type="date"
+            value={dueDate}
+            onChange={(e) => { setDueDate(e.target.value); markDirty(); }}
+          />
+        </label>
         {projectsLoading && <div className="task-float-hint">正在读取技术组件中心项目…</div>}
         {!centerAvailable && !projectsLoading && (
           <div className="task-float-warn">
@@ -1089,7 +1107,17 @@ export function TaskDialog({
   agents: Agent[];
   defaultConversationId: string | null;
   onCancel: () => void;
-  onSave: (input: { title: string; description: string; conversationId: string | null; priority: 'high' | 'mid' | 'low'; assigneeId: string | null }) => void;
+  onSave: (input: {
+    title: string;
+    description: string;
+    conversationId: string | null;
+    priority: 'high' | 'mid' | 'low';
+    assigneeId: string | null;
+    dueDate?: number | null;
+    projectId?: string | null;
+    projectTitle?: string;
+    registerCenter?: boolean;
+  }) => void;
   /** 对话式创建的草案 → 真正生成智能体 */
   onHireDraft?: (draft: AgentCoachDraft) => Promise<Agent | null>;
   /** 打开该智能体的执行会话（私聊） */
@@ -1101,9 +1129,48 @@ export function TaskDialog({
   const [conversationId, setConversationId] = useState<string>(task?.conversationId ?? defaultConversationId ?? '');
   const [assigneeId, setAssigneeId] = useState<string>(task?.assigneeId ?? '');
   const [priority, setPriority] = useState<'high' | 'mid' | 'low'>(task?.priority ?? 'mid');
+  const [dueDate, setDueDate] = useState(() => {
+    if (!task?.dueDate) return '';
+    const d = new Date(task.dueDate);
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  });
+  const [projects, setProjects] = useState<CenterProject[]>([]);
+  const [projectsLoading, setProjectsLoading] = useState(true);
+  const [centerAvailable, setCenterAvailable] = useState(true);
+  const [centerError, setCenterError] = useState('');
+  const [registerCenter, setRegisterCenter] = useState(false);
+  const [projectId, setProjectId] = useState('');
+  const [newProject, setNewProject] = useState('');
   const [error, setError] = useState('');
   const [pickOpen, setPickOpen] = useState(false);
   const [coachOpen, setCoachOpen] = useState(false);
+  const alreadyRegistered = !!task?.centerTaskId;
+
+  useEffect(() => {
+    let cancelled = false;
+    if (alreadyRegistered) {
+      setProjectsLoading(false);
+      return;
+    }
+    setProjectsLoading(true);
+    void fetchCenterProjects()
+      .then((list) => {
+        if (cancelled) return;
+        setProjects(list);
+        setCenterAvailable(true);
+        if (list.length) setProjectId((prev) => prev || list[0]!.id);
+        else { setProjectId('__new__'); setNewProject((prev) => prev || task?.projectTitle || ''); }
+      })
+      .catch((e) => {
+        if (cancelled) return;
+        setCenterAvailable(false);
+        setRegisterCenter(false);
+        setCenterError(String((e as Error)?.message ?? e));
+      })
+      .finally(() => { if (!cancelled) setProjectsLoading(false); });
+    return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const picked = agents.find((a) => a.id === assigneeId) ?? null;
   const seed = `帮我招一个能完成「${title.trim() || '这个任务'}」的智能体。${description.trim() ? `任务背景：${description.trim()}` : ''}`;
@@ -1149,13 +1216,70 @@ export function TaskDialog({
               {groups.map((g) => <option key={g.id} value={g.id}>{g.title}</option>)}
             </select>
           </label>
-          <div className="field" style={{ marginBottom: 4 }}><span>优先级</span>
-            <div className="seg" style={{ width: 'fit-content' }}>
-              {([['high', '高'], ['mid', '中'], ['low', '低']] as const).map(([k, n]) => (
-                <button key={k} type="button" className={priority === k ? 'on' : ''} onClick={() => setPriority(k)}>{n}</button>
-              ))}
+          <div className="two">
+            <label className="field"><span>截止时间</span>
+              <input
+                className="input"
+                type="date"
+                value={dueDate}
+                onChange={(e) => setDueDate(e.target.value)}
+              />
+            </label>
+            <div className="field" style={{ marginBottom: 4 }}><span>优先级</span>
+              <div className="seg" style={{ width: 'fit-content' }}>
+                {([['high', '高'], ['mid', '中'], ['low', '低']] as const).map(([k, n]) => (
+                  <button key={k} type="button" className={priority === k ? 'on' : ''} onClick={() => setPriority(k)}>{n}</button>
+                ))}
+              </div>
             </div>
           </div>
+
+          {alreadyRegistered ? (
+            <div className="task-center-box">
+              <b>已登记技术组件中心</b>
+              <span>{task?.projectTitle || '项目'} · 任务 #{task?.centerTaskId}</span>
+            </div>
+          ) : (
+            <div className="task-center-box">
+              <label className="mm-toggle">
+                <input
+                  type="checkbox"
+                  checked={registerCenter}
+                  disabled={!centerAvailable || projectsLoading}
+                  onChange={(e) => setRegisterCenter(e.target.checked)}
+                />
+                同时登记到技术组件中心（便于生成日报和周报）
+              </label>
+              {projectsLoading && <div className="sub" style={{ margin: '4px 0 0' }}>正在读取技术组件中心项目…</div>}
+              {!centerAvailable && !projectsLoading && (
+                <div className="sf-missing-hint" style={{ marginTop: 6 }}>
+                  未登录 Mattermost 或中心不可用，任务只保存在 S-BOT。{centerError ? `（${centerError}）` : ''}
+                </div>
+              )}
+              {registerCenter && centerAvailable && !projectsLoading && (
+                <div style={{ marginTop: 8 }}>
+                  <select
+                    className="input"
+                    value={projectId}
+                    onChange={(e) => { setProjectId(e.target.value); setError(''); }}
+                  >
+                    <option value="">请选择项目</option>
+                    {projects.map((p) => <option key={p.id} value={p.id}>{p.title}</option>)}
+                    <option value="__new__">＋ 新建项目…</option>
+                  </select>
+                  {projectId === '__new__' && (
+                    <input
+                      className="input"
+                      style={{ marginTop: 6 }}
+                      value={newProject}
+                      onChange={(e) => { setNewProject(e.target.value); setError(''); }}
+                      placeholder="输入新项目名称"
+                    />
+                  )}
+                </div>
+              )}
+            </div>
+          )}
         </div>
         <div className="sheet-foot">
           {error && <span className="foot-error">{error}</span>}
@@ -1168,7 +1292,36 @@ export function TaskDialog({
             onClick={() => {
               const t = title.trim();
               if (!t) { setError('任务标题不能为空'); return; }
-              onSave({ title: t, description: description.trim(), conversationId: conversationId || null, priority, assigneeId: assigneeId || null });
+              let dueTs: number | null = null;
+              if (dueDate) {
+                const parsed = new Date(`${dueDate}T23:59:59`).getTime();
+                if (Number.isFinite(parsed)) dueTs = parsed;
+              }
+              let pid: string | null = null;
+              let ptitle = '';
+              const shouldRegister = registerCenter && centerAvailable && !alreadyRegistered && !projectsLoading;
+              if (shouldRegister) {
+                if (projectId === '__new__') {
+                  ptitle = newProject.trim();
+                  if (!ptitle) { setError('请填写新项目名称'); return; }
+                } else {
+                  if (!projectId) { setError('请选择现有项目，或选择新建项目'); return; }
+                  const p = projects.find((x) => x.id === projectId);
+                  pid = projectId;
+                  ptitle = p?.title ?? '';
+                }
+              }
+              onSave({
+                title: t,
+                description: description.trim(),
+                conversationId: conversationId || null,
+                priority,
+                assigneeId: assigneeId || null,
+                dueDate: dueTs,
+                projectId: pid,
+                projectTitle: ptitle,
+                registerCenter: shouldRegister,
+              });
             }}
           >
             {task ? '保存' : '创建'}

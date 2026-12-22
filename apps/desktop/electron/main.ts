@@ -19,17 +19,60 @@ let mainWindow: BrowserWindow | null = null;
 let appBaseUrl = 'http://localhost:5173';
 let tray: Tray | null = null;
 let isQuitting = false;
+/** 从 sbot:// 协议唤起时暂存的加入链接，等待渲染进程读取 */
+let pendingDeepLink: string | null = null;
 
 app.setAppUserModelId('com.sbot.desktop');
+
+function extractDeepLink(argv: string[]): string | null {
+  for (const arg of argv) {
+    const s = String(arg ?? '').trim();
+    if (/^sbot:\/\//i.test(s)) return s;
+  }
+  return null;
+}
+
+function deliverDeepLink(url: string): void {
+  const clean = String(url ?? '').trim();
+  if (!/^sbot:\/\//i.test(clean)) return;
+  pendingDeepLink = clean;
+  showWindow();
+  try {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('app:deep-link', clean);
+    }
+  } catch { /* ignore */ }
+}
+
+function registerSbotProtocol(): void {
+  try {
+    if (isDev) {
+      const script = process.argv[1] ? path.resolve(process.argv[1]) : '';
+      if (script) app.setAsDefaultProtocolClient('sbot', process.execPath, [script]);
+    } else {
+      app.setAsDefaultProtocolClient('sbot');
+    }
+  } catch { /* 某些环境无法写注册表时不影响启动，仍可手动复制链接 */ }
+}
+
+registerSbotProtocol();
+const initialDeepLink = extractDeepLink(process.argv);
+if (initialDeepLink) pendingDeepLink = initialDeepLink;
+app.on('open-url', (event, url) => {
+  event.preventDefault();
+  deliverDeepLink(url);
+});
 
 // 单实例锁：重复启动时直接唤起已运行实例的主窗口，避免端口占用报错
 const gotSingleInstanceLock = app.requestSingleInstanceLock();
 if (!gotSingleInstanceLock) {
   app.quit();
 } else {
-  app.on('second-instance', () => {
-    // 用户再次启动时，把已运行实例的主窗口唤到前台（含从托盘恢复）
-    showWindow();
+  app.on('second-instance', (_event, argv) => {
+    // 用户再次启动时（含点击 sbot:// 邀请链接），把已运行实例的主窗口唤到前台
+    const link = extractDeepLink(argv);
+    if (link) deliverDeepLink(link);
+    else showWindow();
   });
 }
 
@@ -413,6 +456,13 @@ ipcMain.handle('sbot:update-download', async (event, payload: { url?: string; ve
   } catch (e) {
     return { ok: false, error: String((e as Error).message ?? e) };
   }
+});
+
+/** 渲染进程读取并清空待处理的 sbot:// 深链 */
+ipcMain.handle('sbot:consume-deep-link', () => {
+  const url = pendingDeepLink;
+  pendingDeepLink = null;
+  return url;
 });
 
 /** 用系统默认浏览器打开外部链接（单点登录授权页等） */

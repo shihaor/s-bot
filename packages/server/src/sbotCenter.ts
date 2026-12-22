@@ -300,12 +300,76 @@ export async function listWorkReports(input: {
   return all;
 }
 
+export interface CenterProjectTask {
+  id: string;
+  taskName: string;
+  describe: string;
+  businessId: string;
+  projectTitle: string;
+  status: string;
+  level: string;
+  dutyUserId: string;
+  userId: string;
+  startTime: number | null;
+  deadLine: number | null;
+  createTime: number | null;
+  finishTime: number | null;
+  completeUser: string;
+  testUser: string;
+}
+
+/** 技术组件中心里分配给当前用户（dutyUserId=我）的项目任务 */
+export async function listCenterMyTasks(): Promise<CenterProjectTask[]> {
+  const session = await ensureCenterSession();
+  const projects = await listCenterProjects().catch(() => [] as CenterProject[]);
+  const titleMap = new Map(projects.map((p) => [p.id, p.title]));
+  const all: CenterProjectTask[] = [];
+  for (let page = 1; page <= 20; page++) {
+    const json = await centerPost('/business/task/listAll', {
+      startPage: page,
+      limit: 100,
+      dutyUserId: idValue(session.userId),
+      orderBy: 'createTime',
+      orderDir: 'desc',
+    });
+    const data = json?.data;
+    const list: any[] = Array.isArray(data) ? data : Array.isArray(data?.list) ? data.list : [];
+    for (const t of list) {
+      if (!t || t.id === undefined || t.id === null) continue;
+      const businessId = String(t.businessId ?? t.business_id ?? '');
+      const numOrNull = (v: unknown) => (v === undefined || v === null || v === '' ? null : Number(v) || null);
+      all.push({
+        id: String(t.id),
+        taskName: String(t.taskName ?? t.title ?? ''),
+        describe: String(t.describe ?? ''),
+        businessId,
+        projectTitle: titleMap.get(businessId) ?? String(t.businessName ?? t.projectName ?? ''),
+        status: String(t.status ?? ''),
+        level: String(t.level ?? ''),
+        dutyUserId: String(t.dutyUserId ?? ''),
+        userId: String(t.userId ?? ''),
+        startTime: numOrNull(t.startTime),
+        deadLine: numOrNull(t.deadLine ?? t.deadline),
+        createTime: numOrNull(t.createTime),
+        finishTime: numOrNull(t.finishTime),
+        completeUser: String(t.completeUser ?? ''),
+        testUser: String(t.testUser ?? ''),
+      });
+      if (all.length >= 500) break;
+    }
+    const total = Number(data?.total ?? json?.total ?? NaN);
+    if (list.length < 100 || all.length >= 500 || (Number.isFinite(total) && all.length >= total)) break;
+  }
+  return all;
+}
+
 export interface RegisterCenterTaskInput {
   projectId?: string | null;
   projectTitle?: string;
   taskName: string;
   describe?: string;
   priority?: 'high' | 'mid' | 'low';
+  dueDate?: number | null;
 }
 
 export async function registerCenterTask(input: RegisterCenterTaskInput): Promise<{
@@ -344,14 +408,18 @@ export async function registerCenterTask(input: RegisterCenterTaskInput): Promis
   }
 
   const level = input.priority === 'high' ? 'IMPORTANT' : input.priority === 'low' ? 'LOWER' : 'NORMAL';
-  const json = await centerPost('/business/task/add', {
+  const body: Record<string, unknown> = {
     taskName,
     businessId: idValue(projectId),
     describe: String(input.describe ?? ''),
     dutyUserId: uid,
     userId: uid,
     level,
-  });
+  };
+  if (input.dueDate && Number.isFinite(Number(input.dueDate)) && Number(input.dueDate) > 0) {
+    body.deadLine = Number(input.dueDate);
+  }
+  const json = await centerPost('/business/task/add', body);
   const data = json?.data;
   const tid = data && typeof data === 'object' ? (data.id ?? data.taskId) : data;
   if (tid === undefined || tid === null || tid === '') throw new Error('技术组件中心登记任务未返回 id');

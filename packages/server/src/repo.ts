@@ -990,6 +990,12 @@ const mapTask = (r: any): Task => ({
   status: r.status,
   priority: r.priority,
   assigneeId: r.assignee_id ?? null,
+  dueDate: r.due_date ?? null,
+  projectId: r.project_id ?? null,
+  projectTitle: r.project_title ?? '',
+  centerTaskId: r.center_task_id ?? null,
+  centerTaskUrl: r.center_task_url ?? '',
+  source: r.source ?? 'manual',
   mrUrl: r.mr_url ?? '',
   mrTitle: r.mr_title ?? '',
   createdAt: r.created_at,
@@ -998,7 +1004,7 @@ const mapTask = (r: any): Task => ({
 
 export function listTasks(): Task[] {
   return db
-    .prepare("SELECT * FROM tasks ORDER BY CASE status WHEN 'done' THEN 1 ELSE 0 END, created_at DESC")
+    .prepare("SELECT * FROM tasks ORDER BY CASE status WHEN 'done' THEN 1 WHEN 'canceled' THEN 2 ELSE 0 END, created_at DESC")
     .all()
     .map(mapTask);
 }
@@ -1015,10 +1021,17 @@ export function createTask(input: {
   creatorName?: string;
   priority?: 'high' | 'mid' | 'low';
   assigneeId?: string | null;
+  dueDate?: number | null;
+  projectId?: string | null;
+  projectTitle?: string;
+  centerTaskId?: string | null;
+  centerTaskUrl?: string;
+  source?: Task['source'];
 }): Task {
-  const id = `task_${Date.now().toString(36)}`;
+  const id = `task_${Date.now().toString(36)}_${(seq++).toString(36)}`;
   db.prepare(
-    'INSERT INTO tasks (id, title, description, conversation_id, creator_name, status, priority, assignee_id, created_at, completed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)',
+    `INSERT INTO tasks (id, title, description, conversation_id, creator_name, status, priority, assignee_id, due_date, project_id, project_title, center_task_id, center_task_url, source, created_at, completed_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
   ).run(
     id,
     input.title,
@@ -1028,6 +1041,12 @@ export function createTask(input: {
     'todo',
     input.priority ?? 'mid',
     input.assigneeId ?? null,
+    input.dueDate ?? null,
+    input.projectId ?? null,
+    input.projectTitle ?? '',
+    input.centerTaskId ?? null,
+    input.centerTaskUrl ?? '',
+    input.source ?? 'manual',
     Date.now(),
   );
   return getTask(id)!;
@@ -1042,6 +1061,12 @@ export function updateTask(
     priority?: string;
     assigneeId?: string | null;
     status?: Task['status'];
+    dueDate?: number | null;
+    projectId?: string | null;
+    projectTitle?: string;
+    centerTaskId?: string | null;
+    centerTaskUrl?: string;
+    source?: Task['source'];
   },
 ): void {
   const fields: string[] = [];
@@ -1051,6 +1076,12 @@ export function updateTask(
   if (patch.conversationId !== undefined) { fields.push('conversation_id = ?'); values.push(patch.conversationId); }
   if (patch.priority !== undefined) { fields.push('priority = ?'); values.push(patch.priority); }
   if (patch.assigneeId !== undefined) { fields.push('assignee_id = ?'); values.push(patch.assigneeId); }
+  if (patch.dueDate !== undefined) { fields.push('due_date = ?'); values.push(patch.dueDate); }
+  if (patch.projectId !== undefined) { fields.push('project_id = ?'); values.push(patch.projectId); }
+  if (patch.projectTitle !== undefined) { fields.push('project_title = ?'); values.push(patch.projectTitle); }
+  if (patch.centerTaskId !== undefined) { fields.push('center_task_id = ?'); values.push(patch.centerTaskId); }
+  if (patch.centerTaskUrl !== undefined) { fields.push('center_task_url = ?'); values.push(patch.centerTaskUrl); }
+  if (patch.source !== undefined) { fields.push('source = ?'); values.push(patch.source); }
   if (patch.status !== undefined) {
     fields.push('status = ?');
     values.push(patch.status);

@@ -5,7 +5,7 @@ import { exec, execFile, spawn, spawnSync } from 'node:child_process';
 import { Readable } from 'node:stream';
 import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, relative, resolve } from 'node:path';
-import { homedir } from 'node:os';
+import { homedir, networkInterfaces } from 'node:os';
 import { Hono } from 'hono';
 import { cors } from 'hono/cors';
 import { streamSSE } from 'hono/streaming';
@@ -135,7 +135,7 @@ import {
 } from './opencode.js';
 import { createDataset, deleteDatasets, deleteDocuments, kbNameOf, listChunks, listDatasets, listDocuments, ragflowStatus, retrieve, updateChunk, uploadDocuments } from './ragflow.js';
 import { getLanIdentity, getLanPeers, registerPeer, setLanIdentity, setLanPaused, setLanPort } from './lan.js';
-import { ensureCenterSession, getCenterStatus, listCenterProjects, listWorkReports, registerCenterTask, reporterStatus, reportToCenter, startReporter } from './sbotCenter.js';
+import { ensureCenterSession, getCenterStatus, listCenterMyTasks, listCenterProjects, listWorkReports, registerCenterTask, reporterStatus, reportToCenter, startReporter } from './sbotCenter.js';
 import { browserToolkitInfo, ensureBrowserMcpStarted, openBrowserDir } from './browserMcp.js';
 import { browserKitInstallState, browserKitStatus, installBrowserKit } from './browserKit.js';
 import { ensureGitBaseline, listDir, listTree, originalFile, readWorkspaceFile, refreshGitBaseline, safeRel, searchFiles, workspaceChanges } from './workspace.js';
@@ -175,7 +175,7 @@ import {
   mattermostAuthSession,
   startMattermostAuth,
 } from './mattermostAuth.js';
-import { forwardSbotMessageToMattermost, mattermostBridgeStatus, refreshMattermostBridge, startMattermostBridge } from './mattermostBridge.js';
+import { forwardSbotMessageToMattermost, linkedMattermostChannelId, mattermostBridgeStatus, refreshMattermostBridge, startMattermostBridge } from './mattermostBridge.js';
 import { getSeafileStatus, refreshSeafileSync, seafileReposForUi, startSeafileSync, testSeafileConnection, triggerSeafileSync } from './seafileSync.js';
 import { broadcast, bus } from './events.js';
 import { generateWorkflow, validateWorkflow } from './workflow.js';
@@ -1865,6 +1865,374 @@ interface P2PInvite {
 
 const p2pInvites = new Map<string, P2PInvite>();
 
+/* ---------- P2P 群邀请链接（发到 Mattermost 频道，7 天内可重复加入） ---------- */
+
+const P2P_LINK_INVITES_FILE = join(dataDir, 'p2p-link-invites.json');
+const P2P_LINK_TTL = 7 * 24 * 60 * 60 * 1000;
+
+interface P2PLinkInviteRecord {
+  convId: string;
+  createdAt: number;
+  expiresAt: number;
+}
+
+function loadP2PLinkInvites(): Record<string, P2PLinkInviteRecord> {
+  try {
+    if (!existsSync(P2P_LINK_INVITES_FILE)) return {};
+    const raw = JSON.parse(readFileSync(P2P_LINK_INVITES_FILE, 'utf8')) as Record<string, P2PLinkInviteRecord>;
+    const now = Date.now();
+    const out: Record<string, P2PLinkInviteRecord> = {};
+    for (const [token, rec] of Object.entries(raw || {})) {
+      if (rec && rec.convId && Number(rec.expiresAt) > now) out[token] = rec;
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+const p2pLinkInvites: Record<string, P2PLinkInviteRecord> = loadP2PLinkInvites();
+const p2pLinkSummaryCache = new Map<string, { text: string; at: number }>();
+
+function saveP2PLinkInvites(): void {
+  try {
+    mkdirSync(dataDir, { recursive: true });
+    writeFileSync(P2P_LINK_INVITES_FILE, JSON.stringify(p2pLinkInvites, null, 2), 'utf8');
+  } catch { /* ignore */ }
+}
+
+function pruneP2PLinkInvites(): void {
+  const now = Date.now();
+  let changed = false;
+  for (const [token, rec] of Object.entries(p2pLinkInvites)) {
+    if (!rec || rec.expiresAt <= now) {
+      delete p2pLinkInvites[token];
+      p2pLinkSummaryCache.delete(token);
+      changed = true;
+    }
+  }
+  if (changed) saveP2PLinkInvites();
+}
+
+function p2pHostAddress(): string {
+  const candidates: Array<{ addr: string; name: string }> = [];
+  for (const [name, list] of Object.entries(networkInterfaces())) {
+    for (const ni of list ?? []) {
+      if (ni.family !== 'IPv4' || ni.internal) continue;
+      if (ni.address.startsWith('169.254.')) continue;
+      candidates.push({ addr: ni.address, name: name.toLowerCase() });
+    }
+  }
+  const isVirtual = (name: string) => /(docker|vethernet|wsl|vmware|virtualbox|vbox|hyper-v|tailscale|zerotier|loopback|bluetooth|tun|tap)/.test(name);
+  const score = (c: { addr: string; name: string }) => {
+    let s = 0;
+    if (isVirtual(c.name)) s += 20;
+    if (c.addr.startsWith('10.')) s += 0;
+    else if (c.addr.startsWith('192.168.')) s += 1;
+    else if (/^172\.(1[6-9]|2\d|3[01])\./.test(c.addr)) s += 2;
+    else s += 5;
+    if (/^172\.(17|18|19|2[0-4])\./.test(c.addr)) s += 8;
+    return s;
+  };
+  candidates.sort((a, b) => score(a) - score(b));
+  return candidates[0]?.addr || getLanIdentity().addrs[0] || '127.0.0.1';
+}
+
+function p2pHostPort(): number {
+  return Number(getLanIdentity().port || process.env.PORT || 8787);
+}
+
+function ensureHostP2PState(conv: Conversation): { ok: true; state: NonNullable<ReturnType<typeof getP2PState>> } | { ok: false; error: string; status: number } {
+  if (conv.type !== 'group') return { ok: false, error: '只能邀请到群聊', status: 400 };
+  const own = getLanIdentity();
+  let state = getP2PState(conv.id);
+  if (!state) {
+    state = {
+      groupId: `pg_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+      hostId: own.id,
+      token: Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2),
+      peers: [],
+    };
+    setP2PState(conv.id, state);
+  }
+  if (state.hostId !== own.id) return { ok: false, error: '只有群主能发送群邀请', status: 403 };
+  return { ok: true, state };
+}
+
+function createP2PLinkInvite(conv: Conversation): { ok: true; token: string; url: string; deepLink: string; host: string; port: number; expiresAt: number } | { ok: false; error: string; status: number } {
+  const ensured = ensureHostP2PState(conv);
+  if (!ensured.ok) return ensured;
+  pruneP2PLinkInvites();
+  const now = Date.now();
+  const token = `${Math.random().toString(36).slice(2)}${Math.random().toString(36).slice(2)}${now.toString(36)}`.replace(/[^a-zA-Z0-9]/g, '').slice(0, 32);
+  p2pLinkInvites[token] = { convId: conv.id, createdAt: now, expiresAt: now + P2P_LINK_TTL };
+  saveP2PLinkInvites();
+  const host = p2pHostAddress();
+  const port = p2pHostPort();
+  const url = `http://${host}:${port}/join/${encodeURIComponent(token)}`;
+  const deepLink = `sbot://join?invite=${encodeURIComponent(token)}&host=${encodeURIComponent(host)}&port=${port}`;
+  return { ok: true, token, url, deepLink, host, port, expiresAt: now + P2P_LINK_TTL };
+}
+
+async function p2pLinkSummary(token: string, conv: Conversation): Promise<string> {
+  const cached = p2pLinkSummaryCache.get(token);
+  if (cached && Date.now() - cached.at < 5 * 60 * 1000) return cached.text;
+  const text = await p2pSummary(conv);
+  p2pLinkSummaryCache.set(token, { text, at: Date.now() });
+  return text;
+}
+
+async function buildP2PLinkInvitePayload(token: string): Promise<{ ok: true; payload: P2PInvite & { inviteToken: string; expiresAt: number; memberCount: number } } | { ok: false; error: string; status: number }> {
+  pruneP2PLinkInvites();
+  const rec = p2pLinkInvites[token];
+  if (!rec) return { ok: false, error: '邀请链接已过期或不存在', status: 404 };
+  const conv = getConversation(rec.convId);
+  if (!conv) {
+    delete p2pLinkInvites[token];
+    saveP2PLinkInvites();
+    return { ok: false, error: '群聊已不存在', status: 404 };
+  }
+  const state = getP2PState(conv.id);
+  if (!state) return { ok: false, error: '群聊尚未准备好', status: 409 };
+  const own = getLanIdentity();
+  const summary = await p2pLinkSummary(token, conv);
+  const members = p2pMemberCards(conv);
+  return {
+    ok: true,
+    payload: {
+      inviteId: '',
+      inviteToken: token,
+      groupId: state.groupId,
+      title: conv.title,
+      token: state.token,
+      summary,
+      host: { id: own.id, name: own.name, host: p2pHostAddress(), port: p2pHostPort() },
+      members,
+      expiresAt: rec.expiresAt,
+      memberCount: members.length,
+    },
+  };
+}
+
+async function fetchP2PLinkPayloadFromHost(host: string, port: number, invite: string): Promise<{ ok: true; data: P2PInvite & { inviteToken?: string; expiresAt?: number; memberCount?: number }; host: string; port: number } | { ok: false; error: string; status: number }> {
+  const cleanHost = String(host ?? '').trim();
+  const cleanPort = Number(port);
+  if (!cleanHost || !/^[a-zA-Z0-9._:\-\[\]]+$/.test(cleanHost)) return { ok: false, error: '邀请链接里的主机地址不合法', status: 400 };
+  if (!Number.isFinite(cleanPort) || cleanPort <= 0 || cleanPort > 65535) return { ok: false, error: '邀请链接里的端口不合法', status: 400 };
+  if (!invite) return { ok: false, error: '邀请码为空', status: 400 };
+  const hostPart = cleanHost.includes(':') && !cleanHost.startsWith('[') ? `[${cleanHost}]` : cleanHost;
+  const url = `http://${hostPart}:${cleanPort}/api/p2p/join-payload/${encodeURIComponent(invite)}`;
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), 8000);
+  try {
+    const res = await fetch(url, { signal: ctl.signal });
+    const json = (await res.json().catch(() => null)) as any;
+    if (!res.ok || !json?.data?.groupId || !json?.data?.token) {
+      return { ok: false, error: String(json?.error ?? '邀请链接已失效或无法读取'), status: res.status === 404 ? 404 : 502 };
+    }
+    return { ok: true, data: json.data, host: cleanHost, port: cleanPort };
+  } catch {
+    return { ok: false, error: '无法连接发起人的 S-BOT（请确认在同一内网且 S-BOT 正在运行）', status: 502 };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function acceptP2PLinkPayload(invite: P2PInvite, profile: { name?: string; role?: string; color?: string; initial?: string }): Promise<{ ok: true; conv: Conversation; already: boolean } | { ok: false; error: string; status: number }> {
+  const existing = findConversationByP2PGroup(invite.groupId);
+  if (existing) return { ok: true, conv: existing, already: true };
+
+  const localName = String(profile?.name ?? '').trim() || '内网同事';
+  const localRole = String(profile?.role ?? '');
+  const localColor = String(profile?.color ?? '#5B8CFF');
+  const localInitial = String(profile?.initial ?? localName.slice(0, 1));
+  const self = upsertHuman({ name: localName, role: localRole });
+  const own = getLanIdentity();
+
+  const ownAgents: P2PMemberCard[] = listAgents()
+    .filter((a) => a.visibility !== 'private' && !a.id.startsWith('p_'))
+    .slice(0, 4)
+    .map((a) => ({
+      p2pId: `p_${own.id}_${a.id}`,
+      kind: 'agent' as const,
+      memberId: a.id,
+      name: a.name,
+      role: a.role,
+      color: a.color,
+      initial: a.initial,
+      skills: a.skills,
+    }));
+
+  const memberIds: string[] = [self.id];
+  for (const card of ownAgents) memberIds.push(card.memberId);
+  for (const card of invite.members.slice(0, 6)) {
+    if (!card?.p2pId || !card?.name) continue;
+    if (card.kind === 'agent') {
+      upsertP2PAgent({
+        id: card.p2pId,
+        name: card.name,
+        role: card.role,
+        color: card.color,
+        initial: card.initial,
+        skills: card.skills,
+      });
+    } else {
+      upsertP2PHuman({
+        id: card.p2pId,
+        name: `${card.name}（内网）`,
+        role: card.role,
+        color: card.color,
+        initial: card.initial,
+      });
+    }
+    memberIds.push(card.p2pId);
+  }
+
+  if (memberIds.length < 2) return { ok: false, error: '邀请里没有可加入的成员', status: 400 };
+  const conv = createGroup(invite.title, memberIds.slice(0, 10));
+  setP2PState(conv.id, {
+    groupId: invite.groupId,
+    hostId: invite.host.id,
+    token: invite.token,
+    peers: [{
+      id: invite.host.id,
+      name: invite.host.name,
+      host: invite.host.host,
+      port: invite.host.port,
+      token: invite.token,
+    }],
+  });
+
+  const shadowAgent = conv.members.find((m) => m.memberType === 'agent');
+  if (shadowAgent) {
+    addMessage({
+      conversationId: conv.id,
+      authorType: 'agent',
+      authorId: shadowAgent.memberId,
+      role: 'assistant',
+      text: invite.summary || '📋 群聊上下文摘要\n\n你已加入群聊，之前的完整记录不会同步。',
+      parts: [{ type: 'context-summary' }],
+    });
+  }
+
+  try {
+    await p2pPost(
+      invite.host.host,
+      invite.host.port,
+      '/api/p2p/accept',
+      {
+        kind: 'accept',
+        groupId: invite.groupId,
+        token: invite.token,
+        peer: { id: own.id, name: localName, port: own.port },
+        human: {
+          p2pId: `p_${own.id}_${self.id}`,
+          name: localName,
+          role: localRole,
+          color: localColor,
+          initial: localInitial,
+        },
+        agents: ownAgents,
+      },
+      invite.token,
+    );
+  } catch {
+    /* 群主暂时不可达，本地群先建好 */
+  }
+
+  const fresh = getConversation(conv.id);
+  if (fresh) broadcast('conversations', fresh);
+  return { ok: true, conv: fresh ?? conv, already: false };
+}
+
+function p2pJoinLandingHtml(token: string): string {
+  const safeToken = encodeURIComponent(token);
+  return `<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>加入 S-BOT 群聊</title>
+<style>
+  *{box-sizing:border-box}
+  body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#0a0c10;color:#e6eaf2;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei",sans-serif;padding:20px}
+  .card{width:100%;max-width:520px;background:#161a21;border:1px solid #2e394b;border-radius:18px;padding:24px;box-shadow:0 18px 60px rgba(0,0,0,.45)}
+  .brand{display:flex;align-items:center;gap:10px;color:#8a94a8;font-size:12px;letter-spacing:.08em;text-transform:uppercase;margin-bottom:14px}
+  .dot{width:9px;height:9px;border-radius:50%;background:#5b8cff;box-shadow:0 0 12px #5b8cff}
+  h1{font-size:20px;margin:0 0 8px;line-height:1.45}
+  .sub{font-size:13px;color:#8a94a8;line-height:1.65;margin:0 0 16px}
+  .summary{white-space:pre-wrap;word-break:break-word;font-size:13px;line-height:1.7;color:#cdd5e3;background:#0e1117;border:1px solid #252e3d;border-radius:12px;padding:12px 14px;max-height:260px;overflow:auto;margin-bottom:18px}
+  .actions{display:flex;gap:10px;flex-wrap:wrap}
+  button,a.btn{appearance:none;border:1px solid #2e394b;border-radius:10px;padding:10px 16px;font-size:13px;cursor:pointer;color:#e6eaf2;background:#1d2330;text-decoration:none;display:inline-flex;align-items:center;justify-content:center;gap:6px}
+  button.primary{background:#3b6ef0;border-color:#3b6ef0;color:#fff;font-weight:600}
+  button.primary:hover{background:#4c7cf5}
+  .hint{font-size:12px;color:#6f7a8f;line-height:1.7;margin-top:14px}
+  .err{color:#ffb4ba;background:rgba(245,82,93,.08);border:1px solid rgba(245,82,93,.35);border-radius:10px;padding:10px 12px;font-size:12.5px;margin-bottom:12px;display:none}
+  .ok{color:#8fe3b8;background:rgba(61,220,151,.08);border:1px solid rgba(61,220,151,.35);border-radius:10px;padding:10px 12px;font-size:12.5px;margin-bottom:12px;display:none}
+</style>
+</head>
+<body>
+<div class="card">
+  <div class="brand"><span class="dot"></span> S-BOT 群聊邀请</div>
+  <h1 id="title">正在读取邀请信息…</h1>
+  <p class="sub" id="meta"></p>
+  <div class="err" id="err"></div>
+  <div class="ok" id="ok">已尝试唤起 S-BOT，请在 S-BOT 弹窗中点击「接受并加入」。</div>
+  <pre class="summary" id="summary"></pre>
+  <div class="actions">
+    <button class="primary" id="open">打开 S-BOT 加入群聊</button>
+    <button id="copy">复制唤起链接</button>
+  </div>
+  <div class="hint">
+    需要电脑已安装并启动新版 S-BOT（支持 sbot:// 协议）。如果页面没有自动唤起 S-BOT，请点击上方按钮；若仍无反应，请先启动 S-BOT 后刷新本页重试。加入后消息通过局域网 P2P 同步，需要与发起人网络互通。
+  </div>
+</div>
+<script>
+(function(){
+  var token = ${JSON.stringify(safeToken)};
+  var sbotLink = 'sbot://join?invite=' + encodeURIComponent(token) + '&host=' + encodeURIComponent(location.hostname) + '&port=' + encodeURIComponent(location.port || '${p2pHostPort()}');
+  function deepLinkNow() { location.href = sbotLink; }
+  document.getElementById('open').onclick = function(){
+    document.getElementById('ok').style.display = 'block';
+    deepLinkNow();
+  };
+  document.getElementById('copy').onclick = function(){
+    var text = sbotLink;
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(function(){ document.getElementById('copy').textContent = '已复制'; setTimeout(function(){ document.getElementById('copy').textContent = '复制唤起链接'; }, 1800); }).catch(function(){ prompt('复制唤起链接', text); });
+    } else { prompt('复制唤起链接', text); }
+  };
+  fetch('/api/p2p/join-info/${safeToken}').then(function(r){ return r.json().then(function(j){ return { ok: r.ok, j: j }; }); }).then(function(res){
+    if (!res.ok || !res.j || !res.j.data) {
+      document.getElementById('title').textContent = '邀请链接不可用';
+      var e = document.getElementById('err');
+      e.style.display = 'block';
+      e.textContent = (res.j && res.j.error) || '邀请链接已过期或不存在';
+      document.getElementById('open').disabled = true;
+      document.getElementById('summary').style.display = 'none';
+      return;
+    }
+    var d = res.j.data;
+    document.getElementById('title').textContent = d.hostName + ' 邀请你加入 S-BOT 群聊「' + d.title + '」';
+    var exp = d.expiresAt ? new Date(d.expiresAt).toLocaleString() : '';
+    document.getElementById('meta').textContent = (d.memberCount || 0) + ' 位成员' + (exp ? ' · 链接有效期至 ' + exp : '');
+    document.getElementById('summary').textContent = d.summary || '（暂无群聊摘要）';
+    setTimeout(function(){
+      document.getElementById('ok').style.display = 'block';
+      deepLinkNow();
+    }, 900);
+  }).catch(function(err){
+    document.getElementById('title').textContent = '读取邀请信息失败';
+    var e = document.getElementById('err');
+    e.style.display = 'block';
+    e.textContent = '无法连接发起人的 S-BOT，请确认发起人电脑上的 S-BOT 正在运行，并与你处于同一内网。';
+  });
+})();
+</script>
+</body>
+</html>`;
+}
+
 function p2pOwnId(): string {
   return getLanIdentity().id;
 }
@@ -2295,6 +2663,120 @@ app.post('/api/p2p/invites/:inviteId/decline', (c) => {
   return c.json({ ok: true });
 });
 
+/** 生成 7 天有效的群邀请链接（只有群主可以生成） */
+app.post('/api/p2p/invite-link', async (c) => {
+  const b = await c.req.json().catch(() => ({} as any));
+  const conv = getConversation(String(b?.conversationId ?? ''));
+  if (!conv || conv.type !== 'group') return c.json({ ok: false, error: '只能从群聊生成邀请链接' }, 400);
+  const link = createP2PLinkInvite(conv);
+  if (!link.ok) return c.json({ ok: false, error: link.error }, link.status as any);
+  return c.json({
+    ok: true,
+    url: link.url,
+    deepLink: link.deepLink,
+    inviteToken: link.token,
+    host: link.host,
+    port: link.port,
+    expiresAt: link.expiresAt,
+  });
+});
+
+/** 落地页公开信息（不含群 token） */
+app.get('/api/p2p/join-info/:token', async (c) => {
+  const token = c.req.param('token');
+  if (!/^[a-zA-Z0-9_-]+$/.test(token)) return c.json({ ok: false, error: '邀请链接格式不正确' }, 400);
+  const built = await buildP2PLinkInvitePayload(token);
+  if (!built.ok) return c.json({ ok: false, error: built.error }, built.status as any);
+  const p = built.payload;
+  return c.json({
+    data: {
+      title: p.title,
+      hostName: p.host.name,
+      summary: p.summary,
+      memberCount: p.memberCount,
+      expiresAt: p.expiresAt,
+    },
+  });
+});
+
+/** 接收方 S-BOT 读取完整邀请载荷（含群 token，仅持有邀请链接者可读） */
+app.get('/api/p2p/join-payload/:token', async (c) => {
+  const token = c.req.param('token');
+  if (!/^[a-zA-Z0-9_-]+$/.test(token)) return c.json({ ok: false, error: '邀请链接格式不正确' }, 400);
+  const built = await buildP2PLinkInvitePayload(token);
+  if (!built.ok) return c.json({ ok: false, error: built.error }, built.status as any);
+  return c.json({ data: built.payload });
+});
+
+/** 在浏览器打开的邀请落地页：展示群信息并唤起 sbot:// 协议 */
+app.get('/join/:token', (c) => {
+  const token = c.req.param('token');
+  if (!/^[a-zA-Z0-9_-]+$/.test(token)) return c.text('邀请链接格式不正确', 400);
+  c.header('cache-control', 'no-store');
+  return c.html(p2pJoinLandingHtml(token));
+});
+
+/** 接收方 S-BOT 通过链接读取邀请信息（用于确认弹窗） */
+app.post('/api/p2p/link-invite-info', async (c) => {
+  const b = await c.req.json().catch(() => ({} as any));
+  const host = String(b?.host ?? '').trim();
+  const port = Number(b?.port ?? 0);
+  const invite = String(b?.invite ?? '').trim();
+  if (!invite) return c.json({ ok: false, error: '邀请码为空' }, 400);
+  const r = await fetchP2PLinkPayloadFromHost(host, port, invite);
+  if (!r.ok) return c.json({ ok: false, error: r.error }, r.status as any);
+  const d = r.data;
+  return c.json({
+    data: {
+      title: String(d.title ?? 'S-BOT 群聊'),
+      hostName: String(d.host?.name ?? '同事'),
+      summary: String(d.summary ?? ''),
+      memberCount: Array.isArray(d.members) ? d.members.length : 0,
+      expiresAt: Number(d.expiresAt ?? 0) || null,
+      host: r.host,
+      port: r.port,
+      invite,
+    },
+  });
+});
+
+/** 接收方 S-BOT 确认加入：按链接从群主拉取邀请载荷并加入群聊 */
+app.post('/api/p2p/link-invites/accept', async (c) => {
+  const b = await c.req.json().catch(() => ({} as any));
+  const host = String(b?.host ?? '').trim();
+  const port = Number(b?.port ?? 0);
+  const invite = String(b?.invite ?? '').trim();
+  if (!invite) return c.json({ ok: false, error: '邀请码为空' }, 400);
+  const r = await fetchP2PLinkPayloadFromHost(host, port, invite);
+  if (!r.ok) return c.json({ ok: false, error: r.error }, r.status as any);
+  const d = r.data;
+  const payload: P2PInvite = {
+    inviteId: '',
+    groupId: String(d.groupId ?? ''),
+    title: String(d.title ?? 'S-BOT 群聊'),
+    token: String(d.token ?? ''),
+    summary: String(d.summary ?? ''),
+    host: {
+      id: String(d.host?.id ?? ''),
+      name: String(d.host?.name ?? '内网同事'),
+      host: r.host,
+      port: r.port,
+    },
+    members: Array.isArray(d.members) ? d.members : [],
+  };
+  if (!payload.groupId || !payload.token || !payload.host.id) {
+    return c.json({ ok: false, error: '邀请载荷不完整' }, 502);
+  }
+  const accepted = await acceptP2PLinkPayload(payload, {
+    name: typeof b?.name === 'string' ? b.name : '',
+    role: typeof b?.role === 'string' ? b.role : '',
+    color: typeof b?.color === 'string' ? b.color : '',
+    initial: typeof b?.initial === 'string' ? b.initial : '',
+  });
+  if (!accepted.ok) return c.json({ ok: false, error: accepted.error }, accepted.status as any);
+  return c.json({ data: accepted.conv, already: accepted.already });
+});
+
 /** 群主收到接受：把新成员写成影子真人，记下 peer */
 app.post('/api/p2p/accept', async (c) => {
   const b = await c.req.json().catch(() => ({} as any));
@@ -2578,10 +3060,50 @@ app.post('/api/mattermost/invite', async (c) => {
 /** 机器人可发消息的频道列表（未配置时返回模拟频道） */
 app.get('/api/mattermost/channels', async (c) => {
   try {
-    return c.json({ data: await listMattermostChannels() });
+    const conversationId = String(c.req.query('conversationId') ?? '');
+    const data = await listMattermostChannels();
+    return c.json({
+      data,
+      meta: { defaultChannelId: conversationId ? linkedMattermostChannelId(conversationId) : null },
+    });
   } catch (e) {
     return c.json({ error: String((e as Error).message ?? e) }, 502);
   }
+});
+
+/** 把 S-BOT 群聊邀请卡片发到指定 Mattermost 频道（含 7 天有效加入链接） */
+app.post('/api/mattermost/group-invite', async (c) => {
+  const b = await c.req.json().catch(() => ({} as any));
+  const conversationId = String(b?.conversationId ?? '');
+  const channelId = String(b?.channelId ?? '').trim();
+  if (!channelId) return c.json({ ok: false, error: '请选择要发送到的 Mattermost 频道' }, 400);
+  const conv = getConversation(conversationId);
+  if (!conv || conv.type !== 'group') return c.json({ ok: false, error: '只能从群聊发送邀请' }, 400);
+  const link = createP2PLinkInvite(conv);
+  if (!link.ok) return c.json({ ok: false, error: link.error }, link.status as any);
+
+  const uid = c.req.header('x-sbot-user') ?? '';
+  const inviter = uid ? getHuman(uid)?.name : null;
+  const note = String(b?.message ?? '').trim();
+  const summary = (await p2pLinkSummary(link.token, conv)).replace(/\r/g, '').slice(0, 700);
+  const days = Math.round(P2P_LINK_TTL / 86400000);
+  const body = [
+    note,
+    `**${inviter ? `${inviter} ` : ''}邀请你加入 S-BOT 群聊「${conv.title}」**`,
+    `成员：${conv.members.length} 位 · 链接 ${days} 天内有效`,
+    summary,
+    `👉 [点击加入 S-BOT 群聊](${link.url})`,
+    '> 需要电脑已安装并启动 S-BOT，并与发起人网络互通。',
+  ].filter(Boolean).join('\n\n');
+  const result = await sendMattermostChannel(channelId, body);
+  if (!result.ok) return c.json({ ...result, url: link.url, error: result.error || '发送邀请失败' }, 400);
+  return c.json({
+    ...result,
+    url: link.url,
+    deepLink: link.deepLink,
+    inviteToken: link.token,
+    expiresAt: link.expiresAt,
+  });
 });
 
 /** 把一段信息转发到指定频道的信道（Mattermost channel） */
@@ -3831,6 +4353,16 @@ app.post('/api/tasks', async (c) => {
     creatorName: String(b?.creatorName ?? '未知'),
     priority: ['high', 'mid', 'low'].includes(b?.priority) ? b.priority : 'mid',
     assigneeId: b?.assigneeId ? String(b.assigneeId) : null,
+    dueDate: b?.dueDate !== undefined && b?.dueDate !== null && Number.isFinite(Number(b.dueDate)) && Number(b.dueDate) > 0
+      ? Number(b.dueDate)
+      : null,
+    projectId: b?.projectId ? String(b.projectId) : null,
+    projectTitle: String(b?.projectTitle ?? ''),
+    centerTaskId: b?.centerTaskId ? String(b.centerTaskId) : null,
+    centerTaskUrl: String(b?.centerTaskUrl ?? ''),
+    source: ['manual', 'suggestion', 'gitlab', 'center', 'import'].includes(String(b?.source))
+      ? (String(b.source) as 'manual' | 'suggestion' | 'gitlab' | 'center' | 'import')
+      : 'manual',
   });
   broadcast('task', task, task.conversationId ?? undefined);
   return c.json({ data: task }, 201);
@@ -3874,10 +4406,18 @@ app.post('/api/center/tasks', async (c) => {
       taskName: String(b?.taskName ?? b?.title ?? ''),
       describe: String(b?.describe ?? b?.description ?? ''),
       priority: ['high', 'mid', 'low'].includes(b?.priority) ? b.priority : 'mid',
+      dueDate: Number.isFinite(Number(b?.dueDate)) && Number(b?.dueDate) > 0 ? Number(b.dueDate) : null,
     });
     return c.json({ data });
   } catch (e) {
     return c.json({ error: String((e as Error)?.message ?? e) }, 400);
+  }
+});
+app.get('/api/center/tasks/mine', async (c) => {
+  try {
+    return c.json({ data: await listCenterMyTasks() });
+  } catch (e) {
+    return c.json({ error: String((e as Error)?.message ?? e), data: [] }, 400);
   }
 });
 
@@ -3887,6 +4427,7 @@ async function suggestTaskFromConversation(conversationId: string): Promise<{
   description: string;
   priority: 'high' | 'mid' | 'low';
   project: string;
+  dueDate?: string;
 } | null> {
   if (!getConversation(conversationId)) return null;
   const msgs = listMessages(conversationId, 30)
@@ -3904,8 +4445,9 @@ async function suggestTaskFromConversation(conversationId: string): Promise<{
     '适合生成任务的情况：有明确要做/已做的事项、开发/修改/交付物、需要跟进的问题、调研/整理/评审结论落地等。',
     '不适合的情况：寒暄、简单问答、纯解释概念、确认收到、没有行动项的闲聊。',
     '任务摘要要综合对话中已经完成和待完成的执行内容，写得具体、便于直接用于日报和周报；后续对话有新进展时，应把新进展合并进摘要。',
+    '如果对话里提到明确的截止日期，可给出 dueDate（YYYY-MM-DD）；没提到就留空字符串，不要编造。',
     '只输出一个 JSON 对象，不要输出其他文字，格式：',
-    '{"is_task":true,"title":"20字以内的任务标题","description":"任务摘要：背景、已完成/要做的事项、产出或验收点，150字以内","priority":"high|mid|low","project":"从对话推断出的项目名称，没有就空字符串"}',
+    '{"is_task":true,"title":"20字以内的任务标题","description":"任务摘要：背景、已完成/要做的事项、产出或验收点，150字以内","priority":"high|mid|low","project":"从对话推断出的项目名称，没有就空字符串","dueDate":"YYYY-MM-DD 或空字符串"}',
     '如果不适合生成任务，输出：{"is_task":false}',
   ].join('\n');
   try {
@@ -3916,11 +4458,14 @@ async function suggestTaskFromConversation(conversationId: string): Promise<{
     if (json?.is_task !== true) return null;
     const title = String(json.title ?? '').trim().slice(0, 80);
     if (!title) return null;
+    const rawDue = String(json.dueDate ?? '').trim();
+    const dueDate = /^\d{4}-\d{2}-\d{2}$/.test(rawDue) ? rawDue : undefined;
     return {
       title,
       description: String(json.description ?? '').trim().slice(0, 1000),
       priority: (['high', 'mid', 'low'].includes(String(json.priority)) ? json.priority : 'mid') as 'high' | 'mid' | 'low',
       project: String(json.project ?? '').trim().slice(0, 80),
+      dueDate,
     };
   } catch {
     return null;
@@ -3946,8 +4491,18 @@ app.patch('/api/tasks/:id', async (c) => {
     description: typeof b?.description === 'string' ? b.description : undefined,
     conversationId: b?.conversationId === null ? null : typeof b?.conversationId === 'string' ? b.conversationId : undefined,
     priority: ['high', 'mid', 'low'].includes(b?.priority) ? b.priority : undefined,
-    status: ['todo', 'awaiting', 'done'].includes(b?.status) ? b.status : undefined,
+    status: ['todo', 'doing', 'awaiting', 'done', 'canceled'].includes(b?.status) ? b.status : undefined,
     assigneeId: b?.assigneeId === null ? null : typeof b?.assigneeId === 'string' ? b.assigneeId : undefined,
+    dueDate: b?.dueDate === null
+      ? null
+      : b?.dueDate !== undefined && Number.isFinite(Number(b.dueDate)) && Number(b.dueDate) > 0
+        ? Number(b.dueDate)
+        : undefined,
+    projectId: b?.projectId === null ? null : typeof b?.projectId === 'string' ? b.projectId : undefined,
+    projectTitle: typeof b?.projectTitle === 'string' ? b.projectTitle : undefined,
+    centerTaskId: b?.centerTaskId === null ? null : typeof b?.centerTaskId === 'string' ? b.centerTaskId : undefined,
+    centerTaskUrl: typeof b?.centerTaskUrl === 'string' ? b.centerTaskUrl : undefined,
+    source: ['manual', 'suggestion', 'gitlab', 'center', 'import'].includes(String(b?.source)) ? b.source : undefined,
   });
   const task = getTask(id);
   broadcast('task', task, task?.conversationId ?? undefined);

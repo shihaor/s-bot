@@ -4,6 +4,8 @@ import confetti from 'canvas-confetti';
 import {
   addHumanMember,
   acceptP2PInvite,
+  acceptP2PLinkInvite,
+  fetchP2PLinkInviteInfo,
   addMember as addMemberApi,
   bindConversationWorkspace,
   unbindConversationWorkspace,
@@ -103,6 +105,7 @@ const CodePanel = lazy(() => import('./CodePanel').then((m) => ({ default: m.Cod
 const ModelTopology = lazy(() => import('./ModelTopology').then((m) => ({ default: m.ModelTopology })));
 const GitLabPage = lazy(() => import('./GitLabPage').then((m) => ({ default: m.GitLabPage })));
 const WorkReportPage = lazy(() => import('./WorkReportPage').then((m) => ({ default: m.WorkReportPage })));
+const TaskManagementPage = lazy(() => import('./TaskManagementPage').then((m) => ({ default: m.TaskManagementPage })));
 import SettingsPage from './SettingsPage';
 import WorkflowEditor from './WorkflowEditor';
 import WorkflowCoach from './WorkflowCoach';
@@ -114,6 +117,7 @@ import ChatTasksDialog from './ChatTasksDialog';
 import { Markdown } from './markdown';
 import { ColleagueSearchDialog, MattermostInviteDialog } from './Colleagues';
 import { MattermostForwardDialog } from './MattermostForward';
+import { GroupInviteDialog } from './GroupInviteDialog';
 import { animateDrawer, animateIntro, animateOverlay, animatePanel, animateToast } from './anim';
 import {
   ConfirmDialog,
@@ -798,7 +802,7 @@ export default function App() {
   const [runtime, setRuntime] = useState('');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
-  const [view, setView] = useState<'chat' | 'home' | 'agents' | 'skills' | 'models' | 'gitlab' | 'work' | 'lab' | 'servers' | 'network' | 'cloud' | 'settings'>('chat');
+  const [view, setView] = useState<'chat' | 'home' | 'agents' | 'skills' | 'models' | 'gitlab' | 'work' | 'tasks' | 'lab' | 'servers' | 'network' | 'cloud' | 'settings'>('chat');
   const [toast, setToast] = useState('');
   const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; conv: Conversation } | null>(null);
   /** 有新版本时右上角出现的更新入口 */
@@ -846,8 +850,12 @@ export default function App() {
     hostName: string;
     summary: string;
     memberCount: number;
+    expiresAt?: number | null;
+    link?: { host: string; port: number; invite: string };
   } | null>(null);
   const [p2pInviteBusy, setP2pInviteBusy] = useState(false);
+  const [groupInviteOpen, setGroupInviteOpen] = useState(false);
+  const lastJoinLinkRef = useRef<{ url: string; at: number } | null>(null);
   /** 正在接收远端文件时的进度 */
   const [fileJob, setFileJob] = useState<{ jobId: string; name: string; received: number; total: number } | null>(null);
   const [findColleaguesOpen, setFindColleaguesOpen] = useState(false);
@@ -1249,6 +1257,70 @@ export default function App() {
     es.addEventListener('file.done', onEvent);
     es.addEventListener('file.failed', onEvent);
     return () => es.close();
+  }, []);
+
+  // 处理 sbot:// 深链（例如 Mattermost 群邀请落地页唤起的加入链接）
+  useEffect(() => {
+    const sbot = (window as unknown as {
+      sbot?: {
+        onDeepLink?: (cb: (url: string) => void) => () => void;
+        consumeDeepLink?: () => Promise<string | null>;
+      };
+    }).sbot;
+    if (!sbot?.onDeepLink) return;
+    let disposed = false;
+
+    const handle = async (rawUrl: string) => {
+      const raw = String(rawUrl ?? '').trim();
+      if (!raw) return;
+      let parsed: URL;
+      try {
+        parsed = new URL(raw);
+      } catch {
+        showToast('无法识别的群邀请链接');
+        return;
+      }
+      if (parsed.protocol !== 'sbot:') return;
+      const invite = parsed.searchParams.get('invite') ?? '';
+      const host = parsed.searchParams.get('host') ?? '';
+      const port = Number(parsed.searchParams.get('port') ?? 0);
+      if (!invite || !host || !Number.isFinite(port) || port <= 0) {
+        showToast('群邀请链接不完整，请重新向发起人获取');
+        return;
+      }
+      const now = Date.now();
+      if (lastJoinLinkRef.current && lastJoinLinkRef.current.url === raw && now - lastJoinLinkRef.current.at < 3000) return;
+      lastJoinLinkRef.current = { url: raw, at: now };
+      try {
+        const info = await fetchP2PLinkInviteInfo({ host, port, invite });
+        if (disposed) return;
+        setP2pInvite({
+          inviteId: '',
+          groupId: '',
+          title: info.title,
+          hostName: info.hostName,
+          summary: info.summary,
+          memberCount: info.memberCount,
+          expiresAt: info.expiresAt,
+          link: { host, port, invite },
+        });
+        notifyDesktop('群聊邀请', `${info.hostName} 邀请你加入「${info.title}」`);
+      } catch (e) {
+        showToast(String((e as Error)?.message ?? e));
+      }
+    };
+
+    const off = sbot.onDeepLink((url) => {
+      void handle(url);
+      void sbot.consumeDeepLink?.();
+    });
+    void sbot.consumeDeepLink?.().then((url) => {
+      if (url && !disposed) void handle(url);
+    });
+    return () => {
+      disposed = true;
+      off?.();
+    };
   }, []);
 
   // 启动时补拉还没处理的提问 / 审批；运行中定时补拉，避免错过推送后卡在"正在提问"
@@ -1921,16 +1993,30 @@ export default function App() {
     if (!p2pInvite || p2pInviteBusy) return;
     setP2pInviteBusy(true);
     try {
-      const conv = await acceptP2PInvite(p2pInvite.inviteId, {
-        name: profile.name,
-        role: profile.role,
-        color: profile.color,
-        initial: profile.initial,
-      });
+      let conv: Conversation;
+      let already = false;
+      if (p2pInvite.link) {
+        const r = await acceptP2PLinkInvite({
+          ...p2pInvite.link,
+          name: profile.name,
+          role: profile.role,
+          color: profile.color,
+          initial: profile.initial,
+        });
+        conv = r.conversation;
+        already = r.already;
+      } else {
+        conv = await acceptP2PInvite(p2pInvite.inviteId, {
+          name: profile.name,
+          role: profile.role,
+          color: profile.color,
+          initial: profile.initial,
+        });
+      }
       await refreshConversations();
       setActiveId(conv.id);
       setView('chat');
-      showToast(`已加入「${p2pInvite.title}」`);
+      showToast(already ? `你已在群聊「${p2pInvite.title}」中` : `已加入「${p2pInvite.title}」`);
       setP2pInvite(null);
     } catch (e) {
       showToast(String(e));
@@ -1941,10 +2027,12 @@ export default function App() {
 
   async function declineP2PInviteNow() {
     if (!p2pInvite) return;
-    try {
-      await declineP2PInvite(p2pInvite.inviteId);
-    } catch {
-      /* ignore */
+    if (!p2pInvite.link) {
+      try {
+        await declineP2PInvite(p2pInvite.inviteId);
+      } catch {
+        /* ignore */
+      }
     }
     setP2pInvite(null);
   }
@@ -2227,14 +2315,60 @@ export default function App() {
     conversationId: string | null;
     priority: 'high' | 'mid' | 'low';
     assigneeId?: string | null;
+    dueDate?: number | null;
+    projectId?: string | null;
+    projectTitle?: string;
+    registerCenter?: boolean;
   }) {
     const editing = taskDialog?.task ?? null;
     try {
-      if (editing) await updateTaskApi(editing.id, input);
-      else await createTaskApi(input);
+      const creatorName = (profile.name && profile.name !== '未知') ? profile.name : (user?.name ?? '未知');
+      let saved: Task;
+      if (editing) {
+        saved = await updateTaskApi(editing.id, {
+          title: input.title,
+          description: input.description,
+          conversationId: input.conversationId,
+          priority: input.priority,
+          assigneeId: input.assigneeId ?? null,
+          dueDate: input.dueDate ?? null,
+        });
+      } else {
+        saved = await createTaskApi({
+          title: input.title,
+          description: input.description,
+          conversationId: input.conversationId,
+          creatorName,
+          priority: input.priority,
+          assigneeId: input.assigneeId ?? null,
+          dueDate: input.dueDate ?? null,
+          source: 'manual',
+        });
+      }
+      let centerNote = '';
+      if (input.registerCenter && !editing?.centerTaskId) {
+        try {
+          const r = await registerCenterTask({
+            projectId: input.projectId ?? null,
+            projectTitle: input.projectTitle ?? '',
+            taskName: input.title,
+            describe: input.description,
+            priority: input.priority,
+            dueDate: input.dueDate ?? null,
+          });
+          saved = await updateTaskApi(saved.id, {
+            projectId: r.projectId,
+            projectTitle: r.projectTitle,
+            centerTaskId: r.taskId,
+          });
+          centerNote = `，已登记技术组件中心项目「${r.projectTitle}」`;
+        } catch (e) {
+          centerNote = `；登记技术组件中心失败：${String((e as Error)?.message ?? e)}`;
+        }
+      }
       await refreshTasks();
       setTaskDialog(null);
-      showToast(editing ? '任务已更新' : '任务已创建');
+      showToast(`${editing ? '任务已更新' : '任务已创建'}${centerNote}`);
       // 任务所在会话（或当前打开的会话）绑定了代码目录时，派发时一并带给智能体的执行会话
       const srcConvId = input.conversationId ?? editing?.conversationId ?? (view === 'chat' ? active?.id : null);
       const wsDir = (srcConvId ? conversations.find((c) => c.id === srcConvId)?.workspaceDir : '') ?? '';
@@ -2288,6 +2422,7 @@ export default function App() {
     title: string;
     description: string;
     priority: 'high' | 'mid' | 'low';
+    dueDate: number | null;
     projectId: string | null;
     projectTitle: string;
     registerCenter: boolean;
@@ -2296,15 +2431,16 @@ export default function App() {
     if (!cur) return;
     const convId = cur.convId;
     const creatorName = (profile.name && profile.name !== '未知') ? profile.name : (user?.name ?? '未知');
-    const task = await createTaskApi({
+    let task = await createTaskApi({
       title: input.title,
       description: input.description,
       conversationId: convId,
       creatorName,
       priority: input.priority,
       assigneeId: null,
+      dueDate: input.dueDate ?? null,
+      source: 'suggestion',
     });
-    await refreshTasks();
     let centerNote = '';
     if (input.registerCenter) {
       try {
@@ -2314,12 +2450,19 @@ export default function App() {
           taskName: input.title,
           describe: input.description,
           priority: input.priority,
+          dueDate: input.dueDate ?? null,
+        });
+        task = await updateTaskApi(task.id, {
+          projectId: r.projectId,
+          projectTitle: r.projectTitle,
+          centerTaskId: r.taskId,
         });
         centerNote = `，已登记到技术组件中心项目「${r.projectTitle}」`;
       } catch (e) {
         centerNote = `；登记技术组件中心失败：${String((e as Error)?.message ?? e)}`;
       }
     }
+    await refreshTasks();
     taskSuggestionDismissedRef.current.add(convId);
     taskSuggestionRef.current = null;
     setTaskSuggestion(null);
@@ -4042,6 +4185,9 @@ export default function App() {
           <button className={`rail-btn ${view === 'work' ? 'active' : ''}`} title="工作内容" onClick={() => setView('work')}>
             <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><rect x="4" y="3" width="16" height="18" rx="2" /><path d="M8 8h8M8 12h8M8 16h5" /></svg>
           </button>
+          <button className={`rail-btn ${view === 'tasks' ? 'active' : ''}`} title="任务管理" onClick={() => setView('tasks')}>
+            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><rect x="3.5" y="4" width="17" height="16" rx="2" /><path d="M7.5 9.5l2 2 4-4M7.5 16h9" /></svg>
+          </button>
           <div className="spacer" />
           <button
             className={`rail-btn ${view === 'settings' ? 'active' : ''}`}
@@ -4060,7 +4206,7 @@ export default function App() {
 
         <aside
           className="sidebar"
-          style={{ display: view === 'agents' || view === 'skills' || view === 'models' || view === 'gitlab' || view === 'work' || view === 'lab' || view === 'servers' || view === 'network' || view === 'cloud' || view === 'settings' ? 'none' : 'flex' }}
+          style={{ display: view === 'agents' || view === 'skills' || view === 'models' || view === 'gitlab' || view === 'work' || view === 'tasks' || view === 'lab' || view === 'servers' || view === 'network' || view === 'cloud' || view === 'settings' ? 'none' : 'flex' }}
         >
           <div className="side-head">
             <h1>消息</h1>
@@ -4500,6 +4646,22 @@ export default function App() {
             <Suspense fallback={<div className="page work-page"><div className="mt-empty">正在加载工作内容…</div></div>}>
               <WorkReportPage onToast={showToast} />
             </Suspense>
+          ) : view === 'tasks' ? (
+            <Suspense fallback={<div className="page work-page"><div className="mt-empty">正在加载任务管理…</div></div>}>
+              <TaskManagementPage
+                agents={agents}
+                conversations={conversations}
+                onToast={showToast}
+                creatorName={(profile.name && profile.name !== '未知') ? profile.name : (user?.name ?? '未知')}
+                onOpenConversation={(convId) => { setView('chat'); setActiveId(convId); }}
+                onDispatchTask={(task) => {
+                  if (!task.assigneeId) { showToast('请先给任务指派一个智能体'); return; }
+                  const wsDir = task.conversationId ? (conversations.find((c) => c.id === task.conversationId)?.workspaceDir ?? '') : '';
+                  setView('chat');
+                  void dispatchTaskToAgent(task.assigneeId, task.title, task.description, { workspaceDir: wsDir });
+                }}
+              />
+            </Suspense>
           ) : view === 'settings' ? (
             <SettingsPage
               onToast={showToast}
@@ -4717,6 +4879,20 @@ export default function App() {
                       ))}
                     </span>
                     <span>{aiCount} AI · {humanCount} 真人</span>
+                  </button>
+                )}
+                {active.type === 'group' && (
+                  <button
+                    className="chip mm-invite-chip"
+                    title="邀请 Mattermost 频道里的同事加入本群"
+                    onClick={() => setGroupInviteOpen(true)}
+                  >
+                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                      <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
+                      <circle cx="9" cy="7" r="4" />
+                      <path d="M19 8v6M22 11h-6" />
+                    </svg>
+                    邀请到 Mattermost
                   </button>
                 )}
                 <button className="icon-btn" title="全局搜索会话和消息 (Ctrl+K)" onClick={() => setSearchOpen(true)}>
@@ -5437,7 +5613,10 @@ export default function App() {
               <p>{p2pInvite.hostName} 邀请你加入「{p2pInvite.title}」，已有 {p2pInvite.memberCount} 位成员。</p>
             </div>
             <div className="sheet-body">
-              <div className="p2p-invite-note">加入后只同步这份摘要，之前的完整聊天记录不会拉取。</div>
+              <div className="p2p-invite-note">
+                加入后只同步这份摘要，之前的完整聊天记录不会拉取。
+                {p2pInvite.expiresAt ? ` 邀请链接有效期至 ${new Date(p2pInvite.expiresAt).toLocaleString()}。` : ''}
+              </div>
               <pre className="p2p-invite-summary">{p2pInvite.summary || '📋 群聊上下文摘要\n\n（群主没有附摘要）'}</pre>
             </div>
             <div className="sheet-foot">
@@ -5482,6 +5661,13 @@ export default function App() {
         />
       )}
       {manualOpen && <ManualDialog onClose={() => setManualOpen(false)} />}
+      {groupInviteOpen && active?.type === 'group' && (
+        <GroupInviteDialog
+          conversation={active}
+          onClose={() => setGroupInviteOpen(false)}
+          onToast={showToast}
+        />
+      )}
       {inviteExternalOpen && (
         <MattermostInviteDialog
           username={inviteExternalUser}

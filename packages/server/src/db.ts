@@ -217,6 +217,12 @@ ensureColumn('gitlab_messages', 'meta', "meta TEXT NOT NULL DEFAULT '{}'");
 
 ensureColumn('tasks', 'mr_url', "mr_url TEXT NOT NULL DEFAULT ''");
 ensureColumn('tasks', 'mr_title', "mr_title TEXT NOT NULL DEFAULT ''");
+ensureColumn('tasks', 'due_date', 'due_date INTEGER');
+ensureColumn('tasks', 'project_id', 'project_id TEXT');
+ensureColumn('tasks', 'project_title', "project_title TEXT NOT NULL DEFAULT ''");
+ensureColumn('tasks', 'center_task_id', 'center_task_id TEXT');
+ensureColumn('tasks', 'center_task_url', "center_task_url TEXT NOT NULL DEFAULT ''");
+ensureColumn('tasks', 'source', "source TEXT NOT NULL DEFAULT 'manual'");
 
 db.exec(`
 CREATE TABLE IF NOT EXISTS skill_versions (

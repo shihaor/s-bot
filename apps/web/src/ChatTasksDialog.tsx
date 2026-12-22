@@ -10,9 +10,11 @@ interface Props {
 }
 
 const STATUS: Record<Task['status'], { label: string; cls: string }> = {
-  todo: { label: '进行中', cls: 'todo' },
+  todo: { label: '待处理', cls: 'todo' },
+  doing: { label: '进行中', cls: 'doing' },
   awaiting: { label: '待确认', cls: 'awaiting' },
   done: { label: '已完成', cls: 'done' },
+  canceled: { label: '已取消', cls: 'canceled' },
 };
 
 const PRIORITY: Record<Task['priority'], string> = { high: '高', mid: '中', low: '低' };
@@ -33,7 +35,7 @@ export default function ChatTasksDialog({ tasks, agents, onClose, onToggle, onEd
   }, [tasks]);
 
   const selected = selectedId ? list.find((t) => t.id === selectedId) ?? null : null;
-  const doing = tasks.filter((t) => t.status !== 'done').length;
+  const doing = tasks.filter((t) => t.status !== 'done' && t.status !== 'canceled').length;
 
   const assigneeName = (t: Task) => {
     if (!t.assigneeId) return '未指派';
@@ -67,6 +69,7 @@ export default function ChatTasksDialog({ tasks, agents, onClose, onToggle, onEd
               <dt>负责人</dt><dd>{assigneeName(selected)}</dd>
               <dt>创建人</dt><dd>{selected.creatorName || '-'}</dd>
               <dt>创建时间</dt><dd>{fmtTime(selected.createdAt)}</dd>
+              <dt>截止时间</dt><dd>{selected.dueDate ? fmtTime(selected.dueDate) : '-'}</dd>
               <dt>完成时间</dt><dd>{selected.completedAt ? fmtTime(selected.completedAt) : '-'}</dd>
               <dt>任务 ID</dt><dd className="mono">{selected.id}</dd>
             </dl>

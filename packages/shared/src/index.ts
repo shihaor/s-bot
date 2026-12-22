@@ -155,7 +155,8 @@ export interface ModelInfo {
   outputPrice?: number;
 }
 
-export type TaskStatus = 'todo' | 'awaiting' | 'done';
+export type TaskStatus = 'todo' | 'doing' | 'awaiting' | 'done' | 'canceled';
+export type TaskSource = 'manual' | 'suggestion' | 'gitlab' | 'center' | 'import';
 
 /** 群聊的聊天逻辑图：节点 + 条件连线 */
 export type WorkflowNodeType = 'start' | 'agent' | 'human' | 'parallel' | 'accept' | 'end';
@@ -221,6 +222,15 @@ export interface Task {
   priority: 'high' | 'mid' | 'low';
   /** 指派给哪个智能体（可选） */
   assigneeId?: string | null;
+  /** 截止时间（毫秒时间戳，可空） */
+  dueDate?: number | null;
+  /** 技术组件中心登记信息 */
+  projectId?: string | null;
+  projectTitle?: string;
+  centerTaskId?: string | null;
+  centerTaskUrl?: string;
+  /** 任务来源 */
+  source?: TaskSource;
   /** 关联的 GitLab MR 链接与标题 */
   mrUrl?: string;
   mrTitle?: string;

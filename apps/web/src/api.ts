@@ -1003,6 +1003,12 @@ export async function createTask(input: {
   creatorName?: string;
   priority?: 'high' | 'mid' | 'low';
   assigneeId?: string | null;
+  dueDate?: number | null;
+  projectId?: string | null;
+  projectTitle?: string;
+  centerTaskId?: string | null;
+  centerTaskUrl?: string;
+  source?: Task['source'];
 }): Promise<Task> {
   const res = await apiFetch('/api/tasks', {
     method: 'POST',
@@ -1021,6 +1027,7 @@ export interface TaskSuggestion {
   description: string;
   priority: 'high' | 'mid' | 'low';
   project: string;
+  dueDate?: string;
 }
 
 export async function fetchTaskSuggestion(conversationId: string): Promise<TaskSuggestion | null> {
@@ -1056,6 +1063,7 @@ export async function registerCenterTask(input: {
   taskName: string;
   describe?: string;
   priority?: 'high' | 'mid' | 'low';
+  dueDate?: number | null;
 }): Promise<RegisterCenterTaskResult> {
   const res = await apiFetch('/api/center/tasks', {
     method: 'POST',
@@ -1065,6 +1073,31 @@ export async function registerCenterTask(input: {
   const body = (await res.json().catch(() => ({}))) as { data?: RegisterCenterTaskResult; error?: string };
   if (!res.ok || !body.data) throw new Error(body.error || `登记技术组件中心失败（${res.status}）`);
   return body.data;
+}
+
+export interface CenterProjectTask {
+  id: string;
+  taskName: string;
+  describe: string;
+  businessId: string;
+  projectTitle: string;
+  status: string;
+  level: string;
+  dutyUserId: string;
+  userId: string;
+  startTime: number | null;
+  deadLine: number | null;
+  createTime: number | null;
+  finishTime: number | null;
+  completeUser: string;
+  testUser: string;
+}
+
+export async function fetchCenterMyTasks(): Promise<CenterProjectTask[]> {
+  const res = await apiFetch('/api/center/tasks/mine');
+  const body = (await res.json().catch(() => ({}))) as { data?: CenterProjectTask[]; error?: string };
+  if (!res.ok) throw new Error(body.error || `读取技术组件中心任务失败（${res.status}）`);
+  return body.data ?? [];
 }
 
 export interface CenterStatusData {
@@ -1117,7 +1150,20 @@ export async function fetchWorkReports(input: {
 
 export async function updateTask(
   id: string,
-  patch: { title?: string; description?: string; conversationId?: string | null; priority?: string; status?: Task['status']; assigneeId?: string | null },
+  patch: {
+    title?: string;
+    description?: string;
+    conversationId?: string | null;
+    priority?: string;
+    status?: Task['status'];
+    assigneeId?: string | null;
+    dueDate?: number | null;
+    projectId?: string | null;
+    projectTitle?: string;
+    centerTaskId?: string | null;
+    centerTaskUrl?: string;
+    source?: Task['source'];
+  },
 ): Promise<Task> {
   const res = await apiFetch(`/api/tasks/${id}`, {
     method: 'PATCH',
@@ -1589,6 +1635,119 @@ export interface MattermostChannel {
 export async function fetchMattermostChannels(): Promise<MattermostChannel[]> {
   const r = await getJson<{ data: MattermostChannel[] }>('/api/mattermost/channels');
   return r.data;
+}
+
+/** 读取 Mattermost 频道列表，并给出该 S-BOT 群已绑定的默认频道 */
+export async function fetchMattermostChannelsForInvite(conversationId: string): Promise<{ channels: MattermostChannel[]; defaultChannelId: string | null }> {
+  const r = await getJson<{ data: MattermostChannel[]; meta?: { defaultChannelId?: string | null } }>(
+    `/api/mattermost/channels?conversationId=${encodeURIComponent(conversationId)}`,
+  );
+  return { channels: r.data, defaultChannelId: r.meta?.defaultChannelId ?? null };
+}
+
+/** 生成 7 天有效的 S-BOT 群邀请链接（仅群主） */
+export async function createP2PInviteLink(conversationId: string): Promise<{
+  ok: boolean;
+  url?: string;
+  deepLink?: string;
+  inviteToken?: string;
+  host?: string;
+  port?: number;
+  expiresAt?: number;
+  error?: string;
+}> {
+  const res = await apiFetch('/api/p2p/invite-link', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ conversationId }),
+  });
+  return (await res.json().catch(() => ({ ok: false, error: `生成邀请链接失败（${res.status}）` }))) as {
+    ok: boolean;
+    url?: string;
+    deepLink?: string;
+    inviteToken?: string;
+    host?: string;
+    port?: number;
+    expiresAt?: number;
+    error?: string;
+  };
+}
+
+/** 把 S-BOT 群邀请卡片发送到 Mattermost 频道（含加入链接） */
+export async function sendMattermostGroupInvite(input: {
+  conversationId: string;
+  channelId: string;
+  message?: string;
+}): Promise<{
+  ok: boolean;
+  mock?: boolean;
+  postId?: string;
+  channel?: MattermostChannel;
+  url?: string;
+  deepLink?: string;
+  inviteToken?: string;
+  expiresAt?: number;
+  error?: string;
+}> {
+  const res = await apiFetch('/api/mattermost/group-invite', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(input),
+  });
+  return (await res.json().catch(() => ({ ok: false, error: '返回解析失败' }))) as {
+    ok: boolean;
+    mock?: boolean;
+    postId?: string;
+    channel?: MattermostChannel;
+    url?: string;
+    deepLink?: string;
+    inviteToken?: string;
+    expiresAt?: number;
+    error?: string;
+  };
+}
+
+export interface P2PLinkInviteInfo {
+  title: string;
+  hostName: string;
+  summary: string;
+  memberCount: number;
+  expiresAt: number | null;
+  host: string;
+  port: number;
+  invite: string;
+}
+
+/** 接收方 S-BOT 按链接读取邀请信息（用于入群确认框） */
+export async function fetchP2PLinkInviteInfo(input: { host: string; port: number; invite: string }): Promise<P2PLinkInviteInfo> {
+  const res = await apiFetch('/api/p2p/link-invite-info', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(input),
+  });
+  const body = (await res.json().catch(() => ({}))) as { data?: P2PLinkInviteInfo; error?: string };
+  if (!res.ok || !body.data) throw new Error(body.error ?? `读取邀请信息失败（${res.status}）`);
+  return body.data;
+}
+
+/** 接收方 S-BOT 按链接接受群邀请 */
+export async function acceptP2PLinkInvite(input: {
+  host: string;
+  port: number;
+  invite: string;
+  name: string;
+  role: string;
+  color: string;
+  initial: string;
+}): Promise<{ conversation: Conversation; already: boolean }> {
+  const res = await apiFetch('/api/p2p/link-invites/accept', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(input),
+  });
+  const body = (await res.json().catch(() => ({}))) as { data?: Conversation; already?: boolean; error?: string };
+  if (!res.ok || !body.data) throw new Error(body.error ?? `加入群聊失败（${res.status}）`);
+  return { conversation: body.data, already: !!body.already };
 }
 
 /** 把一段 Markdown 转发到指定频道 */
