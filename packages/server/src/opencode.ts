@@ -960,7 +960,8 @@ export async function ensureStarted(model?: ModelInfo | null): Promise<boolean> 
 
     const password = await new Promise<string | null>((res) => {
       let buf = '';
-      const timer = setTimeout(() => res(null), 20000);
+      // 首次冷启动可能较慢（杀毒扫描 / 低配磁盘），给足 45 秒，避免偶发超时后误回退到无工具的普通对话模型
+      const timer = setTimeout(() => res(null), 45000);
       const onData = (d: Buffer) => {
         buf += d.toString();
         if (process.env.SBOT_OPENCODE_LOG) process.stdout.write(`[opencode] ${d.toString()}`);

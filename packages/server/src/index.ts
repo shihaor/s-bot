@@ -8124,11 +8124,15 @@ app.post('/api/conversations/:id/messages', async (c) => {
     });
 
     let opencodeOn = false;
+    /** 回退到普通对话模型（没有执行引擎/写文件工具）时的原因，用于给用户明确提示 */
+    let opencodeFallbackReason = wantsOpencode ? '' : '当前为普通对话模式或未配置可用模型';
     if (wantsOpencode) {
       try {
         opencodeOn = await ensureOpencode(defaultModel!);
-      } catch {
+        if (!opencodeOn) opencodeFallbackReason = getOpencodeStatus().error || '执行引擎未启动或版本不兼容';
+      } catch (e) {
         opencodeOn = false;
+        opencodeFallbackReason = String((e as Error)?.message ?? e);
       }
     }
 
@@ -8406,6 +8410,7 @@ app.post('/api/conversations/:id/messages', async (c) => {
                 // 一个字都没出、也没动过工具就失败 → 回退到普通模型
                 usedOpencode = false;
                 failed = false;
+                opencodeFallbackReason = ev.message || '执行引擎运行失败';
               } else {
                 failed = true;
                 await stream.writeSSE({ event: 'message.error', data: JSON.stringify({ id: messageId, error: ev.message }) });
@@ -8446,6 +8451,7 @@ app.post('/api/conversations/:id/messages', async (c) => {
           if (!full && !aborted && !sawEvent) {
             // 还没吐字、也没动过工具就失败 → 回退到普通模型
             usedOpencode = false;
+            opencodeFallbackReason = String((err as Error)?.message ?? err);
           } else {
             failed = true;
             await stream.writeSSE({ event: 'message.error', data: JSON.stringify({ id: messageId, error: String(err) }) });
@@ -8512,9 +8518,10 @@ app.post('/api/conversations/:id/messages', async (c) => {
           if (!full) full = '这次没生成成功，稍后再试。';
           await stream.writeSSE({ event: 'message.error', data: JSON.stringify({ id: messageId, error: String(lastErr) }) });
         }
-        // 普通对话模型没有写文件工具：如果它声称已生成文件，明确提示内容并未落盘
+        // 普通对话模型没有写文件工具：如果它声称已生成文件，明确提示内容并未落盘，并附上回退原因
         if (!failed && !aborted && full && unverifiedFileClaim(full, workspaceDirFor(id), 0)) {
-          const warn = '\n\n> ⚠️ 系统校验：当前未启用执行引擎写文件工具，以上“已生成文件”的内容并未保存到磁盘。';
+          const why = opencodeFallbackReason ? `（原因：${opencodeFallbackReason.slice(0, 180)}）` : '';
+          const warn = `\n\n> ⚠️ 系统校验：本次未启用执行引擎写文件工具${why}，以上“已生成文件”的内容并未保存到磁盘。请到「设置 → 执行引擎」检查引擎状态后重试。`;
           full += warn;
           await stream.writeSSE({ event: 'message.delta', data: JSON.stringify({ id: messageId, delta: warn }) });
         }
