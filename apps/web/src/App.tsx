@@ -1,4 +1,4 @@
-﻿import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
+﻿import { lazy, memo, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { Agent, ChatIntro, Conversation, GroupWorkflow, Member, Message, ModelInfo, Task } from '@sbot/shared';
 import confetti from 'canvas-confetti';
 import {
@@ -41,6 +41,8 @@ import {
   fetchLanPeers,
   fetchMessages,
   fetchMattermostMe,
+  fetchMattermostDirectoryUsers,
+  openMattermostDm,
   pollMattermostSso,
   startMattermostSso,
   fetchLiveRun,
@@ -89,6 +91,7 @@ import {
   type FormField,
   type HumanInfo,
   type LanPeer,
+  type MattermostDirectoryUser,
   type AgentCoachDraft,
 } from './api';
 import { droppedPath, hasFileDrag, hasMemberDrag, isDirectoryDrag, readFileDrag, readMemberDrag, setFileDrag, setMemberDrag, type MemberPayload } from './drag';
@@ -279,7 +282,7 @@ function FileToolChip({ tool }: { tool: ToolChip }) {
     <>
       <span className={`tool-chip file ${tool.status}`} title={file}>
         <span className="dot" />
-        📄 {fileName}
+        <span className="tc-name">📄 {fileName}</span>
         <button className="tc-act" disabled={busy} onClick={(e) => { e.stopPropagation(); void doPreview(); }}>预览</button>
         <button className="tc-act" onClick={(e) => { e.stopPropagation(); void doReveal(); }}>打开目录</button>
       </span>
@@ -337,19 +340,22 @@ function ToolRow({ tools, collapsible = true }: { tools: ToolChip[]; collapsible
       )}
       {expanded && (
         <div className="tool-row">
-          {tools.map((t) => (t.file ? (
-            <FileToolChip key={t.toolId} tool={t} />
-          ) : (
-            <span
-              key={t.toolId}
-              className={`tool-chip ${t.status}${t.detail ? ' has-detail' : ''}`}
-              title={t.detail ? `${t.name}\n${t.detail}` : t.name}
-              onClick={() => { if (t.detail) setOpenId((cur) => (cur === t.toolId ? null : t.toolId)); }}
-            >
-              <span className="dot" />
-              {toolLabel(t.name, t.detail)}
-            </span>
-          )))}
+          {tools.map((t) => (
+            <div key={t.toolId} className={`tool-cell${t.file ? ' file' : ''}`}>
+              {t.file ? (
+                <FileToolChip tool={t} />
+              ) : (
+                <span
+                  className={`tool-chip ${t.status}${t.detail ? ' has-detail' : ''}`}
+                  title={t.detail ? `${t.name}\n${t.detail}` : t.name}
+                  onClick={() => { if (t.detail) setOpenId((cur) => (cur === t.toolId ? null : t.toolId)); }}
+                >
+                  <span className="dot" />
+                  <span className="tc-name">{toolLabel(t.name, t.detail)}</span>
+                </span>
+              )}
+            </div>
+          ))}
         </div>
       )}
       {open?.detail && (
@@ -367,8 +373,17 @@ function ToolRow({ tools, collapsible = true }: { tools: ToolChip[]; collapsible
   );
 }
 
-function RichText({ text }: { text: string }) {
+const RichText = memo(function RichText({ text }: { text: string }) {
   return <Markdown text={text} />;
+});
+
+/** 流式输出阶段只渲染纯文本（不做 Markdown 解析），消息结束后再一次性渲染完整 Markdown */
+function StreamingPlainText({ text }: { text: string }) {
+  const LIMIT = 120_000;
+  const shown = text.length > LIMIT
+    ? `${text.slice(0, 4000)}\n\n…（中间已省略 ${text.length - 24000} 字，结束后显示完整内容）…\n\n${text.slice(-20000)}`
+    : text;
+  return <pre className="stream-plain">{shown}</pre>;
 }
 
 function ExecutionCard({ plan }: { plan: ExecutionPlan }) {
@@ -792,6 +807,9 @@ export default function App() {
   const [messages, setMessages] = useState<Message[]>([]);
   /** 每个会话各自的流式回复：两个会话可以同时跑，互不覆盖 */
   const [streamingMap, setStreamingMap] = useState<Record<string, Streaming>>({});
+  /** 流式输出缓冲：每 60ms 批量刷新一次，避免每个 token 都触发整页重渲染 */
+  const deltaBufferRef = useRef<Record<string, string>>({});
+  const deltaTimerRef = useRef<number | null>(null);
   /** 每个会话各自是否在跑：一条会话在回复，不影响去别的会话发消息 */
   const [runningIds, setRunningIds] = useState<string[]>([]);
   const [input, setInput] = useState('');
@@ -855,6 +873,7 @@ export default function App() {
     link?: { host: string; port: number; invite: string };
   } | null>(null);
   const [p2pInviteBusy, setP2pInviteBusy] = useState(false);
+  const [p2pIncludeAgents, setP2pIncludeAgents] = useState(false);
   const [groupInviteOpen, setGroupInviteOpen] = useState(false);
   const lastJoinLinkRef = useRef<{ url: string; at: number } | null>(null);
   /** 正在接收远端文件时的进度 */
@@ -926,7 +945,7 @@ export default function App() {
   /** 从编辑器复制出来的代码行片段（粘贴到输入框时生成） */
   const [lineRefs, setLineRefs] = useState<Array<{ path: string; name: string; start: number; end: number; text: string }>>([]);
   /** 绑定目录后要求代码面板自动打开的文件（绝对路径） */
-  const [openHint, setOpenHint] = useState<{ convId: string; path: string; line?: number } | null>(null);
+  const [openHint, setOpenHint] = useState<{ convId: string; path: string; line?: number; at?: number } | null>(null);
   const [mention, setMention] = useState<string | null>(null);
   const [mentionIndex, setMentionIndex] = useState(0);
   /** @ 文件搜索候选（当前会话绑定工作区） */
@@ -976,6 +995,17 @@ export default function App() {
   const [outlineActive, setOutlineActive] = useState<string | null>(null);
   /** 右侧面板页签：对话目录 / 代码 */
   const [dockTab, setDockTab] = useState<'outline' | 'code'>('outline');
+  /** 只有在用户第一次切到「代码」页签后才挂载 CodePanel/Monaco，之后切回目录保持实例减少重建卡顿 */
+  const [codeMounted, setCodeMounted] = useState(false);
+  useEffect(() => {
+    if (dockTab === 'code') setCodeMounted(true);
+  }, [dockTab]);
+  /** SSE 回调里读取当前面板状态：用户手动收起代码面板后本轮不再自动弹出 */
+  const codeManualClosedRef = useRef(false);
+  const outlineOpenRef = useRef(outlineOpen);
+  const dockTabRef = useRef(dockTab);
+  useEffect(() => { outlineOpenRef.current = outlineOpen; }, [outlineOpen]);
+  useEffect(() => { dockTabRef.current = dockTab; }, [dockTab]);
   /** 代码面板手动拖动后的宽度（px），持久化到本地 */
   const [codeDockWidth, setCodeDockWidth] = useState<number | null>(() => {
     try {
@@ -1032,6 +1062,68 @@ export default function App() {
   const isRunning = !!activeId && runningIds.includes(activeId);
   /** 当前会话的流式内容（别的会话在流不显示） */
   const streaming = activeId ? (streamingMap[activeId] ?? null) : null;
+  /** 流式消息气泡固定高度内部滚动：默认跟随最新输出，用户往上翻看时暂停自动滚动 */
+  const streamBubbleRef = useRef<HTMLDivElement | null>(null);
+  const streamStickRef = useRef(true);
+  const streamingId = streaming?.id ?? null;
+  const streamingText = streaming?.text ?? '';
+  useLayoutEffect(() => {
+    streamStickRef.current = true;
+    const el = streamBubbleRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [streamingId, activeId]);
+  // 在绘制前滚到底，避免新输出先在底部露出一帧再跳过去造成闪动
+  useLayoutEffect(() => {
+    const el = streamBubbleRef.current;
+    if (!el || !streamingId) return;
+    if (streamStickRef.current) el.scrollTop = el.scrollHeight;
+  }, [streamingText, streamingId]);
+  /** 长会话消息窗口：默认只挂载最近 120 条，向上可分批加载更早消息 */
+  const [messageLimit, setMessageLimit] = useState(120);
+  const visibleMessages = useMemo(
+    () => (messages.length > messageLimit ? messages.slice(-messageLimit) : messages),
+    [messages, messageLimit],
+  );
+  useEffect(() => {
+    setMessageLimit(120);
+  }, [activeId]);
+  useEffect(() => {
+    if (!pendingJump) return;
+    const idx = messages.findIndex((m) => m.id === pendingJump);
+    if (idx >= 0 && idx < messages.length - messageLimit) {
+      setMessageLimit(Math.min(messages.length, messages.length - idx + 20));
+    }
+  }, [pendingJump, messages, messageLimit]);
+  function flushStreamDeltas() {
+    const buf = deltaBufferRef.current;
+    deltaBufferRef.current = {};
+    if (!Object.keys(buf).length) return;
+    setStreamingMap((m) => {
+      let changed = false;
+      const next = { ...m };
+      for (const [cid, text] of Object.entries(buf)) {
+        const cur = next[cid];
+        if (!cur) continue;
+        next[cid] = { ...cur, text: cur.text + text };
+        changed = true;
+      }
+      return changed ? next : m;
+    });
+  }
+
+  function queueStreamDelta(convId: string, delta: string) {
+    deltaBufferRef.current[convId] = (deltaBufferRef.current[convId] ?? '') + delta;
+    if (deltaTimerRef.current != null) return;
+    deltaTimerRef.current = window.setTimeout(() => {
+      deltaTimerRef.current = null;
+      flushStreamDeltas();
+    }, 60);
+  }
+
+  function clearStreamDelta(convId: string) {
+    delete deltaBufferRef.current[convId];
+  }
+
   function markRunning(id: string, on: boolean) {
     const set = runningIdsRef.current;
     if (on) set.add(id);
@@ -1040,6 +1132,7 @@ export default function App() {
   }
   /** 清掉某个会话的流式回复（不影响别的会话） */
   function clearStreaming(convId: string) {
+    clearStreamDelta(convId);
     setStreamingMap((m) => {
       if (!m[convId]) return m;
       const next = { ...m };
@@ -1179,6 +1272,14 @@ export default function App() {
         } else if (e.type === 'gitlab') {
           setGitlabTick((t) => t + 1);
           void fetchGitlabStatus().then((s) => setGitlabUnread(s.unread)).catch(() => {});
+        } else if (e.type === 'workspace.changed') {
+          // 智能体改完文件：自动打开代码面板并定位到刚刚改动的文件（拖入目录时不再默认打开面板）
+          const cid = e.conversationId;
+          const p = (e.data ?? {}) as { file?: string; name?: string };
+          if (!cid || cid !== activeIdRef.current || codeManualClosedRef.current) return;
+          if (p.file) setOpenHint({ convId: cid, path: p.file, at: Date.now() });
+          setDockTab('code');
+          setOutlineOpen(true);
         } else if (e.type === 'human.wait') {
           const p = e.data as { runId: string; conversationId: string; humanId: string; name: string; role: string; color: string; seconds: number };
           setHumanWait({
@@ -1221,6 +1322,7 @@ export default function App() {
             summary: p.summary,
             memberCount: p.memberCount,
           });
+          setP2pIncludeAgents(false);
           // 被拉进群时右下角弹提醒
           notifyDesktop('群聊邀请', `${p.hostName} 邀请你加入「${p.title}」`);
         } else if (e.type === 'file.progress') {
@@ -1248,6 +1350,7 @@ export default function App() {
     es.addEventListener('presence', onEvent);
     es.addEventListener('agents', onEvent);
     es.addEventListener('gitlab', onEvent);
+    es.addEventListener('workspace.changed', onEvent);
     es.addEventListener('human.wait', onEvent);
     es.addEventListener('human.resume', onEvent);
     es.addEventListener('form.ask', onEvent);
@@ -1306,6 +1409,7 @@ export default function App() {
           expiresAt: info.expiresAt,
           link: { host, port, invite },
         });
+        setP2pIncludeAgents(false);
         notifyDesktop('群聊邀请', `${info.hostName} 邀请你加入「${info.title}」`);
       } catch (e) {
         showToast(String((e as Error)?.message ?? e));
@@ -1884,21 +1988,38 @@ export default function App() {
         (c) => !filteredLanPeers.some((p) => p.id === c.p2pHostId) && (unread[c.id] ?? 0) > 0,
       );
 
-  /** 消息列里的同事：默认只显示在线的真人（有未读的除外），搜索时放开；已开过单聊的带上最近一条消息 */
-  const humanColleagues = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    return humans
-      .filter((h) => h.id.startsWith('hu_'))
-      .filter((h) => h.id !== user?.id)
-      .filter((h) => !q || h.name.toLowerCase().includes(q) || h.role.toLowerCase().includes(q))
-      .map((human) => ({
-        human,
-        conv: conversations.find((c) => c.type === 'dm' && c.members.some((m) => m.memberId === human.id)),
-      }))
-      // 离线的默认不占位置；但搜索、有未读消息、或已经聊过（包括 Mattermost 同步来的私聊）时仍然显示，别漏消息
-      .filter(({ human, conv }) => !!q || human.online || (conv ? (!!conv.lastMessage || (unread[conv.id] ?? 0) > 0) : false))
-      .sort((a, b) => Number(!!b.human.online) - Number(!!a.human.online) || (b.conv?.lastMessage?.at ?? 0) - (a.conv?.lastMessage?.at ?? 0));
-  }, [humans, conversations, user?.id, searchQuery, unread]);
+  /** 侧边栏「同事」来源：Mattermost 团队用户，默认折叠 */
+  const [mmUsers, setMmUsers] = useState<MattermostDirectoryUser[]>([]);
+  const [colleaguesOpen, setColleaguesOpen] = useState(false);
+  useEffect(() => {
+    let cancelled = false;
+    const load = () => {
+      void fetchMattermostDirectoryUsers('').then((r) => {
+        if (!cancelled) setMmUsers(r.data);
+      }).catch(() => { /* ignore */ });
+    };
+    if (view === 'chat') load();
+    const timer = window.setInterval(load, 60000);
+    window.addEventListener('focus', load);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+      window.removeEventListener('focus', load);
+    };
+  }, [view]);
+
+  async function openMattermostColleague(u: MattermostDirectoryUser) {
+    try {
+      const r = await openMattermostDm(u.id);
+      await refreshConversations();
+      setActiveId(r.conversation.id);
+      setView('chat');
+      setDrawerOpen(false);
+      setSearchOpen(false);
+    } catch (e) {
+      showToast(String((e as Error)?.message ?? e));
+    }
+  }
 
   async function refreshConversations() {
     try {
@@ -2004,6 +2125,7 @@ export default function App() {
           role: profile.role,
           color: profile.color,
           initial: profile.initial,
+          includeAgents: p2pIncludeAgents,
         });
         conv = r.conversation;
         already = r.already;
@@ -2013,6 +2135,7 @@ export default function App() {
           role: profile.role,
           color: profile.color,
           initial: profile.initial,
+          includeAgents: p2pIncludeAgents,
         });
       }
       await refreshConversations();
@@ -2560,6 +2683,7 @@ export default function App() {
         (e) => {
           if (e.type === 'message.start') {
             setRetrievingAgent(null);
+            clearStreamDelta(runConv);
             setStreamingMap((m) => ({
               ...m,
               [runConv]: {
@@ -2579,11 +2703,7 @@ export default function App() {
           } else if (e.type === 'retrieval.done') {
             setRetrievingAgent(null);
           } else if (e.type === 'message.delta') {
-            setStreamingMap((m) => {
-              const cur = m[runConv];
-              if (!cur) return m;
-              return { ...m, [runConv]: { ...cur, text: cur.text + e.delta } };
-            });
+            queueStreamDelta(runConv, e.delta);
           } else if (e.type === 'tool') {
             setStreamingMap((m) => {
               const cur = m[runConv];
@@ -2870,7 +2990,7 @@ export default function App() {
     }
   }
 
-  async function patchConv(c: Conversation, patch: { title?: string; pinned?: boolean; muted?: boolean; discussionMode?: 'workflow' | 'free'; permissionMode?: 'supervised' | 'auto-edit' | 'full' }) {
+  async function patchConv(c: Conversation, patch: { title?: string; pinned?: boolean; muted?: boolean; discussionMode?: 'workflow' | 'free'; permissionMode?: 'supervised' | 'auto-edit' | 'full'; maxHumans?: number }) {
     try {
       await updateConversation(c.id, patch);
       await reloadActive();
@@ -3056,6 +3176,27 @@ export default function App() {
       showToast('已移出群聊');
     } catch (e) {
       showToast(String(e));
+    }
+  }
+
+  async function cleanupRemoteAgentsFromActive() {
+    if (!active) return;
+    const ids = active.members
+      .filter((m) => m.memberType === 'agent' && m.memberId.startsWith('p_'))
+      .map((m) => m.memberId);
+    if (!ids.length) {
+      showToast('没有远端带入的智能体');
+      return;
+    }
+    if (!window.confirm(`确认从群聊「${active.title}」移除 ${ids.length} 个由远端同事带入的智能体？`)) return;
+    try {
+      for (const id of ids) {
+        await removeMemberApi(active.id, id);
+      }
+      await reloadActive();
+      showToast(`已移除 ${ids.length} 个远端带入的智能体`);
+    } catch (e) {
+      showToast(String((e as Error)?.message ?? e));
     }
   }
 
@@ -3418,6 +3559,7 @@ export default function App() {
       setFileRefs([]);
       setLineRefs([]);
     } else if (name === 'code') {
+      codeManualClosedRef.current = false;
       setOutlineOpen(true);
       setDockTab('code');
     } else if (name === 'help') {
@@ -3460,17 +3602,15 @@ export default function App() {
   /** 拖入代码仓库目录：绑定成这个会话的工作目录，并把右侧面板切到「代码」 */
   async function bindWorkspaceDir(convId: string, dir: string) {
     try {
-      // 先把界面切过去，读目录的请求随后就到
+      // 先把界面切过去；代码面板先不打开（避免拖入大目录就挂载面板读树/改动），等智能体改文件时再自动打开
       setActiveId(convId);
       setView('chat');
-      setDockTab('code');
-      setOutlineOpen(true);
-      showToast('正在读取代码目录…');
+      setOpenHint(null);
+      codeManualClosedRef.current = false;
+      showToast('正在绑定代码目录…（智能体改文件时自动打开代码面板）');
       const r = await bindConversationWorkspace(convId, dir);
       setActiveId(convId);
       setView('chat');
-      setDockTab('code');
-      setOutlineOpen(true);
       setWsVersion((v) => v + 1);
       await refreshConversations();
       const name = dir.split(/[\\/]/).filter(Boolean).pop() ?? dir;
@@ -3769,6 +3909,8 @@ export default function App() {
   /** 真正把一条消息发到服务端（直接发送 / 队列自动发送 / 立即发送共用） */
   async function sendPrepared(runConv: string, text: string, parts: unknown[], isSteer: boolean) {
     if (!isSteer) {
+      // 新一轮开始：复位「手动收起代码面板」标记，智能体改文件时仍可自动打开
+      codeManualClosedRef.current = false;
       markRunning(runConv, true);
       setError('');
     }
@@ -3807,6 +3949,7 @@ export default function App() {
           }
           if (e.type === 'message.start') {
             setRetrievingAgent(null);
+            clearStreamDelta(runConv);
             setStreamingMap((m) => ({
               ...m,
               [runConv]: {
@@ -3826,11 +3969,7 @@ export default function App() {
           } else if (e.type === 'retrieval.done') {
             setRetrievingAgent(null);
           } else if (e.type === 'message.delta') {
-            setStreamingMap((m) => {
-              const cur = m[runConv];
-              if (!cur) return m;
-              return { ...m, [runConv]: { ...cur, text: cur.text + e.delta } };
-            });
+            queueStreamDelta(runConv, e.delta);
           } else if (e.type === 'tool') {
             setStreamingMap((m) => {
               const cur = m[runConv];
@@ -4355,46 +4494,59 @@ export default function App() {
               );
             })}
 
-            {user && humanColleagues.length > 0 && (
-              <>
-                <div className="sec">同事 <span>{humanColleagues.filter(({ human }) => human.online).length} 在线</span></div>
-                {humanColleagues.map(({ human: h, conv }) => (
-                  <div
-                    key={h.id}
-                    className={`conv human ${conv && activeId === conv.id ? 'active' : ''}`}
-                    draggable
-                    title="点击单聊，拖到群聊可拉进群"
-                    onDragStart={(e) => {
-                      const payload: MemberPayload = { kind: 'human', id: h.id, name: h.name };
-                      setMemberDrag(e, payload);
-                      setDraggingMember(payload);
-                    }}
-                    onDragEnd={() => { setDraggingMember(null); setDropTargetId(null); }}
-                    onContextMenu={(e) => openHumanMenu(e, { id: h.id, name: h.name, remark: h.remark })}
-                    onClick={() => void openHumanDm(h)}
+            {(() => {
+              const q = searchQuery.trim().toLowerCase();
+              const shown = mmUsers.filter((u) => !q || `${u.name} ${u.username} ${u.role}`.toLowerCase().includes(q));
+              if (!shown.length) return null;
+              const expanded = colleaguesOpen || !!q;
+              return (
+                <>
+                  <button
+                    type="button"
+                    className="sec sec-toggle"
+                    title={expanded ? '收起同事' : '展开 Mattermost 同事'}
+                    onClick={() => setColleaguesOpen((v) => !v)}
                   >
-                    <span className={`av-online-wrap ${conv && runningIds.includes(conv.id) ? 'running' : ''}`}>
-                      <Avatar name={h.name} initial={h.initial} color={h.color} />
-                      {h.online && <span className="human-online" />}
+                    <span className="sec-left">
+                      <i className="sec-caret">{expanded ? '▾' : '▸'}</i>同事
+                      <span>{mmUsers.filter((u) => u.online).length} 在线</span>
                     </span>
-                    <div className="conv-main">
-                      <div className="conv-top">
-                        <span className="conv-name">{h.remark || h.name}</span>
-                        <span className="conv-right">
-                          <span className={`conv-time ${h.online ? 'online-text' : ''}`}>{h.online ? '在线' : '离线'}</span>
-                          {conv && (unread[conv.id] ?? 0) > 0 && <span className="cb-unread">{unread[conv.id]}</span>}
+                  </button>
+                  {expanded && shown.map((u) => {
+                    const conv = u.humanId
+                      ? conversations.find((c) => c.type === 'dm' && c.members.some((m) => m.memberId === u.humanId))
+                      : undefined;
+                    return (
+                      <div
+                        key={u.id}
+                        className={`conv human ${conv && activeId === conv.id ? 'active' : ''}`}
+                        title={`${u.name}${u.username ? ` (@${u.username})` : ''} · 点击打开 Mattermost 私聊`}
+                        onClick={() => void openMattermostColleague(u)}
+                      >
+                        <span className={`av-online-wrap ${conv && runningIds.includes(conv.id) ? 'running' : ''}`}>
+                          <Avatar name={u.name} initial={u.initial} color="#5B8CFF" />
+                          {u.online && <span className="human-online" />}
                         </span>
+                        <div className="conv-main">
+                          <div className="conv-top">
+                            <span className="conv-name">{u.name}</span>
+                            <span className="conv-right">
+                              <span className={`conv-time ${u.online ? 'online-text' : ''}`}>{u.online ? '在线' : '离线'}</span>
+                              {conv && (unread[conv.id] ?? 0) > 0 && <span className="cb-unread">{unread[conv.id]}</span>}
+                            </span>
+                          </div>
+                          <div className="conv-sub">
+                            {conv?.lastMessage
+                              ? `${conv.lastMessage.authorName}：${conv.lastMessage.text}`
+                              : `${u.username ? `@${u.username}` : ''}${u.username && u.role ? ' · ' : ''}${u.role || 'Mattermost 同事'}`}
+                          </div>
+                        </div>
                       </div>
-                      <div className="conv-sub">
-                        {conv?.lastMessage
-                          ? `${conv.lastMessage.authorName}：${conv.lastMessage.text}`
-                          : (h.role || '同事')}
-                      </div>
-                    </div>
-                  </div>
-                ))}
-              </>
-            )}
+                    );
+                  })}
+                </>
+              );
+            })()}
 
             {(lanPeerRows.length > 0 || offlineP2pDms.length > 0) && (
               <>
@@ -4475,7 +4627,7 @@ export default function App() {
               </>
             )}
 
-            {searchQuery && groups.length === 0 && dms.length === 0 && humanColleagues.length === 0 && lanPeerRows.length === 0 && offlineP2pDms.length === 0 && (
+            {searchQuery && groups.length === 0 && dms.length === 0 && mmUsers.filter((u) => `${u.name} ${u.username} ${u.role}`.toLowerCase().includes(searchQuery.trim().toLowerCase())).length === 0 && lanPeerRows.length === 0 && offlineP2pDms.length === 0 && (
               <div className="side-empty">没有匹配的会话</div>
             )}
 
@@ -4738,7 +4890,7 @@ export default function App() {
                       </button>
                       <button
                         className={dockTab === 'code' ? 'on' : ''}
-                        onClick={() => setDockTab('code')}
+                        onClick={() => { codeManualClosedRef.current = false; setDockTab('code'); }}
                       >
                         代码
                       </button>
@@ -4764,12 +4916,12 @@ export default function App() {
                     <button
                       className="chat-outline-collapse"
                       title="收起面板"
-                      onClick={() => { setOutlineOpen(false); setCodeMax(false); }}
+                      onClick={() => { codeManualClosedRef.current = true; setOutlineOpen(false); setCodeMax(false); }}
                     >
                       ›
                     </button>
                   </div>
-                  {dockTab === 'outline' ? (
+                  {dockTab === 'outline' && (
                     <>
                       <label className="chat-outline-search">
                         <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5" /></svg>
@@ -4803,22 +4955,27 @@ export default function App() {
                         ))}
                       </div>
                     </>
-                  ) : (
-                    <Suspense fallback={<div className="code-panel"><div className="cp-empty">正在加载编辑器…</div></div>}>
-                      <CodePanel
-                        key={`${active.id}:${wsVersion}`}
-                        conversationId={active.id}
-                        messages={messages}
-                        running={isRunning}
-                        onRef={(p, n, s) => addFileRef(p, n, s)}
-                        onRefLines={addLineRef}
-                        onPickFolder={() => void pickFolderAndBind(active.id)}
-                        onOpenExternal={(p) => void openExternalPath(active.id, p)}
-                        hintPath={openHint?.convId === active.id ? openHint.path : undefined}
-                        hintLine={openHint?.convId === active.id ? openHint.line : undefined}
-                        onOpenGitLab={() => { setView('gitlab'); setDrawerOpen(false); }}
-                      />
-                    </Suspense>
+                  )}
+                  {codeMounted && (
+                    <div style={{ display: dockTab === 'code' ? 'flex' : 'none', flexDirection: 'column', flex: 1, minHeight: 0 }}>
+                      <Suspense fallback={<div className="code-panel"><div className="cp-empty">正在加载编辑器…</div></div>}>
+                        <CodePanel
+                          key={`${active.id}:${wsVersion}`}
+                          conversationId={active.id}
+                          messages={messages}
+                          running={isRunning}
+                          visible={dockTab === 'code'}
+                          onRef={(p, n, s) => addFileRef(p, n, s)}
+                          onRefLines={addLineRef}
+                          onPickFolder={() => void pickFolderAndBind(active.id)}
+                          onOpenExternal={(p) => void openExternalPath(active.id, p)}
+                          hintPath={openHint?.convId === active.id ? openHint.path : undefined}
+                          hintLine={openHint?.convId === active.id ? openHint.line : undefined}
+                          hintAt={openHint?.convId === active.id ? openHint.at : undefined}
+                          onOpenGitLab={() => { setView('gitlab'); setDrawerOpen(false); }}
+                        />
+                      </Suspense>
+                    </div>
                   )}
                 </aside>
               ) : (
@@ -4829,7 +4986,7 @@ export default function App() {
                     </svg>
                     <span>目录</span>
                   </button>
-                  <button className="chat-outline-tab" title="打开代码面板" onClick={() => { setDockTab('code'); setOutlineOpen(true); }}>
+                  <button className="chat-outline-tab" title="打开代码面板" onClick={() => { codeManualClosedRef.current = false; setDockTab('code'); setOutlineOpen(true); }}>
                     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
                       <path d="m8 6-5 6 5 6M16 6l5 6-5 6" />
                     </svg>
@@ -5025,7 +5182,18 @@ export default function App() {
                   />
                 )}
                 <div className="msg-wrap" ref={msgWrapRef}>
-                  {messages.map((m, i) => {
+                  {messages.length > visibleMessages.length && (
+                    <div className="msg-earlier-wrap">
+                      <button
+                        className="btn msg-earlier"
+                        onClick={() => setMessageLimit((v) => Math.min(messages.length, v + 120))}
+                      >
+                        显示更早的消息（还有 {messages.length - visibleMessages.length} 条）
+                      </button>
+                    </div>
+                  )}
+                  {visibleMessages.map((m, i) => {
+                    const msgIndex = messages.length - visibleMessages.length + i;
                     if (m.authorType === 'system') {
                       return <div key={m.id} id={`m-${m.id}`} className="sys-line">{m.text}</div>;
                     }
@@ -5058,7 +5226,7 @@ export default function App() {
                           online: false,
                         } as Member)
                       : null);
-                    const prev = messages[i - 1];
+                    const prev = messages[msgIndex - 1];
                     const authorKey = m.authorId ?? m.authorName ?? 'unknown';
                     const prevKey = prev ? prev.authorId ?? prev.authorName ?? 'unknown' : null;
                     const same = prev && prev.authorType === 'agent' && prevKey === authorKey;
@@ -5126,15 +5294,22 @@ export default function App() {
                   {streaming && streaming.conversationId === activeId && (() => {
                     const activeTool = [...streaming.tools].reverse().find((t) => t.status === 'running') ?? null;
                     return (
-                      <div className="msg gap">
+                      <div className="msg gap streaming">
                         <Avatar name={streaming.name} initial={streaming.initial} color={streaming.color} />
                         <div className="msg-body">
                           <div className="meta">
                             <span className="name" style={{ color: streaming.color }}>{streaming.name}</span>
                             <span className="role">{streaming.role}</span>
                           </div>
-                          <div className="bubble">
-                            <RichText text={streaming.text} />
+                          <div
+                            className="bubble"
+                            ref={streamBubbleRef}
+                            onScroll={(e) => {
+                              const el = e.currentTarget;
+                              streamStickRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 28;
+                            }}
+                          >
+                            <StreamingPlainText text={streaming.text} />
                             {compactingConv === activeId && (
                               <div className="streaming-step">
                                 <span className="step-dot" />
@@ -5646,6 +5821,7 @@ export default function App() {
           onMemberPatch={(id, p) => void patchMember(id, p)}
           onAdd={(id) => void addMemberToActive(id)}
           onRemove={(id) => void removeMemberFromActive(id)}
+          onCleanupRemoteAgents={() => void cleanupRemoteAgentsFromActive()}
           onDissolve={() => void removeConversation(active)}
           onLinkTask={(id) => void linkTaskToActive(id)}
           onUnassignTask={(id) => void unassignTask(id)}
@@ -5675,6 +5851,14 @@ export default function App() {
                 加入后只同步这份摘要，之前的完整聊天记录不会拉取。
                 {p2pInvite.expiresAt ? ` 邀请链接有效期至 ${new Date(p2pInvite.expiresAt).toLocaleString()}。` : ''}
               </div>
+              <label className="mm-toggle" style={{ margin: '8px 0', display: 'flex', alignItems: 'center', gap: 6, fontSize: 12 }}>
+                <input
+                  type="checkbox"
+                  checked={p2pIncludeAgents}
+                  onChange={(e) => setP2pIncludeAgents(e.target.checked)}
+                />
+                同时把我本机的公开智能体带入群聊（最多 4 个，默认不带入）
+              </label>
               <pre className="p2p-invite-summary">{p2pInvite.summary || '📋 群聊上下文摘要\n\n（群主没有附摘要）'}</pre>
             </div>
             <div className="sheet-foot">

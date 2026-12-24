@@ -110,6 +110,7 @@ const mapConversation = (r: any, withMembers = true): Conversation => ({
   supModel: r.sup_model ?? null,
   maxTurns: r.max_turns ?? 0,
   permissionMode: r.permission_mode === 'auto-edit' || r.permission_mode === 'full' ? r.permission_mode : 'supervised',
+  maxHumans: r.max_humans === undefined || r.max_humans === null ? 10 : Math.max(0, Number(r.max_humans) || 0),
   discussionMode: r.discussion_mode === 'free' ? 'free' : 'workflow',
   workflowDone: !!r.workflow_done,
   p2pGroupId: r.p2p_group_id ?? null,
@@ -1666,6 +1667,7 @@ export function updateConversation(
     maxTurns?: number;
     discussionMode?: 'workflow' | 'free';
     permissionMode?: 'supervised' | 'auto-edit' | 'full';
+    maxHumans?: number;
   },
 ): void {
   const fields: string[] = [];
@@ -1677,6 +1679,10 @@ export function updateConversation(
   if (patch.permissionMode !== undefined) {
     fields.push('permission_mode = ?');
     values.push(patch.permissionMode);
+  }
+  if (patch.maxHumans !== undefined) {
+    fields.push('max_humans = ?');
+    values.push(Math.max(0, Math.min(200, Math.round(Number(patch.maxHumans) || 0))));
   }
   if (patch.pinned !== undefined) {
     fields.push('pinned = ?');

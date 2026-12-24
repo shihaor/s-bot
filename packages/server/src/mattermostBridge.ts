@@ -16,6 +16,7 @@ import {
   upsertHuman,
   type Human,
 } from './repo.js';
+import type { Conversation } from '@sbot/shared';
 import { completeChat, type ChatTurn, type ModelConfig } from './runtime.js';
 
 /**
@@ -778,6 +779,49 @@ export function refreshMattermostBridge(): void {
 /** 该 S-BOT 会话是否已绑定某个 Mattermost 频道 */
 export function linkedMattermostChannelId(conversationId: string): string | null {
   return state.channelLinks[conversationId]?.mmChannelId ?? null;
+}
+
+/** Mattermost 用户已映射的本地真人员工 ID（没有映射返回 null） */
+export function mattermostHumanId(mmUserId: string): string | null {
+  return state.humanByMmId[mmUserId] ?? null;
+}
+
+/** 点击 Mattermost 同事：找到/创建本地真人私聊并绑定到 Mattermost DM 频道 */
+export async function openMattermostDmForUser(mmUserId: string): Promise<{ conversation: Conversation; human: Human }> {
+  const s = getSettings();
+  const baseUrl = (s.mattermostUrl ?? '').trim().replace(/\/+$/, '');
+  if (!baseUrl) throw new Error('还没有配置 Mattermost 地址');
+  const session = latestMattermostSession();
+  const token = (session?.mmAccessToken ?? '').trim() || (s.mattermostToken ?? '').trim();
+  if (!token) throw new Error('请先完成 Mattermost 单点登录或配置 Bot Token');
+  const mmUser = await mmFetch<MmUser>(baseUrl, token, `/api/v4/users/${encodeURIComponent(mmUserId)}`);
+  if (!mmUser?.id) throw new Error('找不到 Mattermost 用户');
+  userCache.set(mmUser.id, mmUser);
+  const peerHuman = resolvePeerHuman(mmUser);
+  const conv = ensureHumanDm(peerHuman.id);
+  const existingLink = state.links[conv.id];
+  if (existingLink?.channelId) {
+    return { conversation: getConversation(conv.id) ?? conv, human: peerHuman };
+  }
+  const me = await mmFetch<MmUser>(baseUrl, token, '/api/v4/users/me');
+  const channel = await mmFetch<MmChannel>(baseUrl, token, '/api/v4/channels/direct', {
+    method: 'POST',
+    body: JSON.stringify([me.id, mmUser.id]),
+  });
+  if (!channel?.id) throw new Error('创建 Mattermost 私聊频道失败');
+  state.links[conv.id] = {
+    convId: conv.id,
+    channelId: channel.id,
+    peerMmUserId: mmUser.id,
+    peerUsername: mmUser.username ?? '',
+    peerName: peerHuman.name,
+  };
+  // 新打开的私聊从当前时刻开始同步，不导入很久以前的历史消息
+  state.lastPostAt[channel.id] = Date.now();
+  persistState();
+  const fresh = getConversation(conv.id) ?? conv;
+  broadcast('conversations', fresh);
+  return { conversation: fresh, human: peerHuman };
 }
 
 export function mattermostBridgeStatus(): {

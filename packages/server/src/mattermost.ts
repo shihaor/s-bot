@@ -281,6 +281,51 @@ export async function searchMattermostUsers(term: string, limit = 20): Promise<M
   return picked.map((u) => toMattermostUser(u, byId.get(u.id)));
 }
 
+/** 列出当前账号所在 Mattermost 团队的同事（侧边栏「同事」通讯录用），带在线状态 */
+export async function listMattermostUsers(query = '', limit = 100): Promise<MattermostUser[]> {
+  const q = query.trim().toLowerCase();
+  if (!config().configured) {
+    return MOCK_USERS
+      .filter((u) => !q || `${u.username} ${u.name} ${u.role}`.toLowerCase().includes(q))
+      .slice(0, limit);
+  }
+  const me = await mmFetch<RawUser>('/users/me');
+  interface RawTeam { id: string; name?: string }
+  const teams = await mmFetch<RawTeam[]>('/users/me/teams?per_page=200').catch(() => [] as RawTeam[]);
+  const byId = new Map<string, RawUser>();
+  for (const team of Array.isArray(teams) ? teams : []) {
+    try {
+      const list = await mmFetch<RawUser[]>(`/users?in_team=${encodeURIComponent(team.id)}&per_page=200&active=true`);
+      for (const u of Array.isArray(list) ? list : []) {
+        if (!u?.id || u.id === me.id) continue;
+        if (u.delete_at && u.delete_at > 0) continue;
+        byId.set(u.id, u);
+      }
+    } catch { /* 某个团队读不到就跳过 */ }
+  }
+  if (byId.size === 0 && q) {
+    try {
+      const list = await mmFetch<RawUser[]>('/users/search', { method: 'POST', body: JSON.stringify({ term: query, allow_inactive: false }) });
+      for (const u of Array.isArray(list) ? list : []) {
+        if (!u?.id || u.id === me.id) continue;
+        byId.set(u.id, u);
+      }
+    } catch { /* ignore */ }
+  }
+  const picked = [...byId.values()]
+    .filter((u) => !q || `${u.username ?? ''} ${displayName(u)} ${u.position ?? ''}`.toLowerCase().includes(q))
+    .slice(0, Math.max(1, limit));
+  if (!picked.length) return [];
+  let statuses: RawStatus[] = [];
+  try {
+    statuses = await mmFetch<RawStatus[]>('/users/status/ids', { method: 'POST', body: JSON.stringify(picked.map((u) => u.id)) });
+  } catch { /* ignore */ }
+  const statusById = new Map(statuses.map((s) => [s.user_id, s.status]));
+  return picked
+    .map((u) => toMattermostUser(u, statusById.get(u.id)))
+    .sort((a, b) => Number(b.online) - Number(a.online) || a.name.localeCompare(b.name, 'zh-CN'));
+}
+
 export async function findMattermostUser(username: string): Promise<MattermostUser> {
   const name = username.trim().replace(/^@/, '');
   if (!name) throw new Error('Mattermost 账号不能为空');

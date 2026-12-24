@@ -140,7 +140,7 @@ import { getLanIdentity, getLanPeers, registerPeer, setLanIdentity, setLanPaused
 import { ensureCenterSession, getCenterStatus, getCenterTaskDetail, listCenterMyTasks, listCenterProjects, listWorkReports, registerCenterTask, reporterStatus, reportToCenter, startReporter } from './sbotCenter.js';
 import { browserToolkitInfo, ensureBrowserMcpStarted, openBrowserDir } from './browserMcp.js';
 import { browserKitInstallState, browserKitStatus, installBrowserKit } from './browserKit.js';
-import { ensureGitBaseline, listDir, listTree, originalFile, readWorkspaceFile, refreshGitBaseline, safeRel, searchFiles, workspaceChanges } from './workspace.js';
+import { ensureGitBaseline, hasReadyBaseline, listDir, listTree, originalFile, readWorkspaceFile, refreshGitBaseline, safeRel, searchFiles, workspaceChanges } from './workspace.js';
 import {
   cancelGitNetwork, gitBranches, gitCachedDiff, gitCommit, gitCommitDetail, gitConflictFile, gitCreateBranch, gitDiscardFile, gitFetch,
   gitFileDiff, gitLog, gitMarkResolved, gitMergeAbort, gitMergeContinue, gitPull, gitPush, gitResolveConflict,
@@ -165,6 +165,7 @@ import {
   getMattermostStatus,
   getMockMattermostPosts,
   listMattermostChannels,
+  listMattermostUsers,
   searchMattermostUsers,
   sendMattermostChannel,
   sendMattermostDm,
@@ -178,7 +179,7 @@ import {
   mattermostAuthSession,
   startMattermostAuth,
 } from './mattermostAuth.js';
-import { forwardSbotMessageToMattermost, linkedMattermostChannelId, mattermostBridgeStatus, refreshMattermostBridge, startMattermostBridge } from './mattermostBridge.js';
+import { forwardSbotMessageToMattermost, linkedMattermostChannelId, mattermostBridgeStatus, mattermostHumanId, openMattermostDmForUser, refreshMattermostBridge, startMattermostBridge } from './mattermostBridge.js';
 import { getSeafileStatus, refreshSeafileSync, seafileReposForUi, startSeafileSync, testSeafileConnection, triggerSeafileSync } from './seafileSync.js';
 import { broadcast, bus } from './events.js';
 import { generateWorkflow, validateWorkflow } from './workflow.js';
@@ -2055,7 +2056,7 @@ async function fetchP2PLinkPayloadFromHost(host: string, port: number, invite: s
   }
 }
 
-async function acceptP2PLinkPayload(invite: P2PInvite, profile: { name?: string; role?: string; color?: string; initial?: string }): Promise<{ ok: true; conv: Conversation; already: boolean } | { ok: false; error: string; status: number }> {
+async function acceptP2PLinkPayload(invite: P2PInvite, profile: { name?: string; role?: string; color?: string; initial?: string; includeAgents?: boolean }): Promise<{ ok: true; conv: Conversation; already: boolean } | { ok: false; error: string; status: number }> {
   const existing = findConversationByP2PGroup(invite.groupId);
   if (existing) return { ok: true, conv: existing, already: true };
 
@@ -2066,19 +2067,21 @@ async function acceptP2PLinkPayload(invite: P2PInvite, profile: { name?: string;
   const self = upsertHuman({ name: localName, role: localRole });
   const own = getLanIdentity();
 
-  const ownAgents: P2PMemberCard[] = listAgents()
-    .filter((a) => a.visibility !== 'private' && !a.id.startsWith('p_'))
-    .slice(0, 4)
-    .map((a) => ({
-      p2pId: `p_${own.id}_${a.id}`,
-      kind: 'agent' as const,
-      memberId: a.id,
-      name: a.name,
-      role: a.role,
-      color: a.color,
-      initial: a.initial,
-      skills: a.skills,
-    }));
+  const ownAgents: P2PMemberCard[] = profile?.includeAgents === true
+    ? listAgents()
+        .filter((a) => a.visibility !== 'private' && !a.id.startsWith('p_'))
+        .slice(0, 4)
+        .map((a) => ({
+          p2pId: `p_${own.id}_${a.id}`,
+          kind: 'agent' as const,
+          memberId: a.id,
+          name: a.name,
+          role: a.role,
+          color: a.color,
+          initial: a.initial,
+          skills: a.skills,
+        }))
+    : [];
 
   const memberIds: string[] = [self.id];
   for (const card of ownAgents) memberIds.push(card.memberId);
@@ -2578,21 +2581,24 @@ app.post('/api/p2p/invites/:inviteId/accept', async (c) => {
   const self = upsertHuman({ name: localName, role: localRole });
   const own = getLanIdentity();
 
-  // 把自己团队的智能体一起带进群：只同步元数据卡片，模型 / Key / systemPrompt 留在本机
-  const ownAgents: P2PMemberCard[] = listAgents()
-    // 影子成员（p_ 开头）属于别的机器，不能再被当成自家智能体二次分享
-    .filter((a) => a.visibility !== 'private' && !a.id.startsWith('p_'))
-    .slice(0, 4)
-    .map((a) => ({
-      p2pId: `p_${own.id}_${a.id}`,
-      kind: 'agent' as const,
-      memberId: a.id,
-      name: a.name,
-      role: a.role,
-      color: a.color,
-      initial: a.initial,
-      skills: a.skills,
-    }));
+  // 默认只把自己加入群聊；只有用户明确勾选「带入我的智能体」时才同步智能体元数据卡片
+  const includeAgents = b?.includeAgents === true;
+  const ownAgents: P2PMemberCard[] = includeAgents
+    ? listAgents()
+        // 影子成员（p_ 开头）属于别的机器，不能再被当成自家智能体二次分享
+        .filter((a) => a.visibility !== 'private' && !a.id.startsWith('p_'))
+        .slice(0, 4)
+        .map((a) => ({
+          p2pId: `p_${own.id}_${a.id}`,
+          kind: 'agent' as const,
+          memberId: a.id,
+          name: a.name,
+          role: a.role,
+          color: a.color,
+          initial: a.initial,
+          skills: a.skills,
+        }))
+    : [];
 
   const memberIds: string[] = [self.id];
   for (const card of ownAgents) memberIds.push(card.memberId);
@@ -2789,6 +2795,7 @@ app.post('/api/p2p/link-invites/accept', async (c) => {
     role: typeof b?.role === 'string' ? b.role : '',
     color: typeof b?.color === 'string' ? b.color : '',
     initial: typeof b?.initial === 'string' ? b.initial : '',
+    includeAgents: b?.includeAgents === true,
   });
   if (!accepted.ok) return c.json({ ok: false, error: accepted.error }, accepted.status as any);
   return c.json({ data: accepted.conv, already: accepted.already });
@@ -2804,6 +2811,11 @@ app.post('/api/p2p/accept', async (c) => {
 
   const human = b?.human as { p2pId?: string; name?: string; role?: string; color?: string; initial?: string } | undefined;
   if (human?.p2pId && human.name) {
+    const maxHumans = conv.maxHumans ?? 10;
+    const humanCount = conv.members.filter((m) => m.memberType === 'human').length;
+    if (maxHumans > 0 && humanCount >= maxHumans) {
+      return c.json({ ok: false, error: `群聊真人已达上限（最多 ${maxHumans} 人）` }, 403);
+    }
     upsertP2PHuman({
       id: human.p2pId,
       name: human.name,
@@ -3055,6 +3067,42 @@ app.get('/api/colleagues', async (c) => {
 
 app.get('/api/mattermost/status', async (c) => c.json({ data: await getMattermostStatus() }));
 app.get('/api/mattermost/bridge/status', (c) => c.json({ data: mattermostBridgeStatus() }));
+
+/** 侧边栏「同事」目录：当前 Mattermost 账号所在团队的同事（带在线状态与本地私聊映射） */
+app.get('/api/mattermost/users', async (c) => {
+  const q = String(c.req.query('q') ?? '').trim();
+  try {
+    const list = await listMattermostUsers(q, 200);
+    return c.json({
+      data: list.map((u) => ({
+        id: u.id,
+        username: u.username,
+        name: u.name,
+        role: u.role,
+        status: u.status,
+        online: u.online,
+        initial: u.name.slice(0, 1),
+        humanId: mattermostHumanId(u.id),
+      })),
+      meta: { mattermost: await getMattermostStatus() },
+    });
+  } catch (e) {
+    return c.json({ data: [], error: String((e as Error)?.message ?? e) }, 502);
+  }
+});
+
+/** 点击 Mattermost 同事：打开/创建绑定到 Mattermost 私聊的 S-BOT 会话 */
+app.post('/api/mattermost/dm', async (c) => {
+  const b = await c.req.json().catch(() => ({} as any));
+  const userId = String(b?.userId ?? '').trim();
+  if (!userId) return c.json({ error: 'userId required' }, 400);
+  try {
+    const data = await openMattermostDmForUser(userId);
+    return c.json({ data });
+  } catch (e) {
+    return c.json({ error: String((e as Error)?.message ?? e) }, 400);
+  }
+});
 
 /** 查看模拟 Mattermost 发出的私信（联调用） */
 app.get('/api/mattermost/mock/posts', (c) => c.json({ data: getMockMattermostPosts() }));
@@ -4711,6 +4759,9 @@ app.patch('/api/conversations/:id', async (c) => {
     permissionMode: ['supervised', 'auto-edit', 'full'].includes(String(b?.permissionMode))
       ? (String(b.permissionMode) as 'supervised' | 'auto-edit' | 'full')
       : undefined,
+    maxHumans: b?.maxHumans !== undefined && Number.isFinite(Number(b.maxHumans))
+      ? Math.max(0, Math.min(200, Math.round(Number(b.maxHumans))))
+      : undefined,
   });
   return c.json({ data: getConversation(id) });
 });
@@ -4786,6 +4837,11 @@ app.post('/api/conversations/:id/humans', async (c) => {
   if (!name) return c.json({ error: 'name required' }, 400);
   const human = upsertHuman({ name, role: String(b?.role ?? '') });
   if (conv.members.some((m) => m.memberId === human.id)) return c.json({ data: conv });
+  const maxHumans = conv.maxHumans ?? 10;
+  const humanCount = conv.members.filter((m) => m.memberType === 'human').length;
+  if (maxHumans > 0 && humanCount >= maxHumans) {
+    return c.json({ error: `群聊真人已达上限（最多 ${maxHumans} 人）` }, 400);
+  }
 
   addMember(id, human.id, 'human');
   addMessage({
@@ -5027,7 +5083,9 @@ app.delete('/api/conversations/:id/members/:agentId', (c) => {
     role: 'system',
     text: `${agent?.name ?? human?.name ?? '成员'} 被移出群聊`,
   });
-  return c.json({ data: getConversation(id) });
+  const fresh = getConversation(id);
+  if (fresh && fresh.type === 'group') void p2pSyncMembers(fresh).catch(() => {});
+  return c.json({ data: fresh });
 });
 
 app.get('/api/conversations/:id/messages', (c) => {
@@ -7374,11 +7432,16 @@ app.post('/api/conversations/:id/workspace', async (c) => {
   } catch (e) {
     return c.json({ error: String((e as Error).message ?? e) }, 400);
   }
+  const prevDir = conversationWorkspaceDir(id);
   setConversationWorkspaceDir(id, dir);
   // 换目录后必须重新开引擎会话，否则智能体还在旧目录里干活
   const reset = resetAgentSessions(id);
-  // 重新绑定同一目录时也重建基线：改动视图从绑定这一刻开始算
-  await refreshGitBaseline(dir);
+  // 改动基线放到后台建：大仓库 git add 可能要几十秒，不能卡住绑定接口和后面的提问。
+  // 同一目录且已有基线时保留旧基线，避免每次重拖都重新扫描整个仓库。
+  const sameDir = !!prevDir && resolve(prevDir).toLowerCase() === resolve(dir).toLowerCase();
+  if (!(sameDir && hasReadyBaseline(dir))) {
+    void refreshGitBaseline(dir).catch(() => { /* 建立失败就跳过改动追踪 */ });
+  }
   broadcast('conversations', { action: 'update', conversationId: id });
   return c.json({ data: { dir, external: true, resetSessions: reset } }, 201);
 });
@@ -7650,7 +7713,8 @@ app.post('/api/git/:conversationId/branch/create', async (c) => {
 app.get('/api/workspace/:conversationId/changes', async (c) => {
   const { root, dir } = pickWorkspaceDir(c.req.param('conversationId'));
   if (!existsSync(dir)) return c.json({ data: { dir, root, changes: { git: false, files: [], added: 0, removed: 0 } } });
-  await ensureGitBaseline(root);
+  // 基线在后台建，不阻塞面板刷新（没建好时先返回空列表和提示）
+  void ensureGitBaseline(root).catch(() => { /* ignore */ });
   const changes = await workspaceChanges(root, dir);
   return c.json({ data: { dir, root, changes } });
 });
@@ -7658,7 +7722,7 @@ app.get('/api/workspace/:conversationId/changes', async (c) => {
 app.get('/api/workspace/:conversationId/tree', async (c) => {
   const { root, dir } = pickWorkspaceDir(c.req.param('conversationId'));
   if (!existsSync(dir)) return c.json({ data: { dir, root, entries: [], truncated: false, changes: { git: false, files: [], added: 0, removed: 0 } } });
-  await ensureGitBaseline(root);
+  void ensureGitBaseline(root).catch(() => { /* ignore */ });
   const changes = await workspaceChanges(root, dir);
   const tree = listTree(dir);
   return c.json({ data: { dir, root, entries: tree.entries, truncated: tree.truncated, changes } });
@@ -7807,6 +7871,13 @@ app.get('/api/conversations/:id/live', (c) => {
   if (!lr) return c.json({ data: { running: false } });
   return c.json({ data: { running: true, ...lr } });
 });
+
+/** 会修改文件的工具名（write/edit/patch 等）：执行成功后通知前端自动打开代码面板 */
+function isFileWriteTool(name: string): boolean {
+  const n = String(name ?? '');
+  if (!/write|edit|patch|create|append|multiedit|replace/i.test(n)) return false;
+  return !/read|bash|shell|exec|command|grep|glob|list|view|search/i.test(n);
+}
 
 app.post('/api/conversations/:id/messages', async (c) => {
   const id = c.req.param('id');
@@ -8128,6 +8199,8 @@ app.post('/api/conversations/:id/messages', async (c) => {
       /** 执行引擎这一轮是否真的动过（有输出或工具调用）：动过就别偷偷降级成无工具的普通模型 */
       let sawEvent = false;
       const tools: Array<{ type: 'tool'; toolId: string; name: string; detail: string; file?: string | null; status: string }> = [];
+      /** 本次发言里改文件的工具：toolId -> 文件；执行成功后广播 workspace.changed 让前端自动打开代码面板 */
+      const writeTools = new Map<string, { file: string; name: string }>();
 
       // 这个智能体属于别的客户端：让创建者机器执行，本机只协调
       const remotePeer = p2pRemotePeerOf(conv, agentId);
@@ -8190,6 +8263,9 @@ app.post('/api/conversations/:id/messages', async (c) => {
               } else {
                 tools.push({ type: 'tool', toolId: ev.id, name: ev.name, detail: ev.detail ?? '', file: ev.file ?? null, status: 'running' });
               }
+              if (ev.file && isFileWriteTool(ev.name)) {
+                writeTools.set(ev.id, { file: ev.file, name: ev.name });
+              }
               const lr = liveRuns.get(id);
               if (lr) lr.tools = tools.map((t) => ({ toolId: t.toolId, name: t.name, detail: t.detail, status: t.status }));
               await stream.writeSSE({
@@ -8208,6 +8284,16 @@ app.post('/api/conversations/:id/messages', async (c) => {
               if (existing) existing.status = ev.ok ? 'ok' : 'failed';
               const lr = liveRuns.get(id);
               if (lr) lr.tools = tools.map((t) => ({ toolId: t.toolId, name: t.name, detail: t.detail, status: t.status }));
+              const wrote = writeTools.get(ev.id);
+              if (ev.ok && wrote) {
+                // 转成工作区内的绝对路径，前端据此直接定位到改动文件
+                let f = wrote.file.replace(/\\/g, '/');
+                if (!/^[a-zA-Z]:\//.test(f) && !f.startsWith('/')) {
+                  const ws = workspaceDirFor(id).replace(/\\/g, '/').replace(/\/+$/, '');
+                  f = `${ws}/${f.replace(/^\.?\//, '')}`;
+                }
+                broadcast('workspace.changed', { file: f, name: wrote.name }, id);
+              }
               await stream.writeSSE({
                 event: 'tool',
                 data: JSON.stringify({ id: messageId, toolId: ev.id, status: ev.ok ? 'ok' : 'failed' }),

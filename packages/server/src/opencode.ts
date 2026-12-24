@@ -1095,8 +1095,13 @@ export async function ensureSession(conversationId: string, agent: Agent, prefer
   const bound = conversationWorkspaceDir(conversationId);
   const workspace = bound || existing?.workspace || agentWorkspaceDir(conversationId, agent.id);
   mkdirSync(workspace, { recursive: true });
-  // 会话工作区初始化成 git 仓库并提交 baseline，代码面板据此算「本次改了什么」
-  await ensureGitBaseline(bound || dirname(workspace));
+  // 会话工作区初始化成 git 仓库并提交 baseline，代码面板据此算「本次改了什么」。
+  // 绑定外部目录时基线在后台建（可能较大），绝不能阻塞智能体开会话和回复。
+  if (bound) {
+    void ensureGitBaseline(bound).catch(() => { /* ignore */ });
+  } else {
+    await ensureGitBaseline(dirname(workspace));
+  }
 
   // 人设写进工作区 AGENTS.md：opencode 会把它作为「项目指令」追加到系统提示，
   // 而不是像 agent.system 那样把开放的编码能力整段替换掉（那会让人设把工具用废）。

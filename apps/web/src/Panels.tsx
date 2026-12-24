@@ -1366,6 +1366,7 @@ export function GroupDrawer({
   onMemberPatch,
   onAdd,
   onRemove,
+  onCleanupRemoteAgents,
   onDissolve,
   onLinkTask,
   onUnassignTask,
@@ -1383,10 +1384,11 @@ export function GroupDrawer({
   models: ModelInfo[];
   tasks: Task[];
   onClose: () => void;
-  onPatch: (patch: { title?: string; autoReply?: boolean; supModel?: string | null; maxTurns?: number; modelId?: string | null; discussionMode?: 'workflow' | 'free' }) => void;
+  onPatch: (patch: { title?: string; autoReply?: boolean; supModel?: string | null; maxTurns?: number; modelId?: string | null; discussionMode?: 'workflow' | 'free'; maxHumans?: number }) => void;
   onMemberPatch: (agentId: string, patch: { muted?: boolean; activity?: 'mention' | 'interval' | 'realtime'; intervalSecs?: number }) => void;
   onAdd: (agentId: string) => void;
   onRemove: (agentId: string) => void;
+  onCleanupRemoteAgents?: () => void;
   onDissolve: () => void;
   onLinkTask: (taskId: string) => void;
   onUnassignTask: (taskId: string) => void;
@@ -1404,6 +1406,11 @@ export function GroupDrawer({
   const fileRef = useRef<HTMLInputElement | null>(null);
   const memberIds = new Set(conv.members.map((m) => m.memberId));
   const available = agents.filter((a) => !memberIds.has(a.id));
+  const agentCount = conv.members.filter((m) => m.memberType === 'agent').length;
+  const humanCount = conv.members.filter((m) => m.memberType === 'human').length;
+  const remoteAgents = conv.members.filter((m) => m.memberType === 'agent' && m.memberId.startsWith('p_'));
+  const maxHumans = conv.maxHumans ?? 10;
+  const humanFull = maxHumans > 0 && humanCount >= maxHumans;
   // 可拉进群的真人：自己 + 内网发现到的同事（按名字去重）
   const humanCandidates = [
     ...(user ? [{ id: user.id ?? 'self', name: user.name, role: user.role, initial: user.initial, color: '#5B8CFF' }] : []),
@@ -1432,7 +1439,7 @@ export function GroupDrawer({
   return (
     <aside className="drawer">
       <div className="drawer-head">
-        <div><h3>群聊设置</h3><p>{conv.members.length} 个智能体</p></div>
+        <div><h3>群聊设置</h3><p>{agentCount} 个智能体 · {humanCount} 个真人</p></div>
         <button className="icon-btn" onClick={onClose}>✕</button>
       </div>
       <div className="drawer-body">
@@ -1481,10 +1488,28 @@ export function GroupDrawer({
               <option value={0}>无限制</option>
             </select>
           </div>
+          <div className="drow">
+            <div><div className="k">真人数量上限</div><div className="d">限制群聊中真人成员数量（含远端同事），达到上限后不能再邀请真人入群</div></div>
+            <select className="dselect" value={maxHumans} onChange={(e) => onPatch({ maxHumans: Number(e.target.value) })}>
+              {[2, 3, 5, 10, 20].map((n) => <option key={n} value={n}>{n} 人</option>)}
+              <option value={0}>不限制</option>
+            </select>
+          </div>
         </div>
 
         <div className="dsec">
-          <div className="dsec-title">成员</div>
+          <div className="dsec-title" style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+            <span>成员（{agentCount} 智能体 · {humanCount} 真人）</span>
+            {remoteAgents.length > 0 && onCleanupRemoteAgents && (
+              <button
+                className="mini"
+                title="清理其他成员加入群聊时自动带入的远端智能体"
+                onClick={onCleanupRemoteAgents}
+              >
+                清理远端带入的智能体（{remoteAgents.length}）
+              </button>
+            )}
+          </div>
           {conv.members.map((m) => (
             <div key={m.memberId} className="mem">
               <div className="mem-top">
@@ -1519,9 +1544,10 @@ export function GroupDrawer({
         </div>
 
         <div className="dsec">
-          <div className="dsec-title">邀请同事</div>
-          {humanCandidates.length === 0 && <div className="dsec-empty">没有识别到在线真人</div>}
-          {humanCandidates.map((h) => {
+          <div className="dsec-title">邀请同事（真人 {humanCount}{maxHumans > 0 ? ` / ${maxHumans}` : ''}）</div>
+          {humanFull && <div className="dsec-empty">真人已达上限（最多 {maxHumans} 人），请先调整上限或移出成员</div>}
+          {!humanFull && humanCandidates.length === 0 && <div className="dsec-empty">没有识别到在线真人</div>}
+          {!humanFull && humanCandidates.map((h) => {
             const inGroup = conv.members.some((m) => m.memberId === h.id || m.name === h.name);
             if (inGroup) {
               return <div key={h.id} className="dsec-empty">{h.name} 已经在群里了</div>;

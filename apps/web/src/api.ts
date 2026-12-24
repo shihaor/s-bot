@@ -401,7 +401,7 @@ export async function approveWorkflow(runId: string, nodeId: string, decision: '
 
 export async function updateConversation(
   id: string,
-  patch: { title?: string; pinned?: boolean; muted?: boolean; modelId?: string | null; discussionMode?: 'workflow' | 'free'; permissionMode?: 'supervised' | 'auto-edit' | 'full' },
+  patch: { title?: string; pinned?: boolean; muted?: boolean; modelId?: string | null; discussionMode?: 'workflow' | 'free'; permissionMode?: 'supervised' | 'auto-edit' | 'full'; maxHumans?: number },
 ): Promise<Conversation> {
   const res = await apiFetch(`/api/conversations/${id}`, {
     method: 'PATCH',
@@ -1573,7 +1573,7 @@ export async function inviteLanPeer(
 
 export async function acceptP2PInvite(
   inviteId: string,
-  profile: { name: string; role: string; color: string; initial: string },
+  profile: { name: string; role: string; color: string; initial: string; includeAgents?: boolean },
 ): Promise<Conversation> {
   const res = await apiFetch(`/api/p2p/invites/${encodeURIComponent(inviteId)}/accept`, {
     method: 'POST',
@@ -1749,6 +1749,37 @@ export async function fetchMattermostChannels(): Promise<MattermostChannel[]> {
   return r.data;
 }
 
+export interface MattermostDirectoryUser {
+  id: string;
+  username: string;
+  name: string;
+  role: string;
+  status: string;
+  online: boolean;
+  initial: string;
+  humanId: string | null;
+}
+
+/** 侧边栏「同事」目录：Mattermost 团队用户 */
+export async function fetchMattermostDirectoryUsers(query = ''): Promise<{ data: MattermostDirectoryUser[]; mattermost?: MattermostMeta; error?: string }> {
+  const res = await apiFetch(`/api/mattermost/users${query ? `?q=${encodeURIComponent(query)}` : ''}`);
+  const body = (await res.json().catch(() => ({}))) as { data?: MattermostDirectoryUser[]; meta?: { mattermost?: MattermostMeta }; error?: string };
+  if (!res.ok) throw new Error(body.error ?? `读取 Mattermost 同事失败（${res.status}）`);
+  return { data: body.data ?? [], mattermost: body.meta?.mattermost, error: body.error };
+}
+
+/** 点击 Mattermost 同事：打开/创建绑定的 S-BOT 私聊会话 */
+export async function openMattermostDm(userId: string): Promise<{ conversation: Conversation; human: { id: string; name: string; role: string; color: string; initial: string } }> {
+  const res = await apiFetch('/api/mattermost/dm', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ userId }),
+  });
+  const body = (await res.json().catch(() => ({}))) as { data?: { conversation: Conversation; human: { id: string; name: string; role: string; color: string; initial: string } }; error?: string };
+  if (!res.ok || !body.data) throw new Error(body.error || `打开 Mattermost 私聊失败（${res.status}）`);
+  return body.data;
+}
+
 /** 读取 Mattermost 频道列表，并给出该 S-BOT 群已绑定的默认频道 */
 export async function fetchMattermostChannelsForInvite(conversationId: string): Promise<{ channels: MattermostChannel[]; defaultChannelId: string | null }> {
   const r = await getJson<{ data: MattermostChannel[]; meta?: { defaultChannelId?: string | null } }>(
@@ -1851,6 +1882,7 @@ export async function acceptP2PLinkInvite(input: {
   role: string;
   color: string;
   initial: string;
+  includeAgents?: boolean;
 }): Promise<{ conversation: Conversation; already: boolean }> {
   const res = await apiFetch('/api/p2p/link-invites/accept', {
     method: 'POST',
@@ -2025,6 +2057,7 @@ export interface WorkspaceChanges {
   files: WorkspaceChangeFile[];
   added: number;
   removed: number;
+  notice?: string;
 }
 
 export interface WorkspaceEntry {

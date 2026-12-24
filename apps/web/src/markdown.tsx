@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import { memo, useState, type ReactNode } from 'react';
 
 /**
  * 轻量 Markdown 渲染：支持标题 / 列表 / 引用 / 代码块 / 粗体 / 斜体 /
@@ -94,6 +94,49 @@ function renderInline(text: string, keyBase: string, onFileRef?: FileRefHandler)
   });
 }
 
+const CODE_PREVIEW_LINES = 14;
+
+/** 聊天里的代码块：长代码默认只渲染前 14 行，按需展开/收起，避免大代码块拖慢界面 */
+function CodeBlock({ code, lang }: { code: string; lang?: string }) {
+  const lines = code.split('\n');
+  const long = lines.length > CODE_PREVIEW_LINES;
+  const [expanded, setExpanded] = useState(!long);
+  const [copied, setCopied] = useState(false);
+  const shown = expanded || !long ? code : lines.slice(0, CODE_PREVIEW_LINES).join('\n');
+  return (
+    <div className={`md-codeblock ${long && !expanded ? 'collapsed' : ''}`}>
+      <div className="md-codeblock-head">
+        <span className="lang">{lang || 'code'}</span>
+        <span className="lines">{lines.length} 行</span>
+        {long && (
+          <button
+            type="button"
+            className="md-codeblock-btn"
+            onClick={() => setExpanded((v) => !v)}
+          >
+            {expanded ? '收起' : `展开全部（${lines.length} 行）`}
+          </button>
+        )}
+        <button
+          type="button"
+          className="md-codeblock-btn"
+          onClick={() => {
+            void navigator.clipboard?.writeText(code).then(() => {
+              setCopied(true);
+              window.setTimeout(() => setCopied(false), 1500);
+            }).catch(() => {});
+          }}
+        >
+          {copied ? '已复制' : '复制'}
+        </button>
+      </div>
+      <pre className="md-pre">
+        <code>{shown}{long && !expanded ? '\n…' : ''}</code>
+      </pre>
+    </div>
+  );
+}
+
 /** 表格分隔行：|---|---| 或 | :--- | ---: | */
 function isTableSep(line: string): boolean {
   const s = line.trim();
@@ -111,13 +154,14 @@ function splitRow(line: string): string[] {
     .map((c) => c.trim());
 }
 
-export function Markdown({ text, onFileRef }: { text: string; onFileRef?: FileRefHandler }): ReactNode {
+export const Markdown = memo(function Markdown({ text, onFileRef }: { text: string; onFileRef?: FileRefHandler }): ReactNode {
   const lines = text.split('\n');
   const out: ReactNode[] = [];
   let key = 0;
   let i = 0;
   let list: { ordered: boolean; items: ReactNode[] } | null = null;
   let codeLines: string[] | null = null;
+  let codeLang = '';
 
   const flushList = () => {
     if (!list) return;
@@ -129,11 +173,10 @@ export function Markdown({ text, onFileRef }: { text: string; onFileRef?: FileRe
   const flushCode = () => {
     if (!codeLines) return;
     out.push(
-      <pre key={`pre-${key++}`} className="md-pre">
-        <code>{codeLines.join('\n')}</code>
-      </pre>,
+      <CodeBlock key={`pre-${key++}`} code={codeLines.join('\n')} lang={codeLang} />,
     );
     codeLines = null;
+    codeLang = '';
   };
 
   while (i < lines.length) {
@@ -147,6 +190,8 @@ export function Markdown({ text, onFileRef }: { text: string; onFileRef?: FileRe
       } else {
         flushList();
         codeLines = [];
+        const fenceInfo = line.trim().slice(3).trim();
+        codeLang = fenceInfo.split(/\s+/)[0] || '';
       }
       i++;
       continue;
@@ -262,4 +307,4 @@ export function Markdown({ text, onFileRef }: { text: string; onFileRef?: FileRe
   flushList();
   flushCode();
   return out;
-}
+});

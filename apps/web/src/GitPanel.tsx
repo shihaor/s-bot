@@ -10,7 +10,15 @@ import {
   type GitActionResult, type GitBranch, type GitCommitDetail, type GitCommitSummary, type GitConflictContent, type GitFileDiff,
   type GitFileStatus, type GitStatus, type GitlabCreatedMr, type GitlabMember, type GlLink,
 } from './api';
-import monaco, { languageOf, monacoTheme } from './monacoSetup';
+import type * as Monaco from 'monaco-editor';
+import { languageOf, monacoTheme } from './codeLang';
+
+/** Monaco 按需加载：打开 Git 面板不再连带下载 4MB 编辑器包，只有查看冲突 diff 时才加载 */
+let monacoLoader: Promise<typeof import('./monacoSetup')> | null = null;
+function loadMonaco() {
+  monacoLoader ??= import('./monacoSetup');
+  return monacoLoader;
+}
 
 /** 冲突文件本地（ours）与远程（theirs）版本并排 diff 对照 */
 function ConflictDiffView({
@@ -25,32 +33,56 @@ function ConflictDiffView({
   dark: boolean;
 }) {
   const hostRef = useRef<HTMLDivElement | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [failed, setFailed] = useState(false);
   useEffect(() => {
     const host = hostRef.current;
     if (!host) return;
-    monaco.editor.setTheme(monacoTheme(dark));
-    const editor = monaco.editor.createDiffEditor(host, {
-      readOnly: true,
-      originalEditable: false,
-      renderSideBySide: true,
-      enableSplitViewResizing: true,
-      minimap: { enabled: false },
-      automaticLayout: true,
-      scrollBeyondLastLine: false,
-      fontSize: 12,
-      ignoreTrimWhitespace: false,
+    let cancelled = false;
+    let editor: Monaco.editor.IStandaloneDiffEditor | null = null;
+    let original: Monaco.editor.ITextModel | null = null;
+    let modified: Monaco.editor.ITextModel | null = null;
+    setLoading(true);
+    setFailed(false);
+    void loadMonaco().then((mod) => {
+      if (cancelled) return;
+      const monaco = mod.default;
+      monaco.editor.setTheme(monacoTheme(dark));
+      editor = monaco.editor.createDiffEditor(host, {
+        readOnly: true,
+        originalEditable: false,
+        renderSideBySide: true,
+        enableSplitViewResizing: true,
+        minimap: { enabled: false },
+        automaticLayout: true,
+        scrollBeyondLastLine: false,
+        fontSize: 12,
+        ignoreTrimWhitespace: false,
+      });
+      const lang = languageOf(path);
+      original = monaco.editor.createModel(ours.exists ? ours.text : '', lang);
+      modified = monaco.editor.createModel(theirs.exists ? theirs.text : '', lang);
+      editor.setModel({ original, modified });
+      setLoading(false);
+    }).catch(() => {
+      if (cancelled) return;
+      setFailed(true);
+      setLoading(false);
     });
-    const lang = languageOf(path);
-    const original = monaco.editor.createModel(ours.exists ? ours.text : '', lang);
-    const modified = monaco.editor.createModel(theirs.exists ? theirs.text : '', lang);
-    editor.setModel({ original, modified });
     return () => {
-      editor.dispose();
-      original.dispose();
-      modified.dispose();
+      cancelled = true;
+      try { editor?.dispose(); } catch { /* ignore */ }
+      try { original?.dispose(); } catch { /* ignore */ }
+      try { modified?.dispose(); } catch { /* ignore */ }
     };
   }, [path, ours, theirs, dark]);
-  return <div className="git-conflict-diff" ref={hostRef} />;
+  return (
+    <div className="git-conflict-diff-wrap">
+      <div className="git-conflict-diff" ref={hostRef} />
+      {loading && <div className="git-conflict-diff-status">正在加载差异视图…</div>}
+      {failed && <div className="git-conflict-diff-status">差异视图加载失败</div>}
+    </div>
+  );
 }
 
 const STATUS_TEXT: Record<string, string> = {
@@ -772,13 +804,11 @@ export function GitPanel({
 
   const staged = st ? st.files.filter((f) => f.staged) : [];
   const blocked = !!busy || running || !!st?.merging || !!conflictBusy;
-  /** 有任意 Git 操作进行中：禁用关闭面板/弹窗，防止中途关掉导致状态不同步 */
-  const operationBusy = !!busy || fetching || !!conflictBusy || !!branchBusy || mrBusy || hunkBusy !== null || fileDiffBusy || cachedBusy || !!stashBusy;
   const branchText = st?.branch || '';
   const dark = document.documentElement.dataset.theme !== 'light';
 
   return createPortal(
-    <div className="overlay git-overlay" onMouseDown={(e) => { if (e.target === e.currentTarget && !operationBusy) onClose(); }}>
+    <div className="overlay git-overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
       <div className="sheet git-sheet">
         <div className="sheet-head git-head">
           <div className="git-head-main">
@@ -840,7 +870,7 @@ export function GitPanel({
               {fetching ? '获取远程中…' : '刷新并 Fetch'}
             </button>
             <button className="btn" disabled={!!busy || fetching} onClick={() => void refresh()}>刷新</button>
-            <button className="btn" disabled={operationBusy} onClick={onClose}>关闭</button>
+            <button className="btn" onClick={onClose} title="关闭 Git 面板（后台操作会继续进行）">关闭</button>
           </div>
         </div>
 

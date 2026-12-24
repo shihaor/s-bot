@@ -66,6 +66,8 @@ export interface Conversation {
   maxTurns: number;
   /** 执行权限模式：严格审批 / 自动编辑 / 全自动 */
   permissionMode?: PermissionMode;
+  /** 群聊真人数量上限（0 表示不限制，默认 10） */
+  maxHumans?: number;
   /** 群聊模式：workflow=按聊天逻辑图执行；free=自由讨论（多智能体持续对话） */
   discussionMode: 'workflow' | 'free';
   /** 流程是否已跑完/已出结论：为 true 时后续消息走自由对话，不再按聊天逻辑重跑 */
