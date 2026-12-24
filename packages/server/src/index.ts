@@ -7879,6 +7879,72 @@ function isFileWriteTool(name: string): boolean {
   return !/read|bash|shell|exec|command|grep|glob|list|view|search/i.test(n);
 }
 
+const FILE_CLAIM_NUDGE = [
+  '你刚才的回复声称文件已经生成 / 创建 / 保存，但系统校验发现本轮没有成功写入对应文件（或者声称的文件路径不存在）。',
+  '请不要只描述结果：立即实际调用写文件工具把文件写入磁盘（写到当前工作区，或用户明确指定的路径），写完后确认文件确实存在。',
+  '如果确实无法写入，必须明确说明失败原因和需要用户处理的权限/路径问题，绝对不要声称已经生成。',
+].join('\n');
+
+const FILE_EXT_RE = 'md|markdown|txt|html?|css|js|jsx|ts|tsx|json|jsonl|ya?ml|xml|py|java|kt|go|rs|c|cpp|h|hpp|sh|bash|ps1|bat|cmd|sql|csv|jmx|docx?|xlsx?|pptx?|pdf|zip|tar|gz|log|toml|ini|conf|env';
+
+/** 判断回复是否在声称“已经生成/保存了文件” */
+function looksLikeFileGenerationClaim(text: string): boolean {
+  const t = String(text ?? '');
+  if (!t.trim()) return false;
+  const hasFileSubject = new RegExp(`文件|路径|file|\\.(?:${FILE_EXT_RE})\\b`, 'i').test(t);
+  if (!hasFileSubject) return false;
+  return new RegExp(
+    '已(?:经)?(?:重新)?(?:生成|创建|写入|保存|输出|放好)|(?:生成|创建|写入|保存)(?:好|完成)了?|写好了|保存好了|成功(?:生成|创建|写入|保存)|' +
+    '文件(?:已|已经|确实)?(?:生成|创建|保存|存在|就绪)|(?:file\\s+(?:has been\\s+|is\\s+)?(?:generated|created|written|saved))|' +
+    '(?:(?:successfully\\s+)?(?:generated|created|written|saved)\\s+(?:the\\s+)?file)',
+    'i',
+  ).test(t);
+}
+
+/** 从回复文本里提取模型声称生成的文件路径/文件名 */
+function extractClaimedFiles(text: string): string[] {
+  const src = String(text ?? '');
+  const out = new Set<string>();
+  const absRe = /(?:[A-Za-z]:[\\/]|\\\\|\/)[^\s`"'<>|，。；：、）)\]]{1,300}?\.[A-Za-z0-9]{1,8}/g;
+  for (const m of src.match(absRe) ?? []) {
+    const p = m.replace(/[.,;:，。；：]+$/, '');
+    if (p && !/^https?:\/\//i.test(p)) out.add(p);
+  }
+  const tickRe = new RegExp(`[\`'"]([^\`'"\\s]{1,220}\\.(?:${FILE_EXT_RE}))[\`'"]`, 'gi');
+  for (const m of src.matchAll(tickRe)) out.add(m[1]!);
+  const bareRe = new RegExp(`(?:^|[\\s（(【「])((?:[A-Za-z0-9_\\-\\u4e00-\\u9fa5.]+[\\\\/])*[A-Za-z0-9_\\-\\u4e00-\\u9fa5.]+\\.(?:${FILE_EXT_RE}))(?=$|[\\s）)】」,，。；;:.!?！？])`, 'gi');
+  for (const m of src.matchAll(bareRe)) {
+    const name = m[1]!;
+    if (/^(?:e\.g|i\.e|etc|http|https)/i.test(name)) continue;
+    out.add(name);
+  }
+  return [...out].slice(0, 20);
+}
+
+function isAbsoluteClaimPath(p: string): boolean {
+  return /^[A-Za-z]:[\\/]/.test(p) || p.startsWith('/') || p.startsWith('\\\\');
+}
+
+function fileExistsForClaim(p: string, workspace: string): boolean {
+  try {
+    const abs = isAbsoluteClaimPath(p) ? p : join(workspace, p);
+    return existsSync(abs) && statSync(abs).isFile();
+  } catch {
+    return false;
+  }
+}
+
+/** 校验“文件已生成”的说法：返回是否属于没实际写入的虚假声明 */
+function unverifiedFileClaim(text: string, workspace: string, wroteCount: number): boolean {
+  if (!looksLikeFileGenerationClaim(text)) return false;
+  if (wroteCount > 0) return false;
+  const claimed = extractClaimedFiles(text);
+  const absClaims = claimed.filter(isAbsoluteClaimPath);
+  const relevant = absClaims.length ? absClaims : claimed;
+  if (!relevant.length) return true;
+  return relevant.every((p) => !fileExistsForClaim(p, workspace));
+}
+
 app.post('/api/conversations/:id/messages', async (c) => {
   const id = c.req.param('id');
   const conv = getConversation(id);
@@ -8201,6 +8267,8 @@ app.post('/api/conversations/:id/messages', async (c) => {
       const tools: Array<{ type: 'tool'; toolId: string; name: string; detail: string; file?: string | null; status: string }> = [];
       /** 本次发言里改文件的工具：toolId -> 文件；执行成功后广播 workspace.changed 让前端自动打开代码面板 */
       const writeTools = new Map<string, { file: string; name: string }>();
+      /** 本轮所有成功写入/修改的文件路径（用于校验模型是否真的生成文件，防止只说不做） */
+      const writeSuccess: string[] = [];
 
       // 这个智能体属于别的客户端：让创建者机器执行，本机只协调
       const remotePeer = p2pRemotePeerOf(conv, agentId);
@@ -8237,12 +8305,16 @@ app.post('/api/conversations/:id/messages', async (c) => {
           const prompt = buildOpencodePrompt(conv, agent, roundText, userMessage.createdAt, citations, recap);
 
           // 模型有时只回一句「我这就去查」就停了：自动补一轮「继续，直接动手」
+          // 模型声称“文件已生成/保存”但没实际写文件时：补一轮纠正提示，让它真的写入磁盘
+          let claimNudge = false;
           for (let attempt = 0; attempt < 2; attempt++) {
           const toolsBefore = tools.length;
           const textBefore = full.length;
+          const writesBefore = writeSuccess.length;
+          const attemptPrompt = attempt === 0 ? prompt : (claimNudge ? FILE_CLAIM_NUDGE : CONTINUE_NUDGE);
           for await (const ev of runAgent({
             sessionId: sess.sessionId,
-            prompt: attempt === 0 ? prompt : CONTINUE_NUDGE,
+            prompt: attemptPrompt,
             signal: abortCtl.signal,
             permissionMode: conv.permissionMode ?? 'supervised',
           })) {
@@ -8292,6 +8364,7 @@ app.post('/api/conversations/:id/messages', async (c) => {
                   const ws = workspaceDirFor(id).replace(/\\/g, '/').replace(/\/+$/, '');
                   f = `${ws}/${f.replace(/^\.?\//, '')}`;
                 }
+                writeSuccess.push(f);
                 broadcast('workspace.changed', { file: f, name: wrote.name }, id);
               }
               await stream.writeSSE({
@@ -8343,11 +8416,27 @@ app.post('/api/conversations/:id/messages', async (c) => {
             }
           }
 
-          if (attempt === 0 && !failed && !aborted && tools.length === toolsBefore && looksLikePromise(full.slice(textBefore))) {
+          const attemptText = full.slice(textBefore);
+          const fakeFileClaim = !failed && !aborted && unverifiedFileClaim(attemptText, workspaceDirFor(id), writeSuccess.length - writesBefore);
+          if (attempt === 0 && fakeFileClaim) {
+            // 本轮声称生成文件但没有实际写入：不要直接相信，补一轮纠正提示让它真正写文件
+            claimNudge = true;
+            const sep = full ? '\n\n' : '';
+            full += sep;
+            if (sep) await stream.writeSSE({ event: 'message.delta', data: JSON.stringify({ id: messageId, delta: sep }) });
+            continue;
+          }
+          if (attempt === 0 && !failed && !aborted && tools.length === toolsBefore && looksLikePromise(attemptText)) {
             const sep = '\n\n';
             full += sep;
             await stream.writeSSE({ event: 'message.delta', data: JSON.stringify({ id: messageId, delta: sep }) });
             continue;
+          }
+          if (fakeFileClaim) {
+            // 纠正一轮后仍只说不做：追加明确警告，避免用户被误导
+            const warn = '\n\n> ⚠️ 系统校验：本轮没有检测到实际写入文件的工具调用，声称生成的文件不存在，内容并未真正保存到磁盘。请重新要求它生成，或检查目标目录权限。';
+            full += warn;
+            await stream.writeSSE({ event: 'message.delta', data: JSON.stringify({ id: messageId, delta: warn }) });
           }
           break;
           }
@@ -8422,6 +8511,12 @@ app.post('/api/conversations/:id/messages', async (c) => {
           failed = true;
           if (!full) full = '这次没生成成功，稍后再试。';
           await stream.writeSSE({ event: 'message.error', data: JSON.stringify({ id: messageId, error: String(lastErr) }) });
+        }
+        // 普通对话模型没有写文件工具：如果它声称已生成文件，明确提示内容并未落盘
+        if (!failed && !aborted && full && unverifiedFileClaim(full, workspaceDirFor(id), 0)) {
+          const warn = '\n\n> ⚠️ 系统校验：当前未启用执行引擎写文件工具，以上“已生成文件”的内容并未保存到磁盘。';
+          full += warn;
+          await stream.writeSSE({ event: 'message.delta', data: JSON.stringify({ id: messageId, delta: warn }) });
         }
       }
 
