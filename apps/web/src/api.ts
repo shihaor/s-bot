@@ -35,6 +35,37 @@ export async function fetchAgents(): Promise<Agent[]> {
   return r.data;
 }
 
+export interface AgentMemoryMessage {
+  id: string;
+  role: 'user' | 'assistant' | string;
+  authorType: string;
+  authorName: string | null;
+  text: string;
+  createdAt: number;
+}
+
+export interface AgentMemory {
+  agentId: string;
+  agentName: string;
+  conversation: { id: string; title: string; createdAt: number; updatedAt: number } | null;
+  messages: AgentMemoryMessage[];
+  /** 私聊记忆总条数（不受搜索过滤影响） */
+  totalMessages: number;
+  /** 跨会话发言时会带入最近多少条记忆 */
+  crossMemoryCount: number;
+  /** 会带入跨会话记忆的消息 ID */
+  crossMemoryIds: string[];
+  query: string;
+  groups: Array<{ id: string; title: string; updatedAt: number; ownMessages: number }>;
+}
+
+/** 查看智能体的私聊记忆内容；q 非空时按关键词检索 */
+export async function fetchAgentMemory(agentId: string, q = ''): Promise<AgentMemory> {
+  const suffix = q.trim() ? `?q=${encodeURIComponent(q.trim())}` : '';
+  const r = await getJson<{ data: AgentMemory }>(`/api/agents/${encodeURIComponent(agentId)}/memory${suffix}`);
+  return r.data;
+}
+
 export async function fetchConversations(): Promise<Conversation[]> {
   const r = await getJson<{ data: Conversation[] }>('/api/conversations');
   return r.data;
@@ -67,6 +98,8 @@ export interface GlobalSearchConversation {
   type: string;
   updatedAt: number;
   snippet: string;
+  /** 该会话最后一条消息 */
+  lastMessage?: { text: string; authorName: string; at: number } | null;
 }
 
 export interface GlobalSearchResult {

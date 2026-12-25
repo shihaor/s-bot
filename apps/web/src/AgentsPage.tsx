@@ -3,6 +3,7 @@ import type { Agent, ModelInfo } from '@sbot/shared';
 import type { AgentCoachDraft, KbDataset } from './api';
 import AgentCoach from './AgentCoach';
 import { AgentManifestDialog } from './AgentManifestDialog';
+import { AgentMemoryDialog } from './AgentMemoryDialog';
 
 const COLORS = ['#5B8CFF', '#3DDC97', '#F5A524', '#C77DFF', '#FF7A9C', '#37C3D6', '#A0E85C', '#FF9F5A'];
 
@@ -69,6 +70,7 @@ interface Props {
 export default function AgentsPage({ agents, models, kbs, userId, onOpen, onCreate, onImportPack, onCreateBatch, onUpdate, onDelete, onDuplicate, onConfirm, onToast }: Props) {
   const [form, setForm] = useState<FormState | null>(null);
   const [manifestFor, setManifestFor] = useState<Agent | null>(null);
+  const [memoryFor, setMemoryFor] = useState<Agent | null>(null);
   const [busy, setBusy] = useState(false);
   const [coachOpen, setCoachOpen] = useState(false);
   const [importing, setImporting] = useState(false);
@@ -254,7 +256,7 @@ export default function AgentsPage({ agents, models, kbs, userId, onOpen, onCrea
           <p>每个智能体 = 人设 + 模型 + 擅长。点卡片直接开单聊。</p>
         </div>
         <div className="head-actions">
-          <button className="btn" onClick={() => setCoachOpen(true)}>✦ 对话生成</button>
+          <button className="btn" data-tour="agents-coach" onClick={() => setCoachOpen(true)}>✦ 对话生成</button>
           <input
             ref={fileRef}
             type="file"
@@ -270,7 +272,7 @@ export default function AgentsPage({ agents, models, kbs, userId, onOpen, onCrea
           <button className="btn" disabled={importing} onClick={() => fileRef.current?.click()}>
             {importing ? '导入中…' : '导入智能体'}
           </button>
-          <button className="btn primary" onClick={() => setForm({ ...EMPTY })}>+ 新建智能体</button>
+          <button className="btn primary" data-tour="agents-new" onClick={() => setForm({ ...EMPTY })}>+ 新建智能体</button>
         </div>
       </div>
 
@@ -337,6 +339,13 @@ export default function AgentsPage({ agents, models, kbs, userId, onOpen, onCrea
               <span className="tag">v{a.version ?? '1.0.0'}</span>
               {a.group && <span className="group-tag">{a.group}</span>}
               <span className="visibility">{a.ownerId && a.ownerId === userId ? '我创建的' : a.visibility === 'private' ? '仅自己' : '团队可见'}</span>
+              <button
+                className="agent-memory-btn"
+                title="查看它记住的对话内容（私聊记忆 / 跨会话记忆）"
+                onClick={(e) => { e.stopPropagation(); setMemoryFor(a); }}
+              >
+                🧠 记忆
+              </button>
             </div>
           </div>
         ))}
@@ -464,6 +473,10 @@ export default function AgentsPage({ agents, models, kbs, userId, onOpen, onCrea
           onSaved={() => { /* 服务端广播 agents 更新，列表会自动刷新 */ }}
           onToast={onToast ?? (() => { /* ignore */ })}
         />
+      )}
+
+      {memoryFor && (
+        <AgentMemoryDialog agent={memoryFor} onClose={() => setMemoryFor(null)} />
       )}
     </div>
   );

@@ -915,7 +915,7 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
             >
               内置模型
             </button>
-            <button className="btn primary" onClick={() => { setModelIdOptions(null); setForm({ ...EMPTY_MODEL }); }}>+ 添加模型</button>
+            <button className="btn primary" data-tour="settings-add-model" onClick={() => { setModelIdOptions(null); setForm({ ...EMPTY_MODEL }); }}>+ 添加模型</button>
           </div>
         </div>
         <div className="model-list">
@@ -985,7 +985,7 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
         </div>
       </div>
 
-      <div className="set-card">
+      <div className="set-card" data-tour="settings-opencode">
         <div className="card-head">
           <div>
             <h3>执行引擎</h3>
@@ -1910,7 +1910,7 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
         )}
       </div>
 
-      <div className="set-card">
+      <div className="set-card" data-tour="settings-browser">
         <div className="card-head">
           <div>
             <h3>浏览器操作（实验）</h3>
@@ -2053,7 +2053,7 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
         </div>
       </div>
 
-      <div className="set-card">
+      <div className="set-card" data-tour="settings-office">
         <div className="card-head">
           <div>
             <h3>Office 工具（docx / pptx）</h3>

@@ -168,6 +168,35 @@ export function listMessages(conversationId: string, limit = 200): Message[] {
   return rows.map(mapMessage);
 }
 
+/** 智能体记忆统计：有效私聊消息总数 + 跨会话会带入的最近消息 ID */
+export function agentMemoryMeta(conversationId: string, crossLimit = 6): { total: number; crossIds: string[] } {
+  const totalRow = db
+    .prepare(
+      "SELECT COUNT(*) AS n FROM messages WHERE conversation_id = ? AND status = 'done' AND role IN ('user','assistant') AND author_type != 'system'",
+    )
+    .get(conversationId) as { n?: number } | undefined;
+  const crossRows = db
+    .prepare(
+      "SELECT id FROM messages WHERE conversation_id = ? AND status = 'done' AND role IN ('user','assistant') AND author_type != 'system' ORDER BY created_at DESC, rowid DESC LIMIT ?",
+    )
+    .all(conversationId, crossLimit) as Array<{ id: string }>;
+  return { total: Number(totalRow?.n ?? 0), crossIds: crossRows.map((r) => r.id).reverse() };
+}
+
+/** 智能体记忆检索：按关键词搜索私聊里保存的用户/智能体消息（空格分隔多个关键词，需全部命中） */
+export function searchAgentMemoryMessages(conversationId: string, q: string, limit = 500): Message[] {
+  const terms = String(q ?? '').trim().split(/\s+/).filter(Boolean).slice(0, 6);
+  if (!terms.length) return [];
+  const where = terms.map(() => "(text LIKE ? ESCAPE '\\')").join(' AND ');
+  const params = terms.map((t) => `%${t.replace(/[\\%_]/g, (s) => '\\' + s)}%`);
+  const rows = db
+    .prepare(
+      `SELECT * FROM messages WHERE conversation_id = ? AND status = 'done' AND role IN ('user','assistant') AND author_type != 'system' AND ${where} ORDER BY created_at DESC, rowid DESC LIMIT ?`,
+    )
+    .all(conversationId, ...params, limit) as any[];
+  return rows.reverse().map(mapMessage);
+}
+
 /** 对话回退：保留 messageId 及之前的消息，删除之后的全部消息 */
 export function rewindMessages(conversationId: string, messageId: string): { deleted: number; kept: number } | null {
   const rows = db
@@ -205,6 +234,8 @@ export interface GlobalSearchConversation {
   type: string;
   updatedAt: number;
   snippet: string;
+  /** 该会话最后一条消息 */
+  lastMessage: { text: string; authorName: string; at: number } | null;
 }
 
 export interface GlobalSearchResult {
@@ -279,6 +310,7 @@ export function searchAll(query: string, opts?: { conversationId?: string | null
         type: String(r.type ?? ''),
         updatedAt: Number(r.updated_at ?? 0),
         snippet,
+        lastMessage: lastMessageOf(String(r.id)),
       };
     });
   }

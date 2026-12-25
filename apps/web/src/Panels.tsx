@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { Agent, Conversation, GroupWorkflow, HandoffPackage, Message, ModelInfo, Task } from '@sbot/shared';
 import type { AgentCoachDraft, CenterProject, GlobalSearchResult, TaskSuggestion } from './api';
 import AgentCoach from './AgentCoach';
@@ -187,23 +187,20 @@ export function SearchPanel({
 }
 
 function HighlightText({ text, q }: { text: string; q: string }) {
-  const needle = q.trim();
-  if (!needle) return <>{text}</>;
-  const low = text.toLowerCase();
-  const n = needle.toLowerCase();
-  const parts: React.ReactNode[] = [];
-  let from = 0;
-  let idx = low.indexOf(n, from);
-  let guard = 0;
-  while (idx >= 0 && guard < 40) {
-    if (idx > from) parts.push(text.slice(from, idx));
-    parts.push(<mark key={`${idx}-${guard}`}>{text.slice(idx, idx + needle.length)}</mark>);
-    from = idx + needle.length;
-    idx = low.indexOf(n, from);
-    guard++;
-  }
-  if (from < text.length) parts.push(text.slice(from));
-  return <>{parts}</>;
+  const terms = q.trim().split(/\s+/).filter(Boolean);
+  if (!terms.length) return <>{text}</>;
+  const re = new RegExp(`(${terms.map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})`, 'gi');
+  const parts = text.split(re);
+  return <>{parts.map((p, i) => (i % 2 === 1 ? <mark key={i}>{p}</mark> : p))}</>;
+}
+
+function fmtSearchWhen(ts: number): string {
+  if (!ts) return '';
+  const d = new Date(ts);
+  const p = (n: number) => String(n).padStart(2, '0');
+  const now = new Date();
+  const sameDay = d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth() && d.getDate() === now.getDate();
+  return sameDay ? `${p(d.getHours())}:${p(d.getMinutes())}` : `${p(d.getMonth() + 1)}-${p(d.getDate())}`;
 }
 
 /** 全局搜索：跨会话搜标题与消息正文 */
@@ -223,12 +220,9 @@ export function GlobalSearchDialog({
   const [result, setResult] = useState<GlobalSearchResult>({ query: '', conversations: [], messages: [] });
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
-
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [onClose]);
+  const [activeIdx, setActiveIdx] = useState(0);
+  const inputRef = useRef<HTMLInputElement | null>(null);
+  const listRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     const query = q.trim();
@@ -253,67 +247,234 @@ export function GlobalSearchDialog({
     };
   }, [q, scope, initialConversationId]);
 
+  const qTrim = q.trim();
   const recent = useMemo(() => conversations.slice(0, 12), [conversations]);
-  const empty = !loading && q.trim() && result.conversations.length === 0 && result.messages.length === 0;
+  const empty = !loading && !!qTrim && result.conversations.length === 0 && result.messages.length === 0;
+
+  /** 键盘导航用的扁平结果列表（与渲染顺序一致） */
+  const navRows = useMemo(() => {
+    type NavRow = { key: string; kind: 'conv'; id: string } | { key: string; kind: 'msg'; convId: string; msgId: string };
+    const list: NavRow[] = [];
+    if (!qTrim) {
+      for (const c of recent) list.push({ key: `recent:${c.id}`, kind: 'conv', id: c.id });
+    } else {
+      if (scope === 'all') for (const c of result.conversations) list.push({ key: `c:${c.id}`, kind: 'conv', id: c.id });
+      for (const m of result.messages) list.push({ key: `m:${m.id}`, kind: 'msg', convId: m.conversationId, msgId: m.id });
+    }
+    return list;
+  }, [qTrim, recent, scope, result]);
+
+  const safeIdx = navRows.length ? Math.min(activeIdx, navRows.length - 1) : 0;
+
+  useEffect(() => {
+    setActiveIdx(0);
+  }, [qTrim, scope]);
+
+  const openRow = useCallback((row: { kind: 'conv'; id: string } | { kind: 'msg'; convId: string; msgId: string }) => {
+    if (row.kind === 'conv') onOpenResult(row.id);
+    else onOpenResult(row.convId, row.msgId);
+    onClose();
+  }, [onOpenResult, onClose]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') { e.preventDefault(); onClose(); return; }
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        if (navRows.length) setActiveIdx((i) => (Math.min(i, navRows.length - 1) + 1) % navRows.length);
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        if (navRows.length) setActiveIdx((i) => (i <= 0 ? navRows.length - 1 : i - 1));
+      } else if (e.key === 'Enter') {
+        const row = navRows[safeIdx];
+        if (row) { e.preventDefault(); openRow(row); }
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [navRows, safeIdx, onClose, openRow]);
+
+  useEffect(() => {
+    const el = listRef.current?.querySelector<HTMLElement>(`[data-row="${safeIdx}"]`);
+    el?.scrollIntoView({ block: 'nearest' });
+  }, [safeIdx]);
+
+  const convCount = scope === 'all' ? result.conversations.length : 0;
+  const msgOffset = convCount;
+  const msgCount = result.messages.length;
 
   return (
-    <div className="overlay top" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
+    <div className="overlay top search-overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
       <div className="search-panel">
         <div className="search-head">
-          <span className="ico">⌕</span>
-          <input autoFocus placeholder="搜索会话标题和全部消息…" value={q} onChange={(e) => setQ(e.target.value)} />
+          <span className="search-icon">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
+              <circle cx="11" cy="11" r="7" />
+              <path d="m20 20-3.5-3.5" />
+            </svg>
+          </span>
+          <input
+            ref={inputRef}
+            autoFocus
+            placeholder="搜索会话标题和全部消息…"
+            value={q}
+            onChange={(e) => setQ(e.target.value)}
+          />
+          {q && (
+            <button className="search-clear" title="清空搜索" onClick={() => { setQ(''); inputRef.current?.focus(); }}>✕</button>
+          )}
           <kbd>Esc</kbd>
         </div>
         <div className="search-scope">
-          <button className={scope === 'all' ? 'on' : ''} onClick={() => setScope('all')}>全部会话</button>
-          <button
-            className={scope === 'current' ? 'on' : ''}
-            disabled={!initialConversationId}
-            onClick={() => setScope('current')}
-          >
-            当前会话
-          </button>
+          <div className="search-seg">
+            <button className={scope === 'all' ? 'on' : ''} onClick={() => setScope('all')}>全部会话</button>
+            <button
+              className={scope === 'current' ? 'on' : ''}
+              disabled={!initialConversationId}
+              onClick={() => setScope('current')}
+            >
+              当前会话
+            </button>
+          </div>
           <span className="search-scope-tip">
-            {loading ? '搜索中…' : q.trim() ? `${result.conversations.length} 个会话 · ${result.messages.length} 条消息` : '全局搜索 · Ctrl+K 打开'}
+            {loading ? (
+              <><i className="search-spin" /> 搜索中…</>
+            ) : qTrim ? (
+              `${convCount} 个会话 · ${msgCount} 条消息`
+            ) : (
+              '全局搜索 · Ctrl+K 打开'
+            )}
           </span>
         </div>
-        <div className="search-results">
+        <div className="search-results" ref={listRef}>
           {error && <div className="search-empty">{error}</div>}
-          {empty && <div className="search-empty">没有找到匹配的会话或消息</div>}
-          {!q.trim() && (
+          {empty && (
+            <div className="search-empty search-empty-rich">
+              <div className="search-empty-ico">🔍</div>
+              <div>没有找到匹配的会话或消息</div>
+              <span>换个关键词试试，或按 Esc 关闭</span>
+            </div>
+          )}
+          {!qTrim && (
             <>
-              <div className="search-section">最近会话</div>
-              {recent.map((c) => (
-                <button key={c.id} className="search-row" onClick={() => onOpenResult(c.id)}>
-                  <span className="who">{c.title}</span>
-                  <span className="text">{c.members.map((m) => m.name).join('、').slice(0, 80)}</span>
-                </button>
-              ))}
+              <div className="search-section">最近会话 <b>{recent.length}</b></div>
+              {recent.length === 0 && <div className="search-empty">还没有会话</div>}
+              {recent.map((c, i) => {
+                const active = safeIdx === i;
+                return (
+                  <button
+                    key={c.id}
+                    data-row={i}
+                    className={`search-row ${active ? 'active' : ''}`}
+                    onMouseEnter={() => setActiveIdx(i)}
+                    onClick={() => { onOpenResult(c.id); onClose(); }}
+                  >
+                    <span className={`search-av ${c.type === 'group' ? 'group' : ''}`}>
+                      {c.type === 'group' ? '群' : (c.title || '聊').slice(0, 1)}
+                    </span>
+                    <span className="search-row-main">
+                      <span className="who">{c.title}</span>
+                      <span className="text">{c.members.map((m) => m.name).join('、').slice(0, 80) || '暂无成员'}</span>
+                      {c.lastMessage && (
+                        <span className="search-last" title={`${c.lastMessage.authorName}：${c.lastMessage.text}`}>
+                          <span className="search-last-tag">最后</span>
+                          <span className="search-last-text">{c.lastMessage.authorName}：{c.lastMessage.text}</span>
+                        </span>
+                      )}
+                    </span>
+                    <span className="search-meta">{fmtSearchWhen(c.lastMessage?.at ?? c.updatedAt)}</span>
+                    <span className="search-go">↵</span>
+                  </button>
+                );
+              })}
             </>
           )}
           {scope === 'all' && result.conversations.length > 0 && (
-            <div className="search-section">会话</div>
+            <div className="search-section">会话 <b>{result.conversations.length}</b></div>
           )}
-          {scope === 'all' && result.conversations.map((c) => (
-            <button key={`c:${c.id}`} className="search-row" onClick={() => onOpenResult(c.id)}>
-              <span className="who"><HighlightText text={c.title} q={q} /></span>
-              <span className="text">
-                {c.snippet ? <HighlightText text={c.snippet} q={q} /> : `${c.type === 'group' ? '群聊' : '私聊'} · ${new Date(c.updatedAt).toLocaleString()}`}
-              </span>
-            </button>
-          ))}
-          {result.messages.length > 0 && <div className="search-section">消息</div>}
-          {result.messages.map((m) => (
-            <button key={`m:${m.id}`} className="search-row global-msg" onClick={() => onOpenResult(m.conversationId, m.id)}>
-              <span className="who" style={{ color: m.authorColor ?? undefined }}>
-                {m.conversationTitle && <em>{m.conversationTitle}</em>}
-                {m.authorName || (m.authorType === 'user' ? '用户' : m.authorType === 'human' ? '同事' : '系统')}
-              </span>
-              <span className="text"><HighlightText text={m.snippet} q={q} /></span>
-            </button>
-          ))}
+          {scope === 'all' && result.conversations.map((c, i) => {
+            const rowIdx = i;
+            const active = safeIdx === rowIdx;
+            return (
+              <button
+                key={`c:${c.id}`}
+                data-row={rowIdx}
+                className={`search-row ${active ? 'active' : ''}`}
+                onMouseEnter={() => setActiveIdx(rowIdx)}
+                onClick={() => { onOpenResult(c.id); onClose(); }}
+              >
+                <span className={`search-av ${c.type === 'group' ? 'group' : ''}`}>
+                  {c.type === 'group' ? '群' : (c.title || '聊').slice(0, 1)}
+                </span>
+                <span className="search-row-main">
+                  <span className="who">
+                    <HighlightText text={c.title} q={q} />
+                    <i className="search-kind">{c.type === 'group' ? '群聊' : '私聊'}</i>
+                  </span>
+                  <span className="text">
+                    {c.snippet
+                      ? <HighlightText text={c.snippet} q={q} />
+                      : `最近更新 ${fmtSearchWhen(c.updatedAt)}`}
+                  </span>
+                  {c.lastMessage && (
+                    <span className="search-last" title={`${c.lastMessage.authorName}：${c.lastMessage.text}`}>
+                      <span className="search-last-tag">最后</span>
+                      <span className="search-last-text">
+                        {c.lastMessage.authorName}：<HighlightText text={c.lastMessage.text} q={q} />
+                      </span>
+                    </span>
+                  )}
+                </span>
+                <span className="search-meta">{fmtSearchWhen(c.updatedAt)}</span>
+                <span className="search-go">↵</span>
+              </button>
+            );
+          })}
+          {result.messages.length > 0 && (
+            <div className="search-section">消息 <b>{result.messages.length}</b></div>
+          )}
+          {result.messages.map((m, i) => {
+            const rowIdx = msgOffset + i;
+            const active = safeIdx === rowIdx;
+            const who = m.authorName || (m.authorType === 'user' ? '用户' : m.authorType === 'human' ? '同事' : '系统');
+            const initial = m.authorInitial || who.slice(0, 1);
+            return (
+              <button
+                key={`m:${m.id}`}
+                data-row={rowIdx}
+                className={`search-row global-msg ${active ? 'active' : ''}`}
+                onMouseEnter={() => setActiveIdx(rowIdx)}
+                onClick={() => { onOpenResult(m.conversationId, m.id); onClose(); }}
+              >
+                <span
+                  className="search-av msg"
+                  style={{ color: m.authorColor ?? undefined, borderColor: m.authorColor ? `${m.authorColor}55` : undefined }}
+                >
+                  {initial}
+                </span>
+                <span className="search-row-main">
+                  <span className="search-msg-meta">
+                    {m.conversationTitle && (
+                      <em className="search-conv-tag"><HighlightText text={m.conversationTitle} q={q} /></em>
+                    )}
+                    <span className="who" style={{ color: m.authorColor ?? undefined }}>{who}</span>
+                    <span className="search-time">{fmtSearchWhen(m.createdAt)}</span>
+                  </span>
+                  <span className="text"><HighlightText text={m.snippet} q={q} /></span>
+                </span>
+                <span className="search-go">↵</span>
+              </button>
+            );
+          })}
         </div>
-        <div className="search-foot">↑↓ 选择 · Enter 打开 · 点击跳转到会话和对应消息</div>
+        <div className="search-foot">
+          <span><kbd>↑</kbd><kbd>↓</kbd> 选择</span>
+          <span><kbd>Enter</kbd> 打开</span>
+          <span><kbd>Esc</kbd> 关闭</span>
+          <span className="search-foot-tip">
+            {qTrim ? `共 ${navRows.length} 条结果` : `最近 ${recent.length} 个会话`}
+          </span>
+        </div>
       </div>
     </div>
   );

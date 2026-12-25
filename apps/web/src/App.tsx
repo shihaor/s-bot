@@ -101,6 +101,7 @@ import Intro from './Intro';
 import AgentsPage from './AgentsPage';
 import SkillsPage from './SkillsPage';
 import AgentCoach from './AgentCoach';
+import { OnboardingTour, ONBOARDING_STORAGE_KEY, type TourAction } from './OnboardingTour';
 
 /** 实验室只在进入时才加载（里面是一整套 3D 大屏，别拖慢首屏） */
 const LabPage = lazy(() => import('./LabPage'));
@@ -837,6 +838,18 @@ export default function App() {
   const [renameTarget, setRenameTarget] = useState<Conversation | null>(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
+  /** 新手漫游式引导：首次使用自动弹出，可随时点标题栏 🧭 重播 */
+  const [tourOpen, setTourOpen] = useState(false);
+  useEffect(() => {
+    if (loading) return;
+    try {
+      if (localStorage.getItem(ONBOARDING_STORAGE_KEY)) return;
+    } catch {
+      return;
+    }
+    const timer = window.setTimeout(() => setTourOpen(true), 650);
+    return () => window.clearTimeout(timer);
+  }, [loading]);
   const [models, setModels] = useState<ModelInfo[]>([]);
   const [kbs, setKbs] = useState<KbDataset[]>([]);
   const [tasks, setTasks] = useState<Task[]>([]);
@@ -4270,6 +4283,27 @@ export default function App() {
 
   const isElectron = /Electron/.test(navigator.userAgent);
 
+  /** 新手引导各步骤的页面导航 */
+  function handleTourNavigate(action: TourAction) {
+    if (action === 'settings') {
+      setView('settings');
+      setDrawerOpen(false);
+      return;
+    }
+    if (action === 'agents') {
+      setView('agents');
+      setDrawerOpen(false);
+      return;
+    }
+    if (action === 'chat' || action === 'new-group') {
+      setView('chat');
+      setDrawerOpen(false);
+      if (action === 'chat' && !activeIdRef.current && agentsRef.current[0]) {
+        void openAgentDm(agentsRef.current[0].id);
+      }
+    }
+  }
+
   return (
     <div className="app">
       <div className="titlebar">
@@ -4285,6 +4319,7 @@ export default function App() {
             {runtime || '本地'}
           </span>
           <button className="help-btn" title="使用手册" onClick={() => setManualOpen(true)}>?</button>
+          <button className="help-btn tour-replay-btn" title="新手引导" onClick={() => setTourOpen(true)}>🧭</button>
           <button
             className={`presence-pill ${presenceOffline ? 'off' : 'on'}`}
             title={presenceOffline ? '当前离线，点击恢复在线' : '当前在线，点击设为离线'}
@@ -4366,6 +4401,7 @@ export default function App() {
           <button
             className={`rail-btn ${view === 'settings' ? 'active' : ''}`}
             title={!profile.name || profile.name === '未知' ? '请先修改您的名称' : '设置'}
+            data-tour="nav-settings"
             onClick={() => setView('settings')}
           >
             <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="3" /><path d="M19.4 15a1.6 1.6 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.6 1.6 0 0 0-1.8-.3 1.6 1.6 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1A1.6 1.6 0 0 0 9 19.4a1.6 1.6 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.6 1.6 0 0 0 .3-1.8 1.6 1.6 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1A1.6 1.6 0 0 0 4.6 9a1.6 1.6 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.6 1.6 0 0 0 1.8.3H9a1.6 1.6 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.6 1.6 0 0 0 1 1.5 1.6 1.6 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.6 1.6 0 0 0-.3 1.8V9a1.6 1.6 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.6 1.6 0 0 0-1.5 1z" /></svg>
@@ -4384,7 +4420,7 @@ export default function App() {
         >
           <div className="side-head">
             <h1>消息</h1>
-            <button className="side-add" title="发起群聊" aria-label="发起群聊" onClick={() => setNewGroupOpen(true)}>
+            <button className="side-add" data-tour="new-group" title="发起群聊" aria-label="发起群聊" onClick={() => setNewGroupOpen(true)}>
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
                 <path d="M12 5v14M5 12h14" />
               </svg>
@@ -5636,6 +5672,7 @@ export default function App() {
 
                   <textarea
                     ref={inputRef}
+                    data-tour="composer-input"
                     value={input}
                     onChange={(e) => {
                       const v = e.target.value;
@@ -6110,6 +6147,12 @@ export default function App() {
             setWorkflowApproval(null);
             approveWorkflow(runId, nodeId, decision).catch((e) => showToast(String(e)));
           }}
+        />
+      )}
+      {tourOpen && (
+        <OnboardingTour
+          onNavigate={handleTourNavigate}
+          onClose={() => setTourOpen(false)}
         />
       )}
       {toast && <div className="toast">{toast}</div>}

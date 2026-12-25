@@ -37,6 +37,8 @@ import {
   getP2PDmPeer,
   p2pPeerHosts,
   agentCrossMemory,
+  agentMemoryMeta,
+  searchAgentMemoryMessages,
   lastAgentMessageAt,
   getAgent,
   getServer,
@@ -4063,6 +4065,52 @@ app.delete('/api/agents/:id', (c) => {
   deleteAgent(id);
   broadcast('agents', { action: 'delete', agentId: id });
   return c.json({ ok: true });
+});
+
+/** 查看智能体记忆：私聊里保存的对话内容（跨会话发言时会参考最近 6 条） */
+app.get('/api/agents/:id/memory', (c) => {
+  const id = c.req.param('id');
+  const agent = getAgent(id);
+  if (!agent) return c.json({ error: '智能体不存在' }, 404);
+  const q = String(c.req.query('q') ?? '').trim();
+  const convs = listConversations().filter((cv) => cv.members.some((m) => m.memberType === 'agent' && m.memberId === id));
+  const dm = convs
+    .filter((cv) => cv.type === 'dm')
+    .sort((a, b) => b.updatedAt - a.updatedAt)[0] ?? null;
+  const meta = dm ? agentMemoryMeta(dm.id, 6) : { total: 0, crossIds: [] as string[] };
+  const source = dm
+    ? (q ? searchAgentMemoryMessages(dm.id, q, 500) : listMessages(dm.id, 500).filter((m) => m.status === 'done' && (m.role === 'user' || m.role === 'assistant') && m.authorType !== 'system'))
+    : [];
+  const messages = source.map((m) => ({
+    id: m.id,
+    role: m.role,
+    authorType: m.authorType,
+    authorName: m.authorName ?? (m.role === 'user' ? '我' : agent.name),
+    text: m.text,
+    createdAt: m.createdAt,
+  }));
+  const groups = convs
+    .filter((cv) => cv.type === 'group')
+    .map((cv) => {
+      const ownMessages = listMessages(cv.id, 300).filter((m) => m.authorType === 'agent' && m.authorId === id && m.status === 'done').length;
+      return { id: cv.id, title: cv.title, updatedAt: cv.updatedAt, ownMessages };
+    })
+    .filter((g) => g.ownMessages > 0)
+    .sort((a, b) => b.updatedAt - a.updatedAt)
+    .slice(0, 12);
+  return c.json({
+    data: {
+      agentId: id,
+      agentName: agent.name,
+      conversation: dm ? { id: dm.id, title: dm.title, createdAt: dm.createdAt, updatedAt: dm.updatedAt } : null,
+      messages,
+      totalMessages: meta.total,
+      crossMemoryCount: meta.crossIds.length,
+      crossMemoryIds: meta.crossIds,
+      query: q,
+      groups,
+    },
+  });
 });
 
 /** 导出单个智能体；withMemory=1 时把和本机用户的私聊记忆一起打成 zip */
