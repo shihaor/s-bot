@@ -143,7 +143,7 @@ import { ensureCenterSession, getCenterStatus, getCenterTaskDetail, listCenterMy
 import { browserToolkitInfo, ensureBrowserMcpStarted, openBrowserDir } from './browserMcp.js';
 import { browserKitInstallState, browserKitStatus, installBrowserKit } from './browserKit.js';
 import { ensureGitBaseline, hasReadyBaseline, listDir, listTree, originalFile, readWorkspaceFile, refreshGitBaseline, safeRel, searchFiles, workspaceChanges } from './workspace.js';
-import { checkJmeter } from './jmeterMcp.js';
+import { checkJmeter, resolveJmeterBin } from './jmeterMcp.js';
 import {
   cancelGitNetwork, gitBranches, gitCachedDiff, gitCommit, gitCommitDetail, gitConflictFile, gitCreateBranch, gitDiscardFile, gitFetch,
   gitFileDiff, gitLog, gitMarkResolved, gitMergeAbort, gitMergeContinue, gitPull, gitPush, gitResolveConflict,
@@ -3321,6 +3321,13 @@ const SERVICE_DOCS: Record<string, { role: string; purpose: string; what: string
     why: '任务成果往往是要交的文档；S-BOT 可以直接产出成品，而不是只给一段文字再手工排版。',
     form: '本地 Python 虚拟环境 + Office 插件，以工具形式挂到智能体上，在设置里一键安装。',
   },
+  jmeter: {
+    role: '压测工具',
+    purpose: '压测：按确认的接口顺序压测并输出 SLA 报告',
+    what: '基于本机 Apache JMeter 的压测 MCP 工具：把确认后的接口顺序与测试方案生成 .jmx，后台异步执行压测，支持进度查询/中途停止，并解析 JTL 输出性能报告。',
+    why: '业务上线前需要验证接口在并发下的 TPS、响应时间与错误率；S-BOT 把「读代码梳理接口 → 确认方案 → 生成 .jmx → 后台压测 → 分析报告」串成闭环。',
+    form: '本地 MCP 服务（sbot-jmeter）+ 本机安装的 JMeter（设置 → 压测（JMeter MCP）填写 jmeter.bat 或 JMETER_HOME），S-BOT 不内置 JMeter。',
+  },
   ragflow: {
     role: '记忆',
     purpose: '记忆：回答前先查企业知识库',
@@ -3424,6 +3431,25 @@ app.get('/api/topology', async (c) => {
       detail: office.pluginReady && office.pythonReady ? 'Python 环境和插件已就绪，可读写 Word/PPT。' : '还没安装，去设置里点「加载并安装」。',
       address: office.enabled ? '已启用' : '未启用', meta: { pythonReady: office.pythonReady, venvReady: office.venvReady, pluginReady: office.pluginReady },
     }),
+    (() => {
+      const jmPath = (s.jmeterPath ?? '').trim();
+      let jmBin = '';
+      let jmOk = false;
+      if (s.jmeterEnabled && jmPath) {
+        try { jmBin = resolveJmeterBin(jmPath); jmOk = true; } catch { jmOk = false; }
+      }
+      return node({
+        id: 'jmeter', name: 'JMeter 压测', sub: 'JMETER MCP', kind: 'service', icon: 'jmeter',
+        status: s.jmeterEnabled ? (jmOk ? 'online' : 'warn') : 'offline',
+        detail: !s.jmeterEnabled
+          ? '未启用：去「设置 → 压测（JMeter MCP）」填写本机 JMeter 地址并启用。'
+          : jmOk
+            ? '已配置本机 JMeter，智能体可生成 .jmx、后台异步压测并输出 SLA 分析报告。'
+            : '已启用但找不到 JMeter 可执行文件，请检查设置里的 JMeter 地址。',
+        address: jmPath || '未配置',
+        meta: { enabled: s.jmeterEnabled, path: jmPath, bin: jmBin, ok: jmOk },
+      });
+    })(),
     node({
       id: 'ragflow', name: 'RAGFlow 知识库', sub: 'KNOWLEDGE BASE', kind: 'data',
       status: rf ? (rf.ok ? 'online' : 'warn') : (s.ragflowBaseUrl && s.ragflowApiKey ? 'warn' : 'offline'), icon: 'ragflow',

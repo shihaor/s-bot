@@ -51,6 +51,9 @@ function Glyph({ icon }: { icon: string }) {
   if (icon === 'office') {
     return <svg viewBox="0 0 24 24" {...common}><path d="M14 3v5h5" /><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z" /><path d="M9 13h6M9 17h4" /></svg>;
   }
+  if (icon === 'jmeter') {
+    return <svg viewBox="0 0 24 24" {...common}><path d="M4 19h16" /><path d="M7 16V10m5 6V5m5 11v-4" /><path d="m4 6 4-2 4 2 5-2 3 2" /></svg>;
+  }
   if (icon === 'center') {
     return <svg viewBox="0 0 24 24" {...common}><circle cx="12" cy="5" r="2.4" /><circle cx="5" cy="18" r="2.4" /><circle cx="19" cy="18" r="2.4" /><path d="M12 7.4v4m0 0-5 5m5-5 5 5" /></svg>;
   }

@@ -56,6 +56,7 @@
 | ⌨️ **AI 编程与真实执行** | 接入 opencode（Coding Agent）执行引擎：读写文件、跑命令、改代码、执行任务；支持严格审批 / 自动编辑 / 全自动三种权限模式 |
 | 🧹 **Git / Worktree / MR** | 任务级独立 Git Worktree 与分支、代码 Diff 审查、勾选文件提交、AI 生成 commit message、推送分支、一键创建 GitLab MR |
 | 🖥️ **超流畅代码面板** | Monaco 只读编辑器、文件树懒加载、轻量 Diff 默认渲染、文件目录宽度可拖拽、独立窗口 / 全屏、智能体改文件自动打开定位 |
+| 🎯 **JMeter 压测 MCP** | 读代码梳理接口并确认方案 → 生成 .jmx → 后台异步压测（可查进度/停止）→ 分析 JTL 输出含 SLA 判定的压测报告；不内置 JMeter，配置本机地址即可 |
 | ✅ **任务管理** | 列表 / 看板 / 收件箱 / 归档 / 稍后提醒 / 置顶 / 检查清单 / 子任务，支持优先级、指派人、截止时间、逾期提醒、批量操作 |
 | 📚 **知识库与文档** | RAGFlow 知识库检索与引用角标；Seafile 同步知识库；Office 工具与文件预览 / 产物下载 |
 | 💬 **Mattermost / Seafile / RAGFlow** | Mattermost SSO、私聊同步、频道 `@我` 同步、图片同步、群邀请、智能体 Mattermost MCP 发消息工具 |
@@ -151,6 +152,13 @@ cp .env.example .env
   - `/` 打开命令菜单（`stop` / `flush` / `clear` / `code` / `help`）；
   - `Ctrl/Cmd + K` 全局搜索会话标题与消息并跳转定位。
 
+### 🎯 接口压测（JMeter MCP）
+
+- 不内置 JMeter，只内置 JMeter MCP 工具：在「设置 → 压测（JMeter MCP）」填写本机 JMeter 地址（`jmeter.bat` 完整路径或 `JMETER_HOME` 目录）与可选 `JAVA_HOME`，检测通过后启用；
+- 内置「jmeter-load-test」技能规范压测闭环：读代码梳理接口与调用顺序 → 和用户确认接口清单/测试数据/并发时长/SLA 阈值 → 用户确认后生成 `.jmx` → 后台压测 → 输出报告；
+- 智能体工具：`jmeter_build_plan`（按接口顺序生成 `.jmx`，支持 JSONPath/正则提取变量传递、响应码/包含/JSONPath 断言、CSV 多用户参数化、每线程一次步骤、延迟与 `-J` 参数覆盖）、`jmeter_run_test`（后台异步执行，立即返回任务 ID）、`jmeter_run_status`（查询进度，完成后返回完整报告）、`jmeter_stop_test`（终止进程树并输出已采样本临时报告）、`jmeter_analyze_jtl`（分析 JTL 并做 SLA 判定）、`jmeter_status` / `jmeter_list_results` / `jmeter_list_jobs`；
+- 压测报告：总览、吞吐量 TPS（含峰值）、平均/最小/最大、P50/P90/P95/P99、SLA 达标判定、按平均耗时排序的接口明细、错误汇总；默认保存 Markdown 报告，可选生成 JMeter HTML 仪表盘，需要 Word 版可用 Office 工具转换；连接拓扑页同步展示 JMeter 压测节点状态。
+
 ### 📚 知识库与文档
 
 - RAGFlow 知识库检索与引用角标，回答可以定位到具体文档和片段；
@@ -195,7 +203,7 @@ cp .env.example .env
 - **前端**：React + Vite，Monaco Editor 按需加载，自研 Markdown / 代码面板 / 任务管理 / 工作流界面
 - **后端**：Node.js + Hono + SQLite（`node:sqlite`）+ SSE，本地优先、单进程启动
 - **执行引擎**：opencode（Coding Agent）Sidecar，支持 MCP 工具、权限审批、多轮工具调用
-- **集成**：Mattermost（SSO / API / MCP）、RAGFlow（检索增强）、Seafile（同步知识库）、GitLab（MR / 仓库）、局域网 P2P
+- **集成**：Mattermost（SSO / API / MCP）、RAGFlow（检索增强）、Seafile（同步知识库）、GitLab（MR / 仓库）、JMeter（压测 MCP）、局域网 P2P
 - **模型**：支持任意 OpenAI 兼容接口、内网模型网关、本地 Ollama、DeepSeek 等
 
 ---
@@ -252,9 +260,9 @@ s-bot/
 
 > 以下关键词用于 GitHub / 搜索引擎发现本项目：
 
-**中文**：AI 同事、AI 团队、AI 工作台、多智能体、多 Agent 协作、智能体、AI 编程助手、AI 写代码、代码智能体、Coding Agent、自主智能体、Agent 编排、Agent 工作流、真人在环、Human-in-the-Loop、本地优先、本地部署 AI、内网 AI、私有化 AI、离线 AI、开源 AI、免费 AI、Electron 桌面应用、AI 群聊、机器人协作、代码评审、Git 提交、GitLab MR、Worktree、任务管理、看板、知识库问答、RAG、RAGFlow、Mattermost、Seafile、MCP、模型网关、DeepSeek、Ollama、OpenAI 兼容接口、大模型应用、内网协作、局域网 P2P、文件同步、AI 办公。
+**中文**：AI 同事、AI 团队、AI 工作台、多智能体、多 Agent 协作、智能体、AI 编程助手、AI 写代码、代码智能体、Coding Agent、自主智能体、Agent 编排、Agent 工作流、真人在环、Human-in-the-Loop、本地优先、本地部署 AI、内网 AI、私有化 AI、离线 AI、开源 AI、免费 AI、Electron 桌面应用、AI 群聊、机器人协作、代码评审、Git 提交、GitLab MR、Worktree、任务管理、看板、知识库问答、RAG、RAGFlow、Mattermost、Seafile、MCP、模型网关、DeepSeek、Ollama、OpenAI 兼容接口、大模型应用、内网协作、局域网 P2P、文件同步、AI 办公、JMeter、接口压测、压力测试、性能测试、Load Testing、性能报告、SLA、TPS。
 
-**English**: AI Agent Team, Multi-Agent Collaboration, Multi-Agent System, AI Coworker, AI Colleague, AI Coding Agent, Coding Assistant, Autonomous Agent, Agent Orchestration, Agent Workflow, Human-in-the-Loop, Local-First AI, Private AI Deployment, Self-Hosted AI, Intranet AI, Offline AI, Open Source AI, Free AI, Desktop AI App, Electron App, TypeScript, React, Node.js, SQLite, opencode, MCP, Model Context Protocol, Code Review, Git Worktree, GitLab MR, Task Management, Kanban, Knowledge Base, RAG, RAGFlow, Mattermost, Seafile, DeepSeek, Ollama, OpenAI-compatible API, LLM, AI Workspace, LAN P2P, Privacy, AGPL-3.0.
+**English**: AI Agent Team, Multi-Agent Collaboration, Multi-Agent System, AI Coworker, AI Colleague, AI Coding Agent, Coding Assistant, Autonomous Agent, Agent Orchestration, Agent Workflow, Human-in-the-Loop, Local-First AI, Private AI Deployment, Self-Hosted AI, Intranet AI, Offline AI, Open Source AI, Free AI, Desktop AI App, Electron App, TypeScript, React, Node.js, SQLite, opencode, MCP, Model Context Protocol, Code Review, Git Worktree, GitLab MR, Task Management, Kanban, Knowledge Base, RAG, RAGFlow, Mattermost, Seafile, DeepSeek, Ollama, OpenAI-compatible API, LLM, AI Workspace, LAN P2P, Privacy, AGPL-3.0, JMeter, API Load Testing, Stress Testing, Performance Testing, Load Testing, SLA, TPS.
 
 ---
 
@@ -308,7 +316,7 @@ S-BOT 还在快速迭代，非常欢迎任何形式的参与：无论是提一�
 
 感谢以下开源项目与社区（排名不分先后）：
 
-[opencode](https://github.com/sst/opencode) · [Electron](https://www.electronjs.org/) · [React](https://react.dev/) · [Vite](https://vitejs.dev/) · [Monaco Editor](https://microsoft.github.io/monaco-editor/) · [Hono](https://hono.dev/) · [SQLite](https://www.sqlite.org/) · [Mattermost](https://mattermost.com/) · [RAGFlow](https://ragflow.io/) · [Seafile](https://www.seafile.com/) · [GitLab](https://about.gitlab.com/) · 以及所有贡献 Issue、PR 和 Star 的朋友。
+[opencode](https://github.com/sst/opencode) · [Electron](https://www.electronjs.org/) · [React](https://react.dev/) · [Vite](https://vitejs.dev/) · [Monaco Editor](https://microsoft.github.io/monaco-editor/) · [Hono](https://hono.dev/) · [SQLite](https://www.sqlite.org/) · [Apache JMeter](https://jmeter.apache.org/) · [Mattermost](https://mattermost.com/) · [RAGFlow](https://ragflow.io/) · [Seafile](https://www.seafile.com/) · [GitLab](https://about.gitlab.com/) · 以及所有贡献 Issue、PR 和 Star 的朋友。
 
 ---
 

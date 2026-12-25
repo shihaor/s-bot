@@ -56,6 +56,7 @@ It is not just another chat window. It gives you an **AI team** that can discuss
 | ⌨️ **AI coding & real execution** | opencode Coding Agent engine: read/write files, run commands, edit code and execute tasks; strict approval / auto-edit / full-auto modes |
 | 🧹 **Git / Worktree / MR** | Task-scoped Git worktrees and branches, diff review, selective file commit, AI-generated commit messages, branch push and one-click GitLab MR |
 | 🖥️ **Fast code panel** | Read-only Monaco editor, lazy file tree, lightweight diff by default, resizable file-tree width, detached window / maximize, auto-open on agent edits |
+| 🎯 **JMeter load-testing MCP** | Reads code to list APIs and confirm a plan → builds .jmx → runs background load tests (status/stop supported) → analyzes JTL and produces SLA reports; JMeter is not bundled — just configure your local JMeter path |
 | ✅ **Task management** | List / board / inbox / archive views, snooze, pin, checklists, subtasks, priority, assignee, due date, overdue reminders and bulk actions |
 | 📚 **Knowledge base & documents** | RAGFlow retrieval with citation badges; Seafile-to-RAGFlow sync; Office tools and artifact preview / download |
 | 💬 **Mattermost / Seafile / RAGFlow** | Mattermost SSO, DM sync, channel `@me` sync, image sync, group invites and agent Mattermost MCP tools |
@@ -151,6 +152,13 @@ You can also add models directly in **Settings → Model Services**. Once config
   - `/` opens the command menu (`stop` / `flush` / `clear` / `code` / `help`);
   - `Ctrl/Cmd + K` global search across conversation titles and messages with jump-to-location.
 
+### 🎯 API Load Testing (JMeter MCP)
+
+- JMeter is **not bundled** — S-BOT only ships the JMeter MCP tools. Configure your local JMeter path (`jmeter.bat` or `JMETER_HOME`) and optional `JAVA_HOME` in **Settings → Load Testing (JMeter MCP)** and enable it after the built-in detection passes;
+- A built-in `jmeter-load-test` skill enforces the workflow: read the codebase and list APIs / call order → confirm API list, test data, concurrency and SLA thresholds with the user → build `.jmx` → run background load test → produce the report;
+- Agent tools: `jmeter_build_plan` (build `.jmx` in API order with JSONPath/regex variable extraction, response-code / contains / JSONPath assertions, CSV parameterization, once-per-thread steps, delays and `-J` overrides), `jmeter_run_test` (asynchronous background run returning a job ID), `jmeter_run_status` (progress + full report on completion), `jmeter_stop_test` (kills the process tree and reports collected samples), `jmeter_analyze_jtl` (JTL analysis with SLA verdicts), `jmeter_status` / `jmeter_list_results` / `jmeter_list_jobs`;
+- Reports include overview, TPS (with peak), avg/min/max, P50/P90/P95/P99, SLA pass/fail, slowest APIs and error breakdown; saved as Markdown by default, optional JMeter HTML dashboard, and Word via the Office tool; the topology view also shows the JMeter load-testing node status.
+
 ### 📚 Knowledge Base & Documents
 
 - RAGFlow knowledge-base retrieval with citation badges that point to exact documents and snippets;
@@ -195,7 +203,7 @@ You can also add models directly in **Settings → Model Services**. Once config
 - **Frontend**: React + Vite, on-demand Monaco Editor, custom Markdown / code panel / task management / workflow UI
 - **Backend**: Node.js + Hono + SQLite (`node:sqlite`) + SSE, local-first single process
 - **Execution engine**: opencode (Coding Agent) sidecar with MCP tools, permission approval and multi-turn tool calls
-- **Integrations**: Mattermost (SSO / API / MCP), RAGFlow (retrieval augmentation), Seafile (knowledge sync), GitLab (MR / repositories), LAN P2P
+- **Integrations**: Mattermost (SSO / API / MCP), RAGFlow (retrieval augmentation), Seafile (knowledge sync), GitLab (MR / repositories), JMeter (load-testing MCP), LAN P2P
 - **Models**: any OpenAI-compatible API, intranet model gateway, local Ollama, DeepSeek, etc.
 
 ---
@@ -252,9 +260,9 @@ Data is stored by default in `sbot.db` inside the data directory (configurable v
 
 > Keywords to help GitHub / search engines discover this project:
 
-**English**: AI Agent Team, Multi-Agent Collaboration, Multi-Agent System, AI Coworker, AI Colleague, AI Coding Agent, Coding Assistant, Autonomous Agent, Agent Orchestration, Agent Workflow, Human-in-the-Loop, Local-First AI, Private AI Deployment, Self-Hosted AI, Intranet AI, Offline AI, Open Source AI, Free AI, Desktop AI App, Electron App, TypeScript, React, Node.js, SQLite, opencode, MCP, Model Context Protocol, Code Review, Git Worktree, GitLab MR, Task Management, Kanban, Knowledge Base, RAG, RAGFlow, Mattermost, Seafile, DeepSeek, Ollama, OpenAI-compatible API, LLM, AI Workspace, LAN P2P, Privacy, AGPL-3.0.
+**English**: AI Agent Team, Multi-Agent Collaboration, Multi-Agent System, AI Coworker, AI Colleague, AI Coding Agent, Coding Assistant, Autonomous Agent, Agent Orchestration, Agent Workflow, Human-in-the-Loop, Local-First AI, Private AI Deployment, Self-Hosted AI, Intranet AI, Offline AI, Open Source AI, Free AI, Desktop AI App, Electron App, TypeScript, React, Node.js, SQLite, opencode, MCP, Model Context Protocol, Code Review, Git Worktree, GitLab MR, Task Management, Kanban, Knowledge Base, RAG, RAGFlow, Mattermost, Seafile, DeepSeek, Ollama, OpenAI-compatible API, LLM, AI Workspace, LAN P2P, Privacy, AGPL-3.0, JMeter, API Load Testing, Stress Testing, Performance Testing, Load Testing, SLA, TPS.
 
-**中文**: AI 同事、AI 团队、AI 工作台、多智能体、多 Agent 协作、智能体、AI 编程助手、AI 写代码、代码智能体、Coding Agent、自主智能体、Agent 编排、Agent 工作流、真人在环、Human-in-the-Loop、本地优先、本地部署 AI、内网 AI、私有化 AI、离线 AI、开源 AI、免费 AI、Electron 桌面应用、AI 群聊、机器人协作、代码评审、Git 提交、GitLab MR、Worktree、任务管理、看板、知识库问答、RAG、RAGFlow、Mattermost、Seafile、MCP、模型网关、DeepSeek、Ollama、OpenAI 兼容接口、大模型应用、内网协作、局域网 P2P、文件同步、AI 办公。
+**中文**: AI 同事、AI 团队、AI 工作台、多智能体、多 Agent 协作、智能体、AI 编程助手、AI 写代码、代码智能体、Coding Agent、自主智能体、Agent 编排、Agent 工作流、真人在环、Human-in-the-Loop、本地优先、本地部署 AI、内网 AI、私有化 AI、离线 AI、开源 AI、免费 AI、Electron 桌面应用、AI 群聊、机器人协作、代码评审、Git 提交、GitLab MR、Worktree、任务管理、看板、知识库问答、RAG、RAGFlow、Mattermost、Seafile、MCP、模型网关、DeepSeek、Ollama、OpenAI 兼容接口、大模型应用、内网协作、局域网 P2P、文件同步、AI 办公、JMeter、接口压测、压力测试、性能测试、Load Testing、性能报告、SLA、TPS。
 
 ---
 
@@ -308,7 +316,7 @@ Thanks to everyone who contributes to S-BOT — we look forward to seeing your a
 
 Thanks to these open-source projects and communities (in no particular order):
 
-[opencode](https://github.com/sst/opencode) · [Electron](https://www.electronjs.org/) · [React](https://react.dev/) · [Vite](https://vitejs.dev/) · [Monaco Editor](https://microsoft.github.io/monaco-editor/) · [Hono](https://hono.dev/) · [SQLite](https://www.sqlite.org/) · [Mattermost](https://mattermost.com/) · [RAGFlow](https://ragflow.io/) · [Seafile](https://www.seafile.com/) · [GitLab](https://about.gitlab.com/) · and everyone who filed issues, sent PRs or starred the project.
+[opencode](https://github.com/sst/opencode) · [Electron](https://www.electronjs.org/) · [React](https://react.dev/) · [Vite](https://vitejs.dev/) · [Monaco Editor](https://microsoft.github.io/monaco-editor/) · [Hono](https://hono.dev/) · [SQLite](https://www.sqlite.org/) · [Apache JMeter](https://jmeter.apache.org/) · [Mattermost](https://mattermost.com/) · [RAGFlow](https://ragflow.io/) · [Seafile](https://www.seafile.com/) · [GitLab](https://about.gitlab.com/) · and everyone who filed issues, sent PRs or starred the project.
 
 ---
 
