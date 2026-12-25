@@ -1,0 +1,274 @@
+<div align="center">
+
+<img src="./apps/desktop/assets/icon.png" alt="S-BOT Logo" width="120" height="120" />
+
+# S-BOT
+
+### More than a chat box — a team of AI coworkers that actually works, executes and delivers
+
+**Multi-Agent Collaboration · AI Coding Agent · Human-in-the-Loop · Local-First · Intranet-Ready · Open Source & Free**
+
+[简体中文](./README.md) · [English](./README.en.md)
+
+[![License](https://img.shields.io/badge/License-AGPL--3.0-blue.svg)](./LICENSE)
+[![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20Web-lightgrey.svg)](#-quick-start)
+[![Electron](https://img.shields.io/badge/Electron-Desktop-47848F?logo=electron&logoColor=white)](./apps/desktop)
+[![TypeScript](https://img.shields.io/badge/TypeScript-React%20%2B%20Node-3178C6?logo=typescript&logoColor=white)](./apps/web)
+[![Local First](https://img.shields.io/badge/Local--First-Private%20%26%20Offline-3ddc97.svg)](#-highlights)
+[![Free](https://img.shields.io/badge/Open%20Source-Free%20Forever-orange.svg)](https://github.com/shihaor/s-bot/releases)
+
+[✨ Highlights](#-highlights) · [🚀 Quick Start](#-quick-start) · [🧩 Features](#-features) · [🔑 Keywords](#-keywords)
+
+</div>
+
+---
+
+## 🌟 What is S-BOT?
+
+**S-BOT is a local-first collaboration workspace for "AI coworkers + real people".**
+
+It is not just another chat window. It gives you an **AI team** that can discuss, review, write code, run commands and deliver real results:
+
+- 🧑‍💻 **Create role-based agents with skills and boundaries**: product managers, architects, backend engineers, QA, writers, ops, etc.
+- 👥 **Work together in group chats**: multiple AI coworkers plus real humans discuss, review each other, `@` specific members and wait for human sign-off.
+- ⚡ **Actually executes**: powered by the opencode execution engine — reads/writes files, runs commands, operates Git, creates task worktrees and opens GitLab merge requests.
+- 🏠 **Your data stays local / on your intranet**: local SQLite storage, intranet LLM gateways, P2P collaboration, Mattermost, RAGFlow and Seafile — with no dependency on external cloud services.
+- 🪶 **Smooth even on low-end PCs**: on-demand Monaco loading, lightweight diff, batched streaming rendering, message windowing and lazy-rendered code panels.
+- 🆓 **Open source and free**: the software itself has no subscription or in-app purchases; bring your own API key, local model or intranet gateway.
+
+> **In one sentence**: an open-source, self-hostable multi-agent AI desktop workspace where AI coworkers and humans chat, write and review code, manage tasks, query knowledge bases, send messages and ship results together.
+
+---
+
+## ✨ Highlights
+
+| Capability | What you get |
+|---|---|
+| 🤖 **Role-based AI coworkers** | Each agent has its own responsibility, persona, skills, model, knowledge base and visibility; supports agent packs, skill packs and version management |
+| 👥 **Multi-agent collaboration** | Ordered group discussions, peer review, `@` mentions and human sign-off; workflow graphs and free-discussion modes |
+| 🧑‍⚖️ **Human-in-the-Loop** | Agents pause for confirmation, human replies, forms or permission requests; you can continue, skip or reply as the human |
+| ⌨️ **AI coding & real execution** | opencode Coding Agent engine: read/write files, run commands, edit code and execute tasks; strict approval / auto-edit / full-auto modes |
+| 🧹 **Git / Worktree / MR** | Task-scoped Git worktrees and branches, diff review, selective file commit, AI-generated commit messages, branch push and one-click GitLab MR |
+| 🖥️ **Fast code panel** | Read-only Monaco editor, lazy file tree, lightweight diff by default, resizable file-tree width, detached window / maximize, auto-open on agent edits |
+| ✅ **Task management** | List / board / inbox / archive views, snooze, pin, checklists, subtasks, priority, assignee, due date, overdue reminders and bulk actions |
+| 📚 **Knowledge base & documents** | RAGFlow retrieval with citation badges; Seafile-to-RAGFlow sync; Office tools and artifact preview / download |
+| 💬 **Mattermost / Seafile / RAGFlow** | Mattermost SSO, DM sync, channel `@me` sync, image sync, group invites and agent Mattermost MCP tools |
+| 🌐 **LAN P2P collaboration** | FeiQ-style LAN discovery, P2P DMs / groups / member sync / remote agent execution / 7-day invite links |
+| 🛠️ **Ops & extensibility** | Server management (SSH / Web terminal), network monitor, model presets (DeepSeek / Qwen / OpenAI / Claude / Gemini / Ollama, etc.), light/dark themes, tray and auto-update |
+| 🪶 **Low-end PC optimizations** | 60ms batched streaming, plain-text streaming render, collapsed long code blocks, message windowing, on-demand Monaco chunking (main JS ~964KB), stop polling when hidden |
+
+---
+
+## 🚀 Quick Start
+
+### Option 1: Download the desktop installer (recommended)
+
+Download the latest Windows installer from GitHub Releases:
+
+👉 **<https://github.com/shihaor/s-bot/releases>**
+
+> After installation, configure a model in **Settings → Model Services** (your own API key, a local model or an intranet gateway).
+
+### Option 2: Run from source
+
+```bash
+cd s-bot
+npm install
+npm run dev
+```
+
+Frontend dev URL: `http://localhost:5173`
+
+**Works without a model**: if no model is configured, S-BOT uses local mock replies so you can explore the UI and collaboration flow first.
+
+Connect a real model:
+
+```bash
+cp .env.example .env
+# fill in LLM_BASE_URL / LLM_API_KEY / LLM_MODEL
+```
+
+You can also add models directly in **Settings → Model Services**. Once configured, the server startup log prints the runtime and model info.
+
+### Environment Variables (`.env.example`)
+
+| Variable | Description |
+|---|---|
+| `LLM_BASE_URL` | Base URL of an OpenAI-compatible API |
+| `LLM_API_KEY` | Model API key |
+| `LLM_MODEL` | Default model name |
+| `SUP_MODEL` | Small model for moderator / reviewer (optional) |
+| `MATTERMOST_URL` / `MATTERMOST_TOKEN` | Mattermost URL and system Bot Token (configurable in UI too) |
+| `SBOT_DB` | SQLite file path, default `./data/sbot.db` |
+| `SBOT_DATA_DIR` | Data directory (attachments, artifacts, sync state, logs, etc.) |
+| `PORT` | Server port, default `8787` |
+| `SBOT_LAN_DISCOVERY` | Set to `0` to disable automatic LAN discovery |
+
+> This version targets a **local single-user workspace**. To deploy on a shared server for multiple users, add reverse-proxy authentication, per-user data isolation and HTTPS first — do not share one data set and credential store across users.
+
+---
+
+## 🧩 Features
+
+### 🤖 Agents & Group Chats
+
+- Create / edit agents; import/export agent packs, skill packs and version management;
+- Conversational creation of agents, skills and group workflows (Agent Coach / Workflow Coach);
+- Group chats with member management, speaking rules, AI task-completion judgment and linked tasks;
+- Post-run detection of tasks plus ongoing task summaries from follow-up conversations;
+- Streaming replies, message quotes, file/code-snippet references, draft persistence and a left-aligned message list.
+
+### 📋 Tasks & Work
+
+- **Task management**: a dedicated sidebar page with list and board views (todo / in progress / awaiting confirmation / done / cancelled, drag to change status);
+- Tasks support title, description, priority, assignee, linked conversation, due date, overdue reminders and source (manual / conversation suggestion / GitLab / component center / import);
+- Filter and sort by status, priority, assignee, due date and source (single-line filters with expand); bulk complete, change status/priority, snooze/archive and delete;
+- Inbox view, snooze, pin, archive/restore, checklists, subtasks (dispatched after human confirmation) and independent scrolling with sticky headers;
+- Set due dates when creating/editing tasks, and optionally register into the component center (choose an existing project or create one);
+- Editable task-suggestion floating cards with close and component-center registration;
+- **Component center tasks tab**: reads tasks assigned to you using the current Mattermost SSO identity; click a task to open its detail page;
+- **Work content**: read daily / weekly / monthly / yearly reports from the component center by person or project; monthly/yearly reports can be auto-summarized from daily/weekly reports.
+
+### 💻 Code & Execution
+
+- Bind a local code directory and let agents work inside it;
+- **Execution permission modes**: switch between strict approval / auto-edit / full-auto in the chat header, saved per conversation;
+- **Task-scoped Worktree**: create an independent Git worktree and branch per task and auto-bind it on dispatch; view task Git status, diff review, selective commit, AI commit message, push branch, one-click push + GitLab MR, and worktree code rollback;
+- Conversation rewind ("rewind to here") deletes following messages and resets execution context (without reverting code files);
+- Code panel: read-only Monaco editor, lazy file tree, changed-files-first view, single-column line-number diff, draggable width, maximize and detached window; lightweight diff by default with on-demand Monaco; stops polling and following when hidden/closed; batched streaming output and collapsed long code blocks for smoother low-end PC performance;
+- Common Git operations: status, file diff, branches, commit and push;
+- GitLab repository integration and MR capabilities;
+- Send queue: messages sent while a reply is running are queued and auto-sent in order after the current round; edit, drag-sort, send all or send one immediately;
+- Composer shortcuts:
+  - `@` to search agents and workspace files;
+  - `@path:10-25` to quote a code snippet;
+  - `/` opens the command menu (`stop` / `flush` / `clear` / `code` / `help`);
+  - `Ctrl/Cmd + K` global search across conversation titles and messages with jump-to-location.
+
+### 📚 Knowledge Base & Documents
+
+- RAGFlow knowledge-base retrieval with citation badges that point to exact documents and snippets;
+- Add/delete knowledge-base datasets in Settings;
+- Preview or download agent output artifacts in the chat UI;
+- Office tools (optional offline resource pack) and file preview.
+
+### 💬 Mattermost Integration
+
+- **Single Sign-On**: set Mattermost URL, OAuth Client ID / Secret and complete SSO in the browser; prefers the current user's Mattermost access token with optional Bot Token fallback;
+- **DM sync**: Mattermost DMs and S-BOT DMs stay in sync, with auto-reply policies and manual reply write-back;
+- **Channel / group `@me` sync**: messages mentioning you in Mattermost channels become S-BOT group chats, and replies go back to the channel;
+- **Image sync**: png / jpg / gif / webp / bmp, up to 5MB each and 4 per message; vision models can recognize images, non-vision models fall back to text hints;
+- **Forward & share**: copy / download Markdown, download standalone HTML, forward to Mattermost;
+- **Group invites**: group owners can send an invite card with a join link to Mattermost or copy the link; links are valid for 7 days; the recipient opens a landing page that triggers the `sbot://` protocol and joins via the P2P group flow after confirmation;
+- **Agent Mattermost tools (MCP)**: once Mattermost is configured, the engine gets `mattermost_list_channels` and `mattermost_send_channel` (with `@here`/`@channel` mentions and local file attachments); agents reuse the Mattermost identity from Settings without ever seeing the token.
+
+### 🗂️ Seafile-to-Knowledge-Base Sync
+
+- Configure Seafile URL, read-only account and sync mappings (library + folder ↔ RAGFlow dataset) in Settings;
+- Sync interval, file-type whitelist, per-file size limit and content-hash deduplication;
+- Incremental sync, parse polling, 3 retries on failure, reconciliation, state recovery and sync logs;
+- Only deletes documents managed by this program, never manually uploaded files;
+- Shows Seafile cloud nodes and green "file sync" links in the topology view.
+
+### 🌐 LAN Collaboration & Extensions
+
+- FeiQ-style LAN discovery (UDP broadcast/multicast) plus manual colleague IP:port;
+- P2P DMs, P2P groups, member sync and remote agent execution;
+- P2P group invites: LAN-pushed invites and 7-day invite links;
+- Find colleagues: search local humans and Mattermost users; send invites via Mattermost;
+- Server management (SSH / Web terminal), cloud terminal and network monitoring pages;
+- Model services: built-in presets for DeepSeek / Qwen / OpenAI / Claude / Gemini / Kimi / Zhipu / SiliconFlow / Ollama, model ID fetching and custom OpenAI-compatible endpoints;
+- Conversation context menu "show count only, no notification": keep unread counts without desktop notifications, restorable anytime;
+- Light / dark / system-follow themes, desktop notifications, tray, single instance and update check.
+
+---
+
+## 🛠️ Tech Stack
+
+- **Desktop**: Electron + TypeScript, Windows installer (NSIS)
+- **Frontend**: React + Vite, on-demand Monaco Editor, custom Markdown / code panel / task management / workflow UI
+- **Backend**: Node.js + Hono + SQLite (`node:sqlite`) + SSE, local-first single process
+- **Execution engine**: opencode (Coding Agent) sidecar with MCP tools, permission approval and multi-turn tool calls
+- **Integrations**: Mattermost (SSO / API / MCP), RAGFlow (retrieval augmentation), Seafile (knowledge sync), GitLab (MR / repositories), LAN P2P
+- **Models**: any OpenAI-compatible API, intranet model gateway, local Ollama, DeepSeek, etc.
+
+---
+
+## 📦 Build & Package
+
+```bash
+# Type check
+npm run typecheck
+
+# Build server and web
+npm run build
+
+# Package Windows desktop installer
+cd apps/desktop
+npm run build:main
+npm run dist
+```
+
+Output is in `apps/desktop/release/`: `S-BOT Setup <version>.exe` and `latest.json`.
+
+If downloading Electron dependencies is slow on your intranet, configure mirrors first:
+
+```powershell
+$env:ELECTRON_MIRROR="https://npmmirror.com/mirrors/electron/"
+$env:ELECTRON_BUILDER_BINARIES_MIRROR="https://npmmirror.com/mirrors/electron-builder-binaries/"
+```
+
+GitHub Releases: <https://github.com/shihaor/s-bot/releases>
+
+---
+
+## 📁 Directory Structure
+
+```
+s-bot/
+├─ apps/
+│  ├─ web/            React + Vite frontend (chat / tasks / work / settings / code panel, etc.)
+│  └─ desktop/        Electron shell and Windows installer packaging
+├─ packages/
+│  ├─ shared/         Shared TypeScript types
+│  └─ server/         Hono + SQLite + SSE + agent execution + integrations
+├─ scripts/           Dev startup and probe scripts
+├─ .env.example       Environment variable example
+├─ CHANGELOG.md       Release notes
+└─ LICENSE            AGPL-3.0
+```
+
+Data is stored by default in `sbot.db` inside the data directory (configurable via `SBOT_DB` / `SBOT_DATA_DIR`); attachments, artifacts, sync state and logs also live there.
+
+---
+
+## 🔑 Keywords
+
+> Keywords to help GitHub / search engines discover this project:
+
+**English**: AI Agent Team, Multi-Agent Collaboration, Multi-Agent System, AI Coworker, AI Colleague, AI Coding Agent, Coding Assistant, Autonomous Agent, Agent Orchestration, Agent Workflow, Human-in-the-Loop, Local-First AI, Private AI Deployment, Self-Hosted AI, Intranet AI, Offline AI, Open Source AI, Free AI, Desktop AI App, Electron App, TypeScript, React, Node.js, SQLite, opencode, MCP, Model Context Protocol, Code Review, Git Worktree, GitLab MR, Task Management, Kanban, Knowledge Base, RAG, RAGFlow, Mattermost, Seafile, DeepSeek, Ollama, OpenAI-compatible API, LLM, AI Workspace, LAN P2P, Privacy, AGPL-3.0.
+
+**中文**: AI 同事、AI 团队、AI 工作台、多智能体、多 Agent 协作、智能体、AI 编程助手、AI 写代码、代码智能体、Coding Agent、自主智能体、Agent 编排、Agent 工作流、真人在环、Human-in-the-Loop、本地优先、本地部署 AI、内网 AI、私有化 AI、离线 AI、开源 AI、免费 AI、Electron 桌面应用、AI 群聊、机器人协作、代码评审、Git 提交、GitLab MR、Worktree、任务管理、看板、知识库问答、RAG、RAGFlow、Mattermost、Seafile、MCP、模型网关、DeepSeek、Ollama、OpenAI 兼容接口、大模型应用、内网协作、局域网 P2P、文件同步、AI 办公。
+
+---
+
+## 📝 Notes & Boundaries
+
+- **Cost**: S-BOT software itself is free; it does not sell model tokens or subscriptions. Third-party model/service usage is billed by the provider, or use your own local model.
+- **Data**: local-first by design; data stays in the local data directory by default, including Mattermost / Seafile / RAGFlow credentials stored locally. Protect and back up that directory.
+- **Mattermost group invites**: recipients need a new S-BOT version supporting the `sbot://` protocol and network access to the inviter (port 17070); invite links are join credentials, share them only in trusted channels.
+- **Upgrades**: back up the data directory before upgrading; see the built-in "User Manual" in the app for detailed usage.
+
+---
+
+## 📄 License
+
+[AGPL-3.0](./LICENSE)
+
+---
+
+<div align="center">
+
+**If S-BOT helps you, please give it a ⭐ Star so more people can find this AI collaboration workspace!**
+
+</div>

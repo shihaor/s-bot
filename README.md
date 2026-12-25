@@ -8,6 +8,8 @@
 
 **多智能体协作 · AI 编程助手 · 真人在环 · 本地优先 · 内网可用 · 开源免费**
 
+[简体中文](./README.md) · [English](./README.en.md)
+
 [![License](https://img.shields.io/badge/License-AGPL--3.0-blue.svg)](./LICENSE)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20Web-lightgrey.svg)](#-快速开始)
 [![Electron](https://img.shields.io/badge/Electron-Desktop-47848F?logo=electron&logoColor=white)](./apps/desktop)
