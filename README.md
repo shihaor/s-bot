@@ -1,6 +1,8 @@
 <div align="center">
 
-# 🤖 S-BOT
+<img src="./apps/desktop/assets/icon.png" alt="S-BOT Logo" width="120" height="120" />
+
+# S-BOT
 
 ### 不只是聊天，而是真正能干活、能交付的 AI 同事团队
 
