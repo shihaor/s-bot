@@ -4,6 +4,7 @@ import type { AgentCoachDraft, KbDataset } from './api';
 import AgentCoach from './AgentCoach';
 import { AgentManifestDialog } from './AgentManifestDialog';
 import { AgentMemoryDialog } from './AgentMemoryDialog';
+import { AgentDiagnosisDialog } from './AgentDiagnosisDialog';
 
 const COLORS = ['#5B8CFF', '#3DDC97', '#F5A524', '#C77DFF', '#FF7A9C', '#37C3D6', '#A0E85C', '#FF9F5A'];
 
@@ -71,6 +72,7 @@ export default function AgentsPage({ agents, models, kbs, userId, onOpen, onCrea
   const [form, setForm] = useState<FormState | null>(null);
   const [manifestFor, setManifestFor] = useState<Agent | null>(null);
   const [memoryFor, setMemoryFor] = useState<Agent | null>(null);
+  const [diagnosisFor, setDiagnosisFor] = useState<Agent | null>(null);
   const [busy, setBusy] = useState(false);
   const [coachOpen, setCoachOpen] = useState(false);
   const [importing, setImporting] = useState(false);
@@ -333,12 +335,22 @@ export default function AgentsPage({ agents, models, kbs, userId, onOpen, onCrea
               {(a.tags ?? []).slice(0, 4).map((t) => <span key={t} className="tag-tag">{t}</span>)}
               {a.skills.slice(0, 3).map((s) => <span key={s} className="skill-tag">{s}</span>)}
               {a.kbIds.length > 0 && <span className="kb-tag">{a.kbIds.length} 个知识库</span>}
+              {String(a.systemPrompt ?? '').includes('sbot:efficiency-optimizations') && (
+                <span className="kb-tag" title="已采纳效能中心优化建议，写入系统提示词与结构化定义，可在编辑中查看">效能优化已应用</span>
+              )}
             </div>
             <div className="card-foot">
               <span className="tag">{modelName(a.modelId)}</span>
               <span className="tag">v{a.version ?? '1.0.0'}</span>
               {a.group && <span className="group-tag">{a.group}</span>}
               <span className="visibility">{a.ownerId && a.ownerId === userId ? '我创建的' : a.visibility === 'private' ? '仅自己' : '团队可见'}</span>
+              <button
+                className="agent-memory-btn diag-btn"
+                title="效能诊断与 AI 优化（基于任务 / 评审 / 反馈 / Token 数据）"
+                onClick={(e) => { e.stopPropagation(); setDiagnosisFor(a); }}
+              >
+                📊 诊断
+              </button>
               <button
                 className="agent-memory-btn"
                 title="查看它记住的对话内容（私聊记忆 / 跨会话记忆）"
@@ -477,6 +489,14 @@ export default function AgentsPage({ agents, models, kbs, userId, onOpen, onCrea
 
       {memoryFor && (
         <AgentMemoryDialog agent={memoryFor} onClose={() => setMemoryFor(null)} />
+      )}
+
+      {diagnosisFor && (
+        <AgentDiagnosisDialog
+          agent={diagnosisFor}
+          onClose={() => setDiagnosisFor(null)}
+          onToast={onToast ?? (() => { /* ignore */ })}
+        />
       )}
     </div>
   );

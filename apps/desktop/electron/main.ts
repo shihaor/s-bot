@@ -378,6 +378,7 @@ interface LatestInfo {
   size?: number;
   sha256?: string;
   releasedAt?: number;
+  minVersion?: string;
 }
 
 async function fetchLatest(): Promise<LatestInfo | null> {
@@ -427,6 +428,8 @@ ipcMain.handle('sbot:update-check', async () => {
     url: latest.url,
     size: latest.size ?? 0,
     releasedAt: latest.releasedAt ?? 0,
+    minVersion: latest.minVersion ?? '',
+    belowMin: !!latest.minVersion && compareVersion(current, latest.minVersion) < 0,
   };
 });
 

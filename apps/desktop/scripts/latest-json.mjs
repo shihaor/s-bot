@@ -52,6 +52,8 @@ const manifest = {
   size: statSync(exePath).size,
   sha256,
   releasedAt: Date.now(),
+  // 最低支持版本（可选）：低于该版本的客户端会收到强制升级提示
+  ...(process.env.SBOT_MIN_VERSION || pkg.sbotMinVersion ? { minVersion: String(process.env.SBOT_MIN_VERSION || pkg.sbotMinVersion) } : {}),
 };
 
 const out = path.join(release, 'latest.json');

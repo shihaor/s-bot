@@ -41,6 +41,7 @@ import {
   searchAgentMemoryMessages,
   lastAgentMessageAt,
   getAgent,
+  getOrCreateInstanceId,
   getServer,
   getServerCredentials,
   getConversation,
@@ -53,6 +54,7 @@ import {
   saveWorkflow,
   deleteWorkflow,
   upsertHuman,
+  updateHumanProfile,
   listAgents,
   listConversations,
   listHumans,
@@ -79,6 +81,7 @@ import {
   updateTask,
   addUsageEvent,
   usageTotals,
+  addAgentRun,
   getGitlabLink,
   listGitlabLinks,
   saveGitlabLink,
@@ -93,9 +96,23 @@ import {
   getGitlabMessage,
   patchGitlabMessageMeta,
   upsertGitlabReview,
+  getCenterNotice,
+  patchCenterNoticeMeta,
+  centerNoticesUnreadCount,
+  markCenterNoticeRead,
+  markAllCenterNoticesRead,
   addAgentVersion,
   getAgentVersion,
   listAgentVersions,
+  addAgentRelease,
+  listAgentReleases,
+  recordAgentVersion,
+  applyAgentManifestVersion,
+  createCandidateAgentVersion,
+  setAgentVersionStatus,
+  buildAgentSnapshot,
+  addAgentFeedback,
+  listAgentFeedback,
   addSkillVersion,
   getSkillVersion,
   listSkillVersions,
@@ -105,7 +122,8 @@ import {
   rewindMessages,
 } from './repo.js';
 import { generateReply, completeChat, probeModelCapabilities, type ChatTurn, type ModelCapabilities, type ModelConfig } from './runtime.js';
-import { pickModelFor, markModelFailure } from './router.js';
+import { pickModelFor, markModelFailure, isCooling, listCoolingModels, listRouteLog, recordRouteEvent } from './router.js';
+import { modelSchedulerStatus, notifyModelSchedulerChange, withModelSlot } from './modelScheduler.js';
 import {
   applyBinaryPath,
   createSkill,
@@ -139,7 +157,18 @@ import {
 } from './opencode.js';
 import { createDataset, deleteDatasets, deleteDocuments, kbNameOf, listChunks, listDatasets, listDocuments, ragflowStatus, retrieve, updateChunk, uploadDocuments } from './ragflow.js';
 import { getLanIdentity, getLanPeers, registerPeer, setLanIdentity, setLanPaused, setLanPort } from './lan.js';
-import { ensureCenterSession, getCenterStatus, getCenterTaskDetail, listCenterMyTasks, listCenterProjects, listWorkReports, registerCenterTask, reporterStatus, reportToCenter, startReporter } from './sbotCenter.js';
+import { ensureCenterSession, getCenterStatus, getCenterTaskDetail, listCenterMyTasks, listCenterProjects, listWorkReports, publishAgentShareNotice, publishAgentVersionNotice, registerCenterTask, reporterStatus, reportToCenter, startReporter } from './sbotCenter.js';
+import { centerNoticeStatus, startNoticePoller, syncCenterNotices, triggerNoticeSyncSoon } from './centerNotices.js';
+import { listUnifiedMessages } from './messageCenter.js';
+import {
+  analyzeEfficiencyAgent,
+  applyAllEfficiencySuggestions,
+  applyEfficiencySuggestion,
+  getEfficiencyAgentDetail,
+  getEfficiencyOverview,
+} from './efficiency.js';
+import type { AgentRunStep } from './repo.js';
+import { inferTaskCategory, normalizeTaskCategory } from './taskCategory.js';
 import { browserToolkitInfo, ensureBrowserMcpStarted, openBrowserDir } from './browserMcp.js';
 import { browserKitInstallState, browserKitStatus, installBrowserKit } from './browserKit.js';
 import { ensureGitBaseline, hasReadyBaseline, listDir, listTree, originalFile, readWorkspaceFile, refreshGitBaseline, safeRel, searchFiles, workspaceChanges } from './workspace.js';
@@ -154,7 +183,19 @@ import {
   diffToPrompt, createMr, extractReviewNote, getMr, getMrDiff, getProject, gitlabConfigured, listBranches, listCommits, listProjectMembers,
   listMrNotes, listMrs, postMrNote, searchProjects, setCommitStatus,
 } from './gitlab.js';
-import { manifestFromAgent, manifestToPrompt, manifestToYaml, parseManifest, type AgentManifest } from './agentSchema.js';
+import { manifestFromAgent, manifestToPrompt, manifestToYaml, normalizeAgentManifest, parseManifest, type AgentManifest } from './agentSchema.js';
+import {
+  addOptimizationProposal,
+  buildAgentDiagnosis,
+  createOptimizationTask,
+  getOptimizationProposal,
+  getOptimizationTask,
+  listOptimizationProposals,
+  listOptimizationTasks,
+  setOptimizationProposalStatus,
+  updateOptimizationTask,
+  type OptimizationProposal,
+} from './agentEvolution.js';
 import {
   parseSkillManifest, skillManifestFromMarkdown, skillManifestToMarkdown, skillManifestToYaml,
   slugifySkill, type SkillManifest,
@@ -236,7 +277,7 @@ function listPendingPermissions(): PendingPermission[] {
 }
 
 const toConfig = (m: ReturnType<typeof getModel>): ModelConfig | null =>
-  m ? { baseUrl: m.baseUrl, apiKey: m.apiKey, model: m.model } : null;
+  m ? { baseUrl: m.baseUrl, apiKey: m.apiKey, model: m.model, modelId: m.id, modelName: m.name } : null;
 
 /** 教练对话：opencode 内置模型（baseUrl=opencode://）走执行引擎的纯文本生成，普通模型走 HTTP */
 async function coachReply(
@@ -744,7 +785,16 @@ app.patch('/api/settings', async (c) => {
     jmeterEnabled: typeof b?.jmeterEnabled === 'boolean' ? b.jmeterEnabled : undefined,
     jmeterPath: typeof b?.jmeterPath === 'string' ? b.jmeterPath.trim() : undefined,
     jmeterJavaHome: typeof b?.jmeterJavaHome === 'string' ? b.jmeterJavaHome.trim() : undefined,
+    modelMaxConcurrency: Number.isFinite(Number(b?.modelMaxConcurrency))
+      ? Math.min(32, Math.max(1, Math.round(Number(b.modelMaxConcurrency))))
+      : undefined,
+    modelPerModelConcurrency: Number.isFinite(Number(b?.modelPerModelConcurrency))
+      ? Math.min(16, Math.max(1, Math.round(Number(b.modelPerModelConcurrency))))
+      : undefined,
   });
+  if (b?.modelMaxConcurrency !== undefined || b?.modelPerModelConcurrency !== undefined) {
+    notifyModelSchedulerChange();
+  }
   if (b?.browserEnabled !== undefined || b?.browserMcpCommand !== undefined || b?.browserMcpDir !== undefined || b?.browserPath !== undefined) {
     restartSidecar();
     ensureBrowserMcpStarted();
@@ -752,6 +802,10 @@ app.patch('/api/settings', async (c) => {
   if (b?.jmeterEnabled !== undefined || b?.jmeterPath !== undefined || b?.jmeterJavaHome !== undefined) {
     // JMeter 配置变化后重启执行引擎，让智能体拿到最新的 JMeter MCP 工具与路径
     restartSidecar();
+  }
+  if (b?.sbotCenterUrl !== undefined) {
+    // 技术组件中心地址改了：立即按新地址拉一次公告
+    triggerNoticeSyncSoon();
   }
   // RAGFlow 配置变了：重写引擎配置，让 kb_search 工具按新地址/密钥生效
   if (b?.ragflowBaseUrl !== undefined || b?.ragflowApiKey !== undefined || b?.ragflowEnabledKbs !== undefined) {
@@ -1386,7 +1440,13 @@ app.post('/api/login', async (c) => {
   const b = await c.req.json().catch(() => ({} as any));
   const name = String(b?.name ?? '').trim();
   if (!name) return c.json({ error: 'name required' }, 400);
-  const human = upsertHuman({ name, role: String(b?.role ?? '') });
+  const human = upsertHuman({
+    name,
+    role: String(b?.role ?? ''),
+    color: typeof b?.color === 'string' && b.color ? b.color : undefined,
+    initial: typeof b?.initial === 'string' && b.initial ? b.initial : undefined,
+    avatar: typeof b?.avatar === 'string' ? b.avatar.slice(0, 400_000) : undefined,
+  });
   markHumanOnline(human.id);
   return c.json({ data: { ...human, online: true } });
 });
@@ -1513,9 +1573,40 @@ app.get('/api/humans', (c) => {
 app.patch('/api/humans/:id', async (c) => {
   const id = c.req.param('id');
   const b = await c.req.json().catch(() => ({} as any));
-  if (typeof b?.remark !== 'string') return c.json({ error: 'remark required' }, 400);
-  const human = setHumanRemark(id, b.remark, typeof b?.name === 'string' ? b.name : '');
+  const hasProfile = ['role', 'color', 'initial', 'avatar'].some((k) => b?.[k] !== undefined);
+  let human: ReturnType<typeof getHuman> = null;
+  if (typeof b?.remark === 'string' || typeof b?.name === 'string') {
+    // 备注兼容原有逻辑：只改备注；如果同时传了头像/颜色/职位，下面再更新资料
+    if (typeof b?.remark === 'string') {
+      human = setHumanRemark(id, b.remark, typeof b?.name === 'string' ? b.name : '');
+    } else {
+      human = getHuman(id);
+    }
+  } else {
+    human = getHuman(id);
+  }
+  if (!human && hasProfile) {
+    // 还没有真人记录时允许先补一条
+    const name = typeof b?.name === 'string' && b.name.trim() ? b.name.trim() : '同事';
+    human = upsertHuman({
+      name,
+      role: typeof b?.role === 'string' ? b.role : '',
+      color: typeof b?.color === 'string' ? b.color : undefined,
+      initial: typeof b?.initial === 'string' ? b.initial : undefined,
+      avatar: typeof b?.avatar === 'string' ? b.avatar.slice(0, 400_000) : undefined,
+    });
+  }
   if (!human) return c.json({ error: 'human not found' }, 404);
+  if (hasProfile) {
+    const updated = updateHumanProfile(id, {
+      name: typeof b?.name === 'string' ? b.name : undefined,
+      role: typeof b?.role === 'string' ? b.role : undefined,
+      color: typeof b?.color === 'string' ? b.color : undefined,
+      initial: typeof b?.initial === 'string' ? b.initial : undefined,
+      avatar: typeof b?.avatar === 'string' ? b.avatar.slice(0, 400_000) : undefined,
+    });
+    if (updated) human = updated;
+  }
   broadcast('humans', {});
   return c.json({ data: human });
 });
@@ -3229,6 +3320,21 @@ app.get('/api/events', (c) => {
 
 app.get('/api/models', (c) => c.json({ data: listModels() }));
 
+/** 模型服务可观测状态：并发上限、运行中/排队中明细、冷却模型、最近路由记录 */
+app.get('/api/models/status', (c) => {
+  const scheduler = modelSchedulerStatus();
+  const routes = listRouteLog(30);
+  return c.json({
+    data: {
+      ...scheduler,
+      cooling: listCoolingModels(),
+      routes,
+      lastRoute: routes[0] ?? null,
+      generatedAt: Date.now(),
+    },
+  });
+});
+
 /** 用量汇总：引擎统计（token/成本）+ 直连路径落库的用量，按模型聚合 */
 app.get('/api/usage/summary', async (c) => {
   const days = Math.min(365, Math.max(1, Number(c.req.query('days') ?? 30) || 30));
@@ -3359,9 +3465,16 @@ const SERVICE_DOCS: Record<string, { role: string; purpose: string; what: string
   center: {
     role: '共享中心 + 工作台账',
     purpose: '共享中心：智能体、技能与工作台账',
-    what: '创新攻坚小组技术组件维护中心（10.201.2.38:8085）：既记录组件、项目、任务、问题、评论、日报与统计，也作为智能体和技能的服务端，统一托管大家发布的智能体、技能与提示词。',
+    what: '创新攻坚小组技术组件维护中心（10.201.2.38:8085）：既记录组件、项目、任务、问题、评论、日报、通知公告与统计，也作为智能体和技能的服务端，统一托管大家发布的智能体、技能与提示词。',
     why: '一个人调好的智能体和技能，团队可以直接浏览、下载复用，不用各自重复配置；同时任务和日报自动登记，工作留痕可统计。',
     form: '内网 Web 服务 + 接口/MCP 工具，默认地址 10.201.2.38:8085；客户端可查看完整定义并同步到本机，也可把自己的智能体、技能上传共享；连不上时提示配置服务端。',
+  },
+  notice: {
+    role: '公告来源',
+    purpose: '公告来源：主动拉取技术组件中心通知公告',
+    what: '消息中心除了 GitLab 通知外，还聚合技术组件中心的已发布通知公告：标题、正文、发布人、发布时间、置顶与浏览/点赞数。',
+    why: '团队公告常发在技术组件中心，和 GitLab 通知分散在两处；聚合到消息中心后可以统一查看、标已读，还能一键让智能体解读或生成跟进任务。',
+    form: '复用设置里的技术组件中心地址，服务端启动后立即拉取并每 2 分钟调用 /item/notice/listAll；首次同步最近 7 天内发布的公告标未读，之后新公告/内容更新重新标未读；只保留 status=PUBLISHED。',
   },
   lan: {
     role: '协同',
@@ -3391,6 +3504,7 @@ app.get('/api/topology', async (c) => {
   const office = officeStatus();
   const browser = browserKitStatus();
   const center = reporterStatus();
+  const notices = centerNoticeStatus();
   const peers = getLanPeers();
   const models = listModels();
   const today = new Date();
@@ -3503,6 +3617,17 @@ app.get('/api/topology', async (c) => {
       status: center.lastError ? 'warn' : (center.lastReportAt && Date.now() - center.lastReportAt < 60_000 ? 'online' : 'warn'), icon: 'center',
       detail: center.lastError ? `上报失败：${center.lastError}` : (center.lastReportAt ? '最近一次上报正常。' : '还没上报过。'),
       address: center.target || '未配置', meta: { lastReportAt: center.lastReportAt, explicit: center.explicit },
+    }),
+    node({
+      id: 'notice', name: '中心公告', sub: 'NOTICE / 消息中心', kind: 'service',
+      status: notices.lastError ? 'warn' : (notices.lastSyncAt ? 'online' : 'warn'), icon: 'notice',
+      detail: notices.lastError
+        ? `公告同步失败：${notices.lastError}`
+        : (notices.lastSyncAt
+          ? `已同步公告，未读 ${notices.unread} 条${notices.syncing ? '（正在刷新）' : ''}。`
+          : '等待首次拉取中心公告。'),
+      address: notices.url,
+      meta: { lastSyncAt: notices.lastSyncAt, lastError: notices.lastError, unread: notices.unread, syncing: notices.syncing },
     }),
     node({
       id: 'lan', name: '局域网同事', sub: `P2P / LAN · ${peers.length} 人在线`, kind: 'service',
@@ -3786,15 +3911,86 @@ app.post('/api/models/:id/test', async (c) => {
   if (!m) return c.json({ error: 'model not found' }, 404);
   if (!m.baseUrl || !m.apiKey) return c.json({ ok: false, error: '这个模型还没填 API Key' });
   const started = Date.now();
+  const cfg = toConfig(m);
+  if (!cfg) return c.json({ ok: false, error: '模型配置无效' });
   try {
-    const res = await fetch(`${m.baseUrl.replace(/\/$/, '')}/chat/completions`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', authorization: `Bearer ${m.apiKey}` },
-      body: JSON.stringify({ model: m.model, messages: [{ role: 'user', content: '回复 OK' }], max_tokens: 8 }),
-    });
-    return c.json({ ok: res.ok, status: res.status, ms: Date.now() - started });
+    await completeChat(cfg, [{ role: 'user', content: '回复 OK' }], { temperature: 0, maxTokens: 8, label: '连通性测试' });
+    return c.json({ ok: true, status: 200, ms: Date.now() - started });
   } catch (e) {
-    return c.json({ ok: false, error: String(e) });
+    return c.json({ ok: false, ms: Date.now() - started, error: String((e as Error)?.message ?? e) });
+  }
+});
+
+/* ---------- 效能中心 ---------- */
+
+app.get('/api/efficiency/overview', async (c) => {
+  const range = String(c.req.query('range') ?? '30d');
+  try {
+    const data = await getEfficiencyOverview(range);
+    return c.json({ data });
+  } catch (e) {
+    return c.json({ error: String((e as Error)?.message ?? e) }, 500);
+  }
+});
+
+app.get('/api/efficiency/agents/:id', (c) => {
+  const data = getEfficiencyAgentDetail(c.req.param('id'), String(c.req.query('range') ?? '30d'));
+  if (!data) return c.json({ error: 'agent not found' }, 404);
+  return c.json({ data });
+});
+
+app.post('/api/efficiency/agents/:id/analyze', async (c) => {
+  const id = c.req.param('id');
+  const range = String(c.req.query('range') ?? '30d');
+  try {
+    const data = await analyzeEfficiencyAgent(id, range);
+    if (!data) return c.json({ error: 'agent not found' }, 404);
+    broadcast('efficiency', { action: 'analyze', agentId: id });
+    return c.json({ data });
+  } catch (e) {
+    return c.json({ error: String((e as Error)?.message ?? e) }, 500);
+  }
+});
+
+/** 已共享的智能体发布新版本时，同步发布版本更新公告（供其他客户端消息中心查看） */
+function announceAgentVersionNotice(agent: ReturnType<typeof getAgent>, fromVersion: string, note: string, actor?: string) {
+  if (!agent || agent.shared !== true) return;
+  void publishAgentVersionNotice(agent, {
+    fromVersion,
+    version: agent.version || '1.0.0',
+    note,
+    actor: actor || undefined,
+  }).then((r) => {
+    if (r.ok) triggerNoticeSyncSoon();
+    else console.warn(`[share-notice] ${r.error ?? '发布失败'}`);
+  }).catch(() => { /* ignore */ });
+}
+
+app.post('/api/efficiency/agents/:id/apply', async (c) => {
+  const id = c.req.param('id');
+  const before = getAgent(id);
+  if (!before) return c.json({ error: 'agent not found' }, 404);
+  const b = await c.req.json().catch(() => ({} as any));
+  const range = String(b?.range ?? c.req.query('range') ?? '30d');
+  try {
+    const data = b?.all === true
+      ? applyAllEfficiencySuggestions(id, range)
+      : applyEfficiencySuggestion(id, String(b?.suggestionId ?? ''), range);
+    if (!data) return c.json({ error: 'agent not found' }, 404);
+    broadcast('efficiency', { action: 'apply', agentId: id });
+    const after = getAgent(id);
+    const beforeVersion = before.version || '1.0.0';
+    if (after && after.version !== beforeVersion) {
+      broadcast('agents', { action: 'update', agentId: id });
+      announceAgentVersionNotice(
+        after,
+        beforeVersion,
+        `采纳效能中心优化建议（v${beforeVersion} → v${after.version}）`,
+      );
+    }
+    return c.json({ data });
+  } catch (e) {
+    return c.json({ error: String((e as Error)?.message ?? e) }, 400);
   }
 });
 
@@ -3941,22 +4137,23 @@ app.post('/api/agents', async (c) => {
     tags: Array.isArray(b?.tags) ? b.tags.map((s: unknown) => String(s).trim()).filter(Boolean) : [],
     shared: b?.shared === true,
   });
-  // 初始版本：结构化定义从 1.0.0 开始就有记录，方便以后回滚
-  const initialManifest = manifestFromAgent(agent as unknown as Parameters<typeof manifestFromAgent>[0]);
-  addAgentVersion({
-    agentId: agent.id,
-    version: initialManifest.basic.version,
-    manifest: initialManifest as unknown as Record<string, unknown>,
-    note: '创建',
-    author: c.req.header('x-sbot-user') || '',
-  });
+  // 初始版本：完整配置快照 + 发布记录
+  const actor = c.req.header('x-sbot-user') || '';
+  recordAgentVersion(agent.id, { note: '创建', author: actor, source: 'manual', status: 'released', action: 'create', actor });
   broadcast('agents', { action: 'create', agentId: agent.id });
+  if (agent.shared) {
+    void publishAgentShareNotice(agent).then((r) => {
+      if (r.ok) triggerNoticeSyncSoon();
+      else console.warn(`[share-notice] ${r.error ?? '发布失败'}`);
+    }).catch(() => { /* ignore */ });
+  }
   return c.json({ data: agent }, 201);
 });
 
 app.patch('/api/agents/:id', async (c) => {
   const id = c.req.param('id');
-  if (!getAgent(id)) return c.json({ error: 'agent not found' }, 404);
+  const before = getAgent(id);
+  if (!before) return c.json({ error: 'agent not found' }, 404);
   const b = await c.req.json().catch(() => ({} as any));
   updateAgent(id, {
     name: typeof b?.name === 'string' ? b.name.trim() : undefined,
@@ -3975,8 +4172,29 @@ app.patch('/api/agents/:id', async (c) => {
     tags: Array.isArray(b?.tags) ? b.tags.map((s: unknown) => String(s).trim()).filter(Boolean) : undefined,
     shared: typeof b?.shared === 'boolean' ? b.shared : undefined,
   });
+  // 任何配置字段变更都自动落版本（仅共享开关等非配置字段变更时指纹不变，不会产生重复版本）
+  const updated = getAgent(id)!;
+  const nextManifest = manifestFromAgent(updated as unknown as Parameters<typeof manifestFromAgent>[0]);
+  updateAgent(id, { manifest: nextManifest as unknown as Record<string, unknown> });
+  const actor = c.req.header('x-sbot-user') || '';
+  recordAgentVersion(id, {
+    note: '编辑保存',
+    author: actor,
+    source: 'manual',
+    status: 'released',
+    action: 'edit',
+    actor,
+  });
   broadcast('agents', { action: 'update', agentId: id });
-  return c.json({ data: getAgent(id) });
+  const after = getAgent(id)!;
+  // 仅在「未共享 → 已共享」时发布智能体共享通知公告
+  if (before.shared !== true && after.shared === true) {
+    void publishAgentShareNotice(after).then((r) => {
+      if (r.ok) triggerNoticeSyncSoon();
+      else console.warn(`[share-notice] ${r.error ?? '发布失败'}`);
+    }).catch(() => { /* ignore */ });
+  }
+  return c.json({ data: after });
 });
 
 /* ---------- 智能体结构化定义（版本管理） ---------- */
@@ -3988,6 +4206,7 @@ function manifestAgentPatch(m: AgentManifest): Record<string, unknown> {
     description: m.basic.description ?? '',
     color: m.basic.color,
     initial: m.basic.initial ?? m.basic.name.slice(0, 1),
+    systemPrompt: m.prompt?.system ?? '',
     skills: m.capabilities.skills ?? [],
     tools: m.capabilities.tools ?? { read: true, web: false, shell: false },
     kbIds: m.capabilities.kbIds ?? [],
@@ -4009,7 +4228,16 @@ app.get('/api/agents/:id/manifest', (c) => {
   const agent = getAgent(id);
   if (!agent) return c.json({ error: 'agent not found' }, 404);
   const manifest = manifestFromAgent(agent as unknown as Parameters<typeof manifestFromAgent>[0]);
-  return c.json({ data: { manifest, yaml: manifestToYaml(manifest), versions: listAgentVersions(id).map(withVersionYaml) } });
+  const snapshot = buildAgentSnapshot(agent);
+  return c.json({
+    data: {
+      manifest,
+      yaml: manifestToYaml(manifest),
+      configHash: snapshot.hash,
+      versions: listAgentVersions(id).map(withVersionYaml),
+      releases: listAgentReleases(id),
+    },
+  });
 });
 
 app.put('/api/agents/:id/manifest', async (c) => {
@@ -4020,16 +4248,29 @@ app.put('/api/agents/:id/manifest', async (c) => {
   const parsed = parseManifest(String(b?.yaml ?? ''));
   if (!parsed.manifest) return c.json({ error: parsed.errors.join('；') || '定义不合法' }, 400);
   const m = parsed.manifest;
+  const note = String(b?.note ?? '');
+  const author = String(b?.author ?? '');
+  const beforeVersion = agent.version || '1.0.0';
+  const prevReleasedId = listAgentVersions(id).find((x) => x.status === 'released')?.id ?? '';
   updateAgent(id, manifestAgentPatch(m) as any);
-  const v = addAgentVersion({
-    agentId: id,
-    version: m.basic.version,
-    manifest: m as unknown as Record<string, unknown>,
-    note: String(b?.note ?? ''),
-    author: String(b?.author ?? ''),
-  });
+  const updatedAgent = getAgent(id)!;
+  const snap = buildAgentSnapshot(updatedAgent);
+  const v = recordAgentVersion(id, {
+    note: note || '保存结构化定义',
+    author,
+    source: 'manual',
+    status: 'released',
+    action: 'release',
+    actor: author,
+    manifestOverride: m,
+    configOverride: snap.config,
+    hashOverride: snap.hash,
+  })!;
   broadcast('agents', { action: 'update', agentId: id });
-  return c.json({ data: { agent: getAgent(id), version: v, yaml: manifestToYaml(m) } });
+  if (v && v.id !== prevReleasedId) {
+    announceAgentVersionNotice(updatedAgent, beforeVersion, note || `发布版本 v${v.version}`, author || undefined);
+  }
+  return c.json({ data: { agent: updatedAgent, version: v, yaml: manifestToYaml(m) } });
 });
 
 app.get('/api/agents/:id/versions', (c) => {
@@ -4038,23 +4279,331 @@ app.get('/api/agents/:id/versions', (c) => {
   return c.json({ data: listAgentVersions(id).map(withVersionYaml) });
 });
 
+app.get('/api/agents/:id/releases', (c) => {
+  const id = c.req.param('id');
+  if (!getAgent(id)) return c.json({ error: 'agent not found' }, 404);
+  return c.json({ data: listAgentReleases(id) });
+});
+
 app.post('/api/agents/:id/versions/:versionId/rollback', (c) => {
+  const id = c.req.param('id');
+  const before = getAgent(id);
+  if (!before) return c.json({ error: 'agent not found' }, 404);
+  const v = getAgentVersion(c.req.param('versionId'));
+  if (!v || v.agentId !== id) return c.json({ error: 'version not found' }, 404);
+  const r = applyAgentManifestVersion(id, v.id, {
+    action: 'rollback',
+    actor: c.req.header('x-sbot-user') || 'rollback',
+    note: `回滚到 ${v.version}`,
+    reason: `回滚到 v${v.version}`,
+  });
+  if (!r) return c.json({ error: '回滚失败' }, 400);
+  broadcast('agents', { action: 'update', agentId: id });
+  announceAgentVersionNotice(r.agent, before.version || '1.0.0', `回滚到 v${v.version}`);
+  return c.json({ data: { agent: r.agent, version: r.version } });
+});
+
+app.post('/api/agents/:id/versions/:versionId/release', async (c) => {
+  const id = c.req.param('id');
+  const before = getAgent(id);
+  if (!before) return c.json({ error: 'agent not found' }, 404);
+  const v = getAgentVersion(c.req.param('versionId'));
+  if (!v || v.agentId !== id) return c.json({ error: 'version not found' }, 404);
+  if (v.status === 'archived') return c.json({ error: '已归档版本请使用回滚' }, 400);
+  if (v.status === 'rejected') return c.json({ error: '已拒绝的候选版本不能发布' }, 400);
+  const b = await c.req.json().catch(() => ({} as any));
+  const actor = String(b?.actor ?? c.req.header('x-sbot-user') ?? '');
+  const reason = String(b?.reason ?? '');
+  const note = String(b?.note ?? `发布 ${v.version}`);
+  const r = applyAgentManifestVersion(id, v.id, {
+    action: 'release',
+    actor,
+    note,
+    reason: reason || String(b?.note ?? `发布 v${v.version}`),
+  });
+  if (!r) return c.json({ error: '发布失败' }, 400);
+  broadcast('agents', { action: 'update', agentId: id });
+  announceAgentVersionNotice(r.agent, before.version || '1.0.0', reason || note, actor || undefined);
+  return c.json({ data: { agent: r.agent, version: r.version } });
+});
+
+app.post('/api/agents/:id/versions/:versionId/reject', (c) => {
+  const id = c.req.param('id');
+  const v = getAgentVersion(c.req.param('versionId'));
+  if (!v || v.agentId !== id) return c.json({ error: 'version not found' }, 404);
+  if (v.status !== 'candidate' && v.status !== 'draft') return c.json({ error: '只有候选版本可以拒绝' }, 400);
+  setAgentVersionStatus(v.id, 'rejected');
+  return c.json({ data: getAgentVersion(v.id) });
+});
+
+/* ---------- 智能体效能诊断 / 人工反馈 ---------- */
+
+app.get('/api/agents/:id/diagnosis', (c) => {
+  const id = c.req.param('id');
+  if (!getAgent(id)) return c.json({ error: 'agent not found' }, 404);
+  const days = Number(c.req.query('days') ?? 30) || 30;
+  const report = buildAgentDiagnosis(id, days);
+  if (!report) return c.json({ error: 'agent not found' }, 404);
+  return c.json({ data: report });
+});
+
+app.get('/api/agents/:id/feedback', (c) => {
+  const id = c.req.param('id');
+  if (!getAgent(id)) return c.json({ error: 'agent not found' }, 404);
+  const limit = Math.min(500, Math.max(1, Number(c.req.query('limit') ?? 50) || 50));
+  return c.json({ data: listAgentFeedback(id, limit) });
+});
+
+app.post('/api/agents/:id/feedback', async (c) => {
+  const id = c.req.param('id');
+  if (!getAgent(id)) return c.json({ error: 'agent not found' }, 404);
+  const b = await c.req.json().catch(() => ({} as any));
+  const rating = b?.rating === 'reject' ? 'reject' : b?.rating === 'rework' ? 'rework' : b?.rating === 'adopt' ? 'adopt' : null;
+  if (!rating) return c.json({ error: 'rating 必须是 adopt / reject / rework' }, 400);
+  const fb = addAgentFeedback({
+    agentId: id,
+    rating,
+    note: String(b?.note ?? ''),
+    source: ['user', 'task', 'rewind', 'workflow', 'gitlab'].includes(String(b?.source)) ? String(b.source) : 'user',
+    conversationId: String(b?.conversationId ?? ''),
+    messageId: String(b?.messageId ?? ''),
+    taskId: String(b?.taskId ?? ''),
+  });
+  return c.json({ data: fb }, 201);
+});
+
+/* ---------- AI 优化建议 + 候选版本（不直接覆盖生产配置） ---------- */
+
+const OPTIMIZER_SYSTEM_PROMPT = [
+  '你是 S-BOT 智能体内核优化专家。你要根据「真实执行证据」诊断问题，并输出一份可审查的提示词/配置优化方案。',
+  '原则：',
+  '1. 只能基于给出的诊断数据和当前 YAML，不要编造不存在的失败案例。',
+  '2. 必须区分「观察事实」「可能原因」「建议措施」。',
+  '3. 优化目标不是把提示词写得更长；优先补验收标准、约束、上下文或输出规范。',
+  '4. 禁止通过修改配置扩大工具权限（如原本未开启 shell/web，候选里不能开启）。',
+  '5. 必须返回完整合法的候选 YAML（包含 kind/schemaVersion/basic/prompt/capabilities/constraints/input/output/metrics），kind 为 sbot-agent，basic.version 在当前版本基础上递增 patch 版本号；prompt.system 必填。',
+  '6. 只输出 JSON，不要 markdown 代码块，不要额外解释。',
+  'JSON 结构：',
+  '{',
+  '  "summary": "一句话概括方案",',
+  '  "diagnosis": { "problem": "主要问题", "evidence": ["证据1"], "rootCauses": ["prompt|context|skill|tool|model|env: 原因"] },',
+  '  "changes": [ { "component": "prompt|context|skill|tool|constraints|output|metrics", "operation": "add|modify|remove", "target": "prompt.system|constraints.denied|input.acceptance 等", "before": "修改前", "after": "修改后", "reason": "修改原因", "evidenceRef": "对应证据" } ],',
+  '  "reasoning": "整体修改理由与依据（200字以内）",',
+  '  "expectedMetrics": { "successRate": 0.8, "adoptionRate": 0.7, "note": "预期改善说明" },',
+  '  "risks": ["潜在副作用或风险"],',
+  '  "testCases": ["建议的验证用例1", "验证用例2"],',
+  '  "candidateYaml": "完整的候选 Agent YAML 字符串"',
+  '}',
+].join('\n');
+
+function parseLooseJson(text: string): any | null {
+  const candidates: string[] = [text.trim()];
+  const fence = text.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  if (fence?.[1]) candidates.push(fence[1].trim());
+  const first = text.indexOf('{');
+  const last = text.lastIndexOf('}');
+  if (first >= 0 && last > first) candidates.push(text.slice(first, last + 1));
+  for (const s of candidates) {
+    try {
+      const o = JSON.parse(s);
+      if (o && typeof o === 'object') return o;
+    } catch { /* try next */ }
+  }
+  return null;
+}
+
+function bumpPatchVersion(v: string): string {
+  const m = String(v || '1.0.0').match(/^(\d+)\.(\d+)\.(\d+)/);
+  if (!m) return '1.0.1';
+  return `${m[1]}.${m[2]}.${Number(m[3]) + 1}`;
+}
+
+function enrichProposal(p: OptimizationProposal): OptimizationProposal {
+  if (!p.candidateVersionId) return p;
+  const v = getAgentVersion(p.candidateVersionId);
+  if (!v) return p;
+  return {
+    ...p,
+    candidateVersion: v.version,
+    candidateYaml: manifestToYaml(normalizeAgentManifest(v.manifest)),
+  };
+}
+
+app.post('/api/agents/:id/optimizations', async (c) => {
   const id = c.req.param('id');
   const agent = getAgent(id);
   if (!agent) return c.json({ error: 'agent not found' }, 404);
-  const v = getAgentVersion(c.req.param('versionId'));
-  if (!v || v.agentId !== id) return c.json({ error: 'version not found' }, 404);
-  const m = v.manifest as unknown as AgentManifest;
-  updateAgent(id, manifestAgentPatch(m) as any);
-  const saved = addAgentVersion({
+  const b = await c.req.json().catch(() => ({} as any));
+  const days = Math.min(365, Math.max(1, Number(b?.days ?? 30) || 30));
+  const report = buildAgentDiagnosis(id, days);
+  if (!report) return c.json({ error: 'agent not found' }, 404);
+  const versions = listAgentVersions(id);
+  const baseVersion = versions.find((v) => v.status === 'released') ?? versions[0] ?? null;
+  const objective = {
+    goal: String(b?.goal ?? '').trim(),
+    focus: Array.isArray(b?.focus) ? b.focus.map(String) : [],
+  };
+  const task = createOptimizationTask({
     agentId: id,
-    version: m.basic.version,
-    manifest: v.manifest,
-    note: `回滚到 ${v.version}`,
-    author: 'rollback',
+    baseVersionId: baseVersion?.id ?? '',
+    diagnosis: {
+      generatedAt: report.generatedAt,
+      rangeDays: report.rangeDays,
+      totals: report.totals,
+      issues: report.issues,
+      evidence: report.evidence,
+    },
+    objective,
   });
-  broadcast('agents', { action: 'update', agentId: id });
-  return c.json({ data: { agent: getAgent(id), version: saved } });
+
+  // 异步生成方案（不阻塞前端，前端轮询任务状态）
+  void (async () => {
+    try {
+      const currentManifest = normalizeAgentManifest(manifestFromAgent(agent as unknown as Parameters<typeof manifestFromAgent>[0]));
+      const diagnosisForPrompt = {
+        rangeDays: report.rangeDays,
+        totals: report.totals,
+        issues: report.issues.map((it) => ({
+          title: it.title,
+          dimension: it.dimension,
+          severity: it.severity,
+          count: it.count,
+          total: it.total,
+          detail: it.detail,
+          evidence: it.evidence.slice(0, 5),
+          suggestions: it.suggestions,
+        })),
+        recentNegativeFeedback: report.evidence.negativeFeedback.slice(0, 5),
+        changeVerdicts: report.evidence.changeVerdicts.slice(0, 5),
+        failedTasks: report.evidence.failedTasks.slice(0, 5),
+      };
+      const userContent = [
+        `智能体：${agent.name}（${agent.role}）`,
+        `当前生产版本：v${currentManifest.basic.version}`,
+        objective.goal ? `优化目标：${objective.goal}` : '优化目标：提高真实任务成功率与采纳率，降低返工',
+        '',
+        '【当前完整结构化定义 YAML】',
+        manifestToYaml(currentManifest),
+        '',
+        '【近 ' + report.rangeDays + ' 天效能诊断数据（JSON）】',
+        JSON.stringify(diagnosisForPrompt, null, 2),
+        '',
+        '请输出优化方案 JSON。',
+      ].join('\n');
+      const model = agent.modelId ? getModel(agent.modelId) ?? undefined : undefined;
+      const reply = await coachReply(OPTIMIZER_SYSTEM_PROMPT, [{ role: 'user', content: userContent }], {
+        temperature: 0.3,
+        maxTokens: 4200,
+        model,
+      });
+      const obj = parseLooseJson(reply);
+      if (!obj) throw new Error('模型返回内容不是合法 JSON，请重试');
+      let candidate: AgentManifest | null = null;
+      const candidateYaml = String(obj.candidateYaml ?? obj.candidate_yaml ?? '').trim();
+      if (candidateYaml) {
+        const parsed = parseManifest(candidateYaml);
+        if (parsed.manifest) candidate = parsed.manifest;
+      }
+      if (!candidate && obj.manifest && typeof obj.manifest === 'object') {
+        const parsed = parseManifest(manifestToYaml(normalizeAgentManifest(obj.manifest)));
+        if (parsed.manifest) candidate = parsed.manifest;
+      }
+      if (!candidate) throw new Error('模型没有返回合法的候选定义（candidateYaml 解析失败）');
+      // 补齐与安全校验
+      if (!candidate.basic.name) candidate.basic.name = currentManifest.basic.name;
+      if (!candidate.basic.role) candidate.basic.role = currentManifest.basic.role;
+      if (!candidate.prompt.system.trim()) candidate.prompt.system = currentManifest.prompt.system;
+      if (candidate.basic.version === currentManifest.basic.version) candidate.basic.version = bumpPatchVersion(candidate.basic.version);
+      const curTools = currentManifest.capabilities.tools ?? {};
+      const candTools = candidate.capabilities.tools ?? {};
+      if ((candTools.shell && !curTools.shell) || (candTools.web && !curTools.web)) {
+        throw new Error('候选定义尝试扩大工具权限（shell / web），已拒绝生成候选版本');
+      }
+      const candidateVersion = createCandidateAgentVersion(id, candidate, {
+        note: String(obj.summary ?? 'AI 优化候选版本').slice(0, 400),
+        author: 'ai',
+        source: 'ai',
+        originalVersionId: baseVersion?.id ?? '',
+      });
+      const changes = Array.isArray(obj.changes) ? obj.changes : [];
+      const risks = Array.isArray(obj.risks) ? obj.risks.map(String) : (Array.isArray(obj.riskAssessment?.risks) ? obj.riskAssessment.risks.map(String) : []);
+      const testCases = Array.isArray(obj.testCases) ? obj.testCases.map(String) : [];
+      addOptimizationProposal({
+        taskId: task.id,
+        agentId: id,
+        candidateVersionId: candidateVersion?.id ?? '',
+        summary: String(obj.summary ?? '').slice(0, 400),
+        diagnosis: obj.diagnosis && typeof obj.diagnosis === 'object' ? obj.diagnosis : { problem: '', evidence: [], rootCauses: [] },
+        changes,
+        reasoning: String(obj.reasoning ?? ''),
+        expectedEffect: obj.expectedMetrics && typeof obj.expectedMetrics === 'object' ? obj.expectedMetrics : {},
+        riskAssessment: { risks },
+        testCases,
+      });
+      updateOptimizationTask(task.id, { status: 'done', finishedAt: Date.now() });
+      broadcast('agents', { action: 'candidate', agentId: id });
+    } catch (e) {
+      updateOptimizationTask(task.id, { status: 'error', error: String((e as Error)?.message ?? e).slice(0, 500), finishedAt: Date.now() });
+    }
+  })();
+
+  return c.json({ data: task }, 202);
+});
+
+app.get('/api/agents/:id/optimizations', (c) => {
+  const id = c.req.param('id');
+  if (!getAgent(id)) return c.json({ error: 'agent not found' }, 404);
+  return c.json({
+    data: {
+      tasks: listOptimizationTasks(id, 20),
+      proposals: listOptimizationProposals({ agentId: id, limit: 30 }).map(enrichProposal),
+    },
+  });
+});
+
+app.get('/api/optimizations/:id', (c) => {
+  const task = getOptimizationTask(c.req.param('id'));
+  if (!task) return c.json({ error: 'optimization task not found' }, 404);
+  return c.json({
+    data: {
+      task,
+      proposals: listOptimizationProposals({ taskId: task.id, limit: 10 }).map(enrichProposal),
+    },
+  });
+});
+
+app.post('/api/optimizations/proposals/:pid/apply', async (c) => {
+  const p = getOptimizationProposal(c.req.param('pid'));
+  if (!p) return c.json({ error: 'proposal not found' }, 404);
+  if (p.status === 'applied') return c.json({ error: '该方案已应用' }, 400);
+  if (!p.candidateVersionId) return c.json({ error: '方案没有关联候选版本' }, 400);
+  const before = getAgent(p.agentId);
+  const b = await c.req.json().catch(() => ({} as any));
+  const actor = String(b?.actor ?? c.req.header('x-sbot-user') ?? '');
+  const reason = String(b?.reason ?? `应用 AI 优化方案：${p.summary}`).slice(0, 400);
+  const r = applyAgentManifestVersion(p.agentId, p.candidateVersionId, {
+    action: 'release',
+    actor,
+    note: `应用 AI 优化方案：${p.summary || p.id}`.slice(0, 400),
+    reason,
+  });
+  if (!r) return c.json({ error: '应用候选版本失败' }, 400);
+  setOptimizationProposalStatus(p.id, 'applied');
+  broadcast('agents', { action: 'update', agentId: p.agentId });
+  announceAgentVersionNotice(r.agent, before?.version || '1.0.0', reason, actor || undefined);
+  return c.json({ data: { proposal: getOptimizationProposal(p.id), agent: r.agent, version: r.version } });
+});
+
+app.post('/api/optimizations/proposals/:pid/ignore', (c) => {
+  const p = getOptimizationProposal(c.req.param('pid'));
+  if (!p) return c.json({ error: 'proposal not found' }, 404);
+  if (p.status !== 'pending') return c.json({ error: '只有待处理方案可以忽略' }, 400);
+  setOptimizationProposalStatus(p.id, 'ignored');
+  if (p.candidateVersionId) {
+    const v = getAgentVersion(p.candidateVersionId);
+    if (v && (v.status === 'candidate' || v.status === 'draft')) setAgentVersionStatus(v.id, 'rejected');
+  }
+  return c.json({ data: getOptimizationProposal(p.id) });
 });
 
 app.post('/api/agents/import', async (c) => {
@@ -4076,7 +4625,7 @@ app.post('/api/agents/import', async (c) => {
       role: m.basic.role,
       color: m.basic.color ?? '#5B8CFF',
       initial: m.basic.initial ?? m.basic.name.slice(0, 1),
-      systemPrompt: String(b?.systemPrompt ?? ''),
+      systemPrompt: m.prompt.system || String(b?.systemPrompt ?? ''),
       description: m.basic.description ?? '',
       visibility: 'team',
       tools: m.capabilities.tools ?? { read: true, web: false, shell: false },
@@ -4092,12 +4641,18 @@ app.post('/api/agents/import', async (c) => {
     });
     agentId = created.id;
   }
-  addAgentVersion({
-    agentId,
-    version: m.basic.version,
-    manifest: m as unknown as Record<string, unknown>,
+  const updatedAgent = getAgent(agentId)!;
+  const snap = buildAgentSnapshot(updatedAgent);
+  recordAgentVersion(agentId, {
     note: String(b?.note ?? '导入'),
     author: String(b?.author ?? ''),
+    source: 'manual',
+    status: 'released',
+    action: existing ? 'release' : 'import',
+    actor: String(b?.author ?? ''),
+    manifestOverride: m,
+    configOverride: snap.config,
+    hashOverride: snap.hash,
   });
   broadcast('agents', { action: existing ? 'update' : 'create', agentId });
   return c.json({ data: getAgent(agentId) }, existing ? 200 : 201);
@@ -4164,11 +4719,17 @@ app.get('/api/agents/:id/export', (c) => {
   if (!agent) return c.json({ error: '智能体不存在' }, 404);
   const withMemory = ['1', 'true'].includes(String(c.req.query('withMemory') ?? '').toLowerCase());
 
+  const origin = {
+    agentId: agent.originAgentId || agent.id,
+    instanceId: agent.originInstanceId || getOrCreateInstanceId(),
+    owner: agent.originOwner || agent.owner || '',
+  };
   const zip = new AdmZip();
   zip.addFile('agent.json', Buffer.from(JSON.stringify({
     kind: 's-bot-agent',
     version: 1,
     exportedAt: Date.now(),
+    origin,
     agent,
   }, null, 2), 'utf8'));
 
@@ -4218,7 +4779,7 @@ app.get('/api/agents/:id/export', (c) => {
 });
 
 /** 导入智能体包（zip）：新建智能体，并把包里的私聊记忆恢复成一条新的私聊 */
-function importAgentPackBuffer(buf: Buffer): { agent: ReturnType<typeof createAgent>; conversationId: string; messages: number } {
+function importAgentPackBuffer(buf: Buffer, fallbackOrigin?: { agentId?: string; instanceId?: string; owner?: string }): { agent: ReturnType<typeof createAgent>; conversationId: string; messages: number } {
   let zip: AdmZip;
   let agentEntry: AdmZip.IZipEntry | null = null;
   try {
@@ -4231,9 +4792,11 @@ function importAgentPackBuffer(buf: Buffer): { agent: ReturnType<typeof createAg
   if (!agentEntry) throw new Error('不是有效的智能体包（缺少 agent.json）');
 
   let a: any;
+  let parsedOrigin: any = null;
   try {
     const parsed = JSON.parse(zip.readAsText(agentEntry));
     a = parsed?.agent ?? parsed;
+    parsedOrigin = parsed?.origin ?? parsed?.agent?.origin ?? null;
   } catch {
     throw new Error('agent.json 解析失败');
   }
@@ -4241,6 +4804,10 @@ function importAgentPackBuffer(buf: Buffer): { agent: ReturnType<typeof createAg
   const name = String(a?.name ?? '').trim();
   const role = String(a?.role ?? '').trim();
   if (!name || !role) throw new Error('智能体包缺少名称或岗位');
+
+  const originAgentId = String(parsedOrigin?.agentId ?? fallbackOrigin?.agentId ?? '');
+  const originInstanceId = String(parsedOrigin?.instanceId ?? fallbackOrigin?.instanceId ?? '');
+  const originOwner = String(parsedOrigin?.owner ?? fallbackOrigin?.owner ?? a?.owner ?? '');
 
   const agent = createAgent({
     name,
@@ -4257,6 +4824,10 @@ function importAgentPackBuffer(buf: Buffer): { agent: ReturnType<typeof createAg
     group: String(a.group ?? ''),
     tags: Array.isArray(a.tags) ? a.tags.map((s: unknown) => String(s)) : [],
     shared: false,
+    owner: originOwner || (typeof a.owner === 'string' ? a.owner : ''),
+    originAgentId,
+    originInstanceId,
+    originOwner,
   });
 
   const conv = ensureDm(agent.id);
@@ -4306,10 +4877,13 @@ app.post('/api/agents/import-pack', async (c) => {
 
 /* ---------- 云端终端（技术组件中心） ---------- */
 
-function createAgentFromShared(a: any): { agent: ReturnType<typeof createAgent>; conversationId: string } {
+function createAgentFromShared(a: any, origin?: { agentId?: string; instanceId?: string; owner?: string }): { agent: ReturnType<typeof createAgent>; conversationId: string } {
   const name = String(a?.name ?? '').trim();
   const role = String(a?.role ?? '').trim() || '智能体';
   if (!name) throw new Error('共享智能体缺少名称');
+  const originAgentId = String(origin?.agentId ?? a?.originAgentId ?? a?.id ?? '');
+  const originInstanceId = String(origin?.instanceId ?? a?.originInstanceId ?? '');
+  const originOwner = String(origin?.owner ?? a?.originOwner ?? a?.owner ?? '');
   const agent = createAgent({
     name,
     role,
@@ -4325,6 +4899,10 @@ function createAgentFromShared(a: any): { agent: ReturnType<typeof createAgent>;
     group: String(a.group ?? ''),
     tags: Array.isArray(a.tags) ? a.tags.map((s: unknown) => String(s)) : [],
     shared: false,
+    owner: originOwner,
+    originAgentId,
+    originInstanceId,
+    originOwner,
   });
   const conv = ensureDm(agent.id);
   broadcast('agents', { action: 'create', agentId: agent.id });
@@ -4371,21 +4949,32 @@ app.post('/api/cloud/sync/agent', async (c) => {
   if (!terminalId || !agentId) return c.json({ error: '缺少终端或智能体 ID' }, 400);
 
   let shared: any = null;
+  let terminalInstanceId = '';
+  let terminalName = '';
   try {
     const view = await viewCloudTerminal(terminalId);
     shared = view.agents.find((a) => String(a.id) === agentId) ?? null;
+    terminalInstanceId = String(view.terminal?.instanceId ?? '');
+    terminalName = String(view.terminal?.name ?? '');
   } catch { /* 详情拿不到时，带记忆下载仍可能成功 */ }
+
+  /** 原始归属：A 分享的智能体同步到 B 本地后仍算 A 的，中心端据此去重 */
+  const origin = {
+    agentId: String(shared?.originAgentId || shared?.id || agentId),
+    instanceId: String(shared?.originInstanceId || terminalInstanceId || ''),
+    owner: String(shared?.originOwner || shared?.owner || terminalName || ''),
+  };
 
   if (withMemory) {
     try {
       const buf = await downloadCloudAgent(terminalId, agentId, true);
-      const data = importAgentPackBuffer(buf);
+      const data = importAgentPackBuffer(buf, origin);
       return c.json({ data: { ...data, memory: data.messages > 0 } }, 201);
     } catch (e) {
       // 终端离线/取不到记忆：回退成只同步智能体本体
       if (shared?.name) {
         try {
-          const data = createAgentFromShared(shared);
+          const data = createAgentFromShared(shared, origin);
           return c.json({ data: { ...data, messages: 0, memory: false, warning: `未取到记忆：${String((e as Error)?.message ?? e)}` } }, 201);
         } catch { /* 落到下面的错误 */ }
       }
@@ -4394,7 +4983,7 @@ app.post('/api/cloud/sync/agent', async (c) => {
   }
 
   if (!shared) return c.json({ error: '这台终端没有共享该智能体' }, 404);
-  const data = createAgentFromShared(shared);
+  const data = createAgentFromShared(shared, origin);
   return c.json({ data: { ...data, messages: 0, memory: false } }, 201);
 });
 
@@ -4520,6 +5109,7 @@ app.post('/api/tasks', async (c) => {
     source: ['manual', 'suggestion', 'gitlab', 'center', 'import'].includes(String(b?.source))
       ? (String(b.source) as 'manual' | 'suggestion' | 'gitlab' | 'center' | 'import')
       : 'manual',
+    category: typeof b?.category === 'string' ? b.category : undefined,
     pinned: b?.pinned === true,
     parentTaskId: b?.parentTaskId ? String(b.parentTaskId) : null,
     checklist: Array.isArray(b?.checklist)
@@ -4655,7 +5245,8 @@ app.get('/api/conversations/:id/task-suggestion', async (c) => {
 
 app.patch('/api/tasks/:id', async (c) => {
   const id = c.req.param('id');
-  if (!getTask(id)) return c.json({ error: 'task not found' }, 404);
+  const before = getTask(id);
+  if (!before) return c.json({ error: 'task not found' }, 404);
   const b = await c.req.json().catch(() => ({} as any));
   updateTask(id, {
     title: typeof b?.title === 'string' ? b.title.trim() : undefined,
@@ -4674,6 +5265,7 @@ app.patch('/api/tasks/:id', async (c) => {
     centerTaskId: b?.centerTaskId === null ? null : typeof b?.centerTaskId === 'string' ? b.centerTaskId : undefined,
     centerTaskUrl: typeof b?.centerTaskUrl === 'string' ? b.centerTaskUrl : undefined,
     source: ['manual', 'suggestion', 'gitlab', 'center', 'import'].includes(String(b?.source)) ? b.source : undefined,
+    category: typeof b?.category === 'string' ? b.category : undefined,
     pinned: typeof b?.pinned === 'boolean' ? b.pinned : undefined,
     snoozedUntil: b?.snoozedUntil === null ? null : b?.snoozedUntil !== undefined && Number.isFinite(Number(b.snoozedUntil)) ? Number(b.snoozedUntil) : undefined,
     archivedAt: b?.archivedAt === null ? null : b?.archivedAt !== undefined && Number.isFinite(Number(b.archivedAt)) ? Number(b.archivedAt) : undefined,
@@ -4691,6 +5283,16 @@ app.patch('/api/tasks/:id', async (c) => {
     baseCommit: typeof b?.baseCommit === 'string' ? b.baseCommit : undefined,
   });
   const task = getTask(id);
+  // 任务状态流转自动沉淀为智能体效能反馈（完成=采纳，重新打开=返工，取消=未采纳）
+  if (task && task.assigneeId && task.status !== before.status) {
+    if (before.status !== 'done' && task.status === 'done') {
+      addAgentFeedback({ agentId: task.assigneeId, rating: 'adopt', source: 'task', taskId: task.id, conversationId: task.conversationId ?? '', note: `任务完成：${task.title}` });
+    } else if (before.status === 'done' && task.status !== 'done') {
+      addAgentFeedback({ agentId: task.assigneeId, rating: 'rework', source: 'task', taskId: task.id, conversationId: task.conversationId ?? '', note: `任务被重新打开：${task.title}` });
+    } else if (before.status !== 'canceled' && task.status === 'canceled') {
+      addAgentFeedback({ agentId: task.assigneeId, rating: 'reject', source: 'task', taskId: task.id, conversationId: task.conversationId ?? '', note: `任务被取消：${task.title}` });
+    }
+  }
   broadcast('task', task, task?.conversationId ?? undefined);
   return c.json({ data: task });
 });
@@ -4746,32 +5348,22 @@ app.post('/api/lab/dream', async (c) => {
   const fallback = role.includes('测试')
     ? ['梦见所有用例一次通过', '醒来发现只是做梦', '还是得手动点一遍']
     : ['梦见任务自己干完了', '醒来发现进度条没动', '只好接着干'];
-  if (!model?.baseUrl || !model.apiKey) return c.json({ data: { lines: fallback, memory: digest.length } });
+  const cfg = model && model.baseUrl && model.apiKey ? toConfig(model) : null;
+  if (!cfg) return c.json({ data: { lines: fallback, memory: digest.length } });
 
   try {
-    const res = await fetch(`${model.baseUrl.replace(/\/$/, '')}/chat/completions`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', authorization: `Bearer ${model.apiKey}` },
-      body: JSON.stringify({
-        model: model.model,
-        temperature: 0.9,
-        max_tokens: 200,
-        messages: [
-          {
-            role: 'system',
-            content:
-              '你在给一个 AI 智能体生成"休息时做的梦"。先在心里对它最近的记忆做去噪、去重、摘要，再据此编 3 句很短的梦。每句不超过 18 个汉字，有画面感，必须和它的岗位或最近做的事有关，不要解释、不要客套。只输出 JSON 数组，例如 ["...","...","..."]。',
-          },
-          {
-            role: 'user',
-            content: `智能体：${name}${role ? `（${role}）` : ''}\n最近的记忆（已粗筛，仍可能有噪声）：\n${digest.length ? digest.join('\n') : '（最近没有留下什么记录）'}`,
-          },
-        ],
-      }),
-    });
-    if (!res.ok) return c.json({ data: { lines: fallback, memory: digest.length } });
-    const j = (await res.json()) as any;
-    let text = String(j?.choices?.[0]?.message?.content ?? '').trim();
+    const raw = await completeChat(cfg, [
+      {
+        role: 'system',
+        content:
+          '你在给一个 AI 智能体生成"休息时做的梦"。先在心里对它最近的记忆做去噪、去重、摘要，再据此编 3 句很短的梦。每句不超过 18 个汉字，有画面感，必须和它的岗位或最近做的事有关，不要解释、不要客套。只输出 JSON 数组，例如 ["...","...","..."]。',
+      },
+      {
+        role: 'user',
+        content: `智能体：${name}${role ? `（${role}）` : ''}\n最近的记忆（已粗筛，仍可能有噪声）：\n${digest.length ? digest.join('\n') : '（最近没有留下什么记录）'}`,
+      },
+    ], { temperature: 0.9, maxTokens: 200, label: '智能体梦境' });
+    let text = String(raw ?? '').trim();
     text = text.replace(/```json|```/gi, '').trim();
     let lines: string[] = [];
     const mArr = text.match(/\[[\s\S]*\]/);
@@ -5259,29 +5851,20 @@ async function generateIntroQuestions(
         })()
       : `群聊「${conv.title}」，成员：${conv.members.map((m) => `${m.name}（${m.role}）`).join('、')}`;
 
+  const cfg = toConfig(model);
+  if (!cfg) return fallback;
   try {
-    const res = await fetch(`${model.baseUrl.replace(/\/$/, '')}/chat/completions`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', authorization: `Bearer ${model.apiKey}` },
-      body: JSON.stringify({
-        model: model.model,
-        temperature: 0.7,
-        max_tokens: 220,
-        messages: [
-          {
-            role: 'system',
-            content:
-              '你在为多智能体协作应用写开场推荐问题。站在用户角度，具体、口语、不要客套，每条不超过 18 个字。只输出 JSON 数组，例如 ["...","...","..."]。',
-          },
-          {
-            role: 'user',
-            content: `用户第一次${conv.type === 'dm' ? (dmHuman ? '和这个真人同事单聊' : '和这个智能体单聊') : '进入这个群聊'}：${who}。生成 3 条用户最可能发的问题或任务。`,
-          },
-        ],
-      }),
-    });
-    const json: any = await res.json();
-    const content = String(json?.choices?.[0]?.message?.content ?? '').trim();
+    const content = String(await completeChat(cfg, [
+      {
+        role: 'system',
+        content:
+          '你在为多智能体协作应用写开场推荐问题。站在用户角度，具体、口语、不要客套，每条不超过 18 个字。只输出 JSON 数组，例如 ["...","...","..."]。',
+      },
+      {
+        role: 'user',
+        content: `用户第一次${conv.type === 'dm' ? (dmHuman ? '和这个真人同事单聊' : '和这个智能体单聊') : '进入这个群聊'}：${who}。生成 3 条用户最可能发的问题或任务。`,
+      },
+    ], { temperature: 0.7, maxTokens: 220, label: '开场推荐问题' })).trim();
     const match = content.match(/\[[\s\S]*\]/);
     const arr = JSON.parse(match ? match[0] : content);
     if (Array.isArray(arr)) {
@@ -5511,26 +6094,16 @@ async function judgeTaskDone(task: { id: string; title: string; conversationId: 
   );
   if (!recent.length) return false;
 
-  if (model && model.baseUrl && model.apiKey) {
+  const cfg = model && model.baseUrl && model.apiKey ? toConfig(model) : null;
+  if (cfg) {
     try {
-      const res = await fetch(`${model.baseUrl.replace(/\/$/, '')}/chat/completions`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json', authorization: `Bearer ${model.apiKey}` },
-        body: JSON.stringify({
-          model: model.model,
-          temperature: 0,
-          max_tokens: 6,
-          messages: [
-            { role: 'system', content: '判断群聊是否已经把任务完成。只回答 DONE 或 TODO。' },
-            {
-              role: 'user',
-              content: `任务：${task.title}\n最近讨论：\n${recent.map((m) => m.text).join('\n').slice(0, 2000)}`,
-            },
-          ],
-        }),
-      });
-      const json: any = await res.json();
-      const content = String(json?.choices?.[0]?.message?.content ?? '');
+      const content = String(await completeChat(cfg, [
+        { role: 'system', content: '判断群聊是否已经把任务完成。只回答 DONE 或 TODO。' },
+        {
+          role: 'user',
+          content: `任务：${task.title}\n最近讨论：\n${recent.map((m) => m.text).join('\n').slice(0, 2000)}`,
+        },
+      ], { temperature: 0, maxTokens: 6, label: '任务完成判定' }));
       if (/DONE/i.test(content)) return true;
       if (/TODO/i.test(content)) return false;
     } catch {
@@ -6698,7 +7271,7 @@ async function runExecution(plan: ExecutionPlanPart, allowTools: boolean): Promi
     }
     if (opencodeOn) {
       try {
-        const session = await ensureSession(plan.conversationId, agent);
+        const session = await ensureSession(plan.conversationId, agent, model ?? null);
         writeFileSync(join(session.workspace, 'prototype.html'), prototype?.text ?? '', 'utf8');
         writeFileSync(
           join(session.workspace, 'brief.md'),
@@ -6711,14 +7284,19 @@ async function runExecution(plan: ExecutionPlanPart, allowTools: boolean): Promi
           '请产出一个可运行的单文件 index.html，CSS 和 JS 全部内联，保存到工作区根目录。',
           '不要修改 prototype.html 和 brief.md；完成后用一句话说明你实现了什么。',
         ].join('\n');
-        for await (const ev of runAgent({
-          sessionId: session.sessionId,
-          prompt,
-          signal: new AbortController().signal,
-          autoApprove: true,
-        })) {
-          if (ev.type === 'error') break;
-        }
+        await withModelSlot(
+          { modelId: model?.id ?? '', modelName: model?.name ?? '执行引擎', kind: 'opencode', label: '原型实现', conversationId: plan.conversationId, agentId: agent.id },
+          async () => {
+            for await (const ev of runAgent({
+              sessionId: session.sessionId,
+              prompt,
+              signal: new AbortController().signal,
+              autoApprove: true,
+            })) {
+              if (ev.type === 'error') break;
+            }
+          },
+        );
         const file = findGeneratedHtml(session.workspace, startedAt);
         if (file) html = readFileSync(file, 'utf8');
         changedFiles = collectChangedFiles(session.workspace, startedAt);
@@ -7275,6 +7853,126 @@ app.post('/api/gitlab/sync', async (c) => {
   return c.json({ data: { added, unread: gitlabUnreadCount(), errors } });
 });
 
+/* ---------- 消息中心：GitLab + 技术组件中心公告 ---------- */
+
+/** 统一未读/来源状态 */
+app.get('/api/messages/status', (c) => {
+  const s = getSettings();
+  const glUnread = gitlabUnreadCount();
+  const notice = centerNoticeStatus();
+  return c.json({
+    data: {
+      unread: glUnread + notice.unread,
+      bySource: { gitlab: glUnread, 'center-notice': notice.unread },
+      gitlab: { configured: gitlabConfigured(), baseUrl: s.gitlabBaseUrl, unread: glUnread },
+      center: {
+        url: notice.url,
+        lastSyncAt: notice.lastSyncAt,
+        lastError: notice.lastError,
+        syncing: notice.syncing,
+        unread: notice.unread,
+      },
+    },
+  });
+});
+
+/** 统一消息列表：GitLab 通知 + 中心公告，置顶优先、时间倒序 */
+app.get('/api/messages', (c) => {
+  const source = c.req.query('source');
+  return c.json({ data: listUnifiedMessages(source) });
+});
+
+/** 标记已读：单条 / 按来源全部 / 全部 */
+app.post('/api/messages/read', async (c) => {
+  const b = await c.req.json().catch(() => ({} as any));
+  if (b?.all === true) {
+    markAllGitlabMessagesRead();
+    markAllCenterNoticesRead();
+  } else if (b?.source === 'gitlab') {
+    markAllGitlabMessagesRead();
+  } else if (b?.source === 'center-notice') {
+    markAllCenterNoticesRead();
+  } else if (b?.id) {
+    const id = String(b.id);
+    if (id.startsWith('notice_')) markCenterNoticeRead(id);
+    else markGitlabMessageRead(id);
+  }
+  const unread = gitlabUnreadCount() + centerNoticesUnreadCount();
+  return c.json({ data: { unread } });
+});
+
+/** 手动立即同步中心公告 */
+app.post('/api/notices/sync', async (c) => {
+  const r = await syncCenterNotices();
+  return c.json({ data: r });
+});
+
+/** 把一条中心公告生成任务，或交给智能体解读 */
+app.post('/api/notices/:id/task', async (c) => {
+  const id = c.req.param('id');
+  const notice = getCenterNotice(id);
+  if (!notice) return c.json({ error: 'notice not found' }, 404);
+  const b = await c.req.json().catch(() => ({} as any));
+  const mode: 'interpret' | 'task' = b?.mode === 'interpret' ? 'interpret' : 'task';
+  const conversationId = b?.conversationId ? String(b.conversationId) : null;
+  let assigneeId = b?.assigneeId ? String(b.assigneeId) : null;
+  if (!assigneeId && conversationId) {
+    const conv = getConversation(conversationId);
+    assigneeId = conv?.members.find((m) => m.memberType === 'agent')?.memberId ?? null;
+  }
+  if (!assigneeId) assigneeId = listAgents()[0]?.id ?? null;
+  const title = String(b?.title ?? '').trim()
+    || `${mode === 'interpret' ? '解读公告' : '跟进公告'}：${notice.title.slice(0, 80)}`;
+  const when = notice.publishTime
+    ? new Date(notice.publishTime).toLocaleString('zh-CN', { hour12: false })
+    : '';
+  const defaultDescription = mode === 'interpret'
+    ? [
+      `公告标题：${notice.title}`,
+      notice.author ? `发布人：${notice.author}` : '',
+      when ? `发布时间：${when}` : '',
+      '',
+      '公告正文：',
+      notice.body || '（公告没有正文）',
+      '',
+      '---',
+      '请解读这篇技术组件中心公告：',
+      '1. 用简明语言概括公告的核心内容和适用范围；',
+      '2. 标出对当前团队/项目的关键影响、风险和需要采取的行动；',
+      '3. 给出可执行的后续建议。',
+    ].filter((line, idx, arr) => line !== '' || (idx > 0 && arr[idx - 1] !== '')).join('\n')
+    : [
+      `公告标题：${notice.title}`,
+      notice.author ? `发布人：${notice.author}` : '',
+      when ? `发布时间：${when}` : '',
+      '',
+      '公告正文：',
+      notice.body || '（公告没有正文）',
+      '',
+      '---',
+      '请阅读以上技术组件中心公告，梳理需要落实的事项并跟进完成；如有需要确认的信息，请在任务或会话中说明。',
+    ].filter((line, idx, arr) => line !== '' || (idx > 0 && arr[idx - 1] !== '')).join('\n');
+  const description = String(b?.description ?? '').trim() || defaultDescription;
+  const priority = (['high', 'mid', 'low'].includes(String(b?.priority)) ? b.priority : 'mid') as 'high' | 'mid' | 'low';
+  const task = createTask({
+    title,
+    description,
+    conversationId,
+    creatorName: '中心公告',
+    priority,
+    assigneeId,
+    source: 'center',
+  });
+  patchCenterNoticeMeta(id, {
+    taskId: task.id,
+    taskTitle: task.title,
+    taskConversationId: conversationId,
+    taskMode: mode,
+  });
+  broadcast('task', task, conversationId ?? undefined);
+  return c.json({ data: { task: getTask(task.id) ?? task, conversationId, assigneeId } }, 201);
+});
+
 /** 任务关联 MR */
 app.post('/api/tasks/:id/mr', async (c) => {
   const id = c.req.param('id');
@@ -7478,6 +8176,9 @@ app.post('/api/tasks/:id/rewind-code', async (c) => {
   }
   const r = await gitResetHard(task.worktreePath, task.baseCommit);
   if (!r.ok) return c.json({ error: r.error || '代码回退失败' }, 400);
+  if (task.assigneeId) {
+    addAgentFeedback({ agentId: task.assigneeId, rating: 'rework', source: 'rewind', taskId: task.id, conversationId: task.conversationId ?? '', note: `任务代码回退到基准提交：${task.title}` });
+  }
   return c.json({ data: r });
 });
 
@@ -8358,6 +9059,20 @@ app.post('/api/conversations/:id/messages', async (c) => {
       let full = '';
       let failed = false;
       let usedOpencode = false;
+      let usedModelId: string | null = picked?.id ?? null;
+      /** 效能中心：记录本次智能体执行过程（耗时、工具调用、步骤），落库到 agent_runs */
+      const effStartedAt = Date.now();
+      const effRunId = `ar_${effStartedAt.toString(36)}_${agentId}_${Math.random().toString(36).slice(2, 6)}`;
+      const effTask = tasksForConversation(id).slice().sort((a, b) => b.createdAt - a.createdAt)[0] ?? null;
+      const effCategory = effTask
+        ? normalizeTaskCategory(effTask.category, effTask.title, effTask.description, effTask.source ?? '')
+        : inferTaskCategory('', roundText.slice(0, 400));
+      const effSteps: AgentRunStep[] = [{ name: '需求理解', detail: `处理需求：${roundText.slice(0, 140)}`, status: 'ok', at: effStartedAt }];
+      const effTools = new Set<string>();
+      if (citations.length) {
+        effSteps.push({ name: '知识库检索', detail: `检索到 ${citations.length} 条参考资料`, status: citations.length ? 'ok' : 'warn', at: Date.now(), tool: ['kb_search'] });
+        effTools.add('kb_search');
+      }
       /** 执行引擎这一轮是否真的动过（有输出或工具调用）：动过就别偷偷降级成无工具的普通模型 */
       let sawEvent = false;
       const tools: Array<{ type: 'tool'; toolId: string; name: string; detail: string; file?: string | null; status: string }> = [];
@@ -8381,8 +9096,12 @@ app.post('/api/conversations/:id/messages', async (c) => {
         remoteUsed = true;
       }
 
+      let opencodeFailedModelId = '';
       if (!remoteUsed && opencodeOn) {
         try {
+          await withModelSlot(
+            { modelId: picked?.id ?? '', modelName: picked?.name ?? '执行引擎', kind: 'opencode', label: agent.name, conversationId: id, agentId },
+            async () => {
           const sess = await ensureSession(id, agent, picked);
           usedOpencode = true;
           // 记下这一轮正在用哪个会话：新消息可以中途插话（steer）进来
@@ -8430,6 +9149,15 @@ app.post('/api/conversations/:id/messages', async (c) => {
                 if (ev.file) existing.file = ev.file;
               } else {
                 tools.push({ type: 'tool', toolId: ev.id, name: ev.name, detail: ev.detail ?? '', file: ev.file ?? null, status: 'running' });
+                if (ev.name) effTools.add(ev.name);
+                effSteps.push({
+                  name: `调用工具：${ev.name || 'tool'}`,
+                  detail: [ev.detail, ev.file].filter(Boolean).join(' · ').slice(0, 180) || `调用 ${ev.name || 'tool'}`,
+                  status: 'ok',
+                  at: Date.now(),
+                  tool: ev.name ? [ev.name] : [],
+                  toolId: ev.id,
+                });
               }
               if (ev.file && isFileWriteTool(ev.name)) {
                 writeTools.set(ev.id, { file: ev.file, name: ev.name });
@@ -8450,6 +9178,8 @@ app.post('/api/conversations/:id/messages', async (c) => {
             } else if (ev.type === 'tool-end') {
               const existing = tools.find((t) => t.toolId === ev.id);
               if (existing) existing.status = ev.ok ? 'ok' : 'failed';
+              const effStep = effSteps.find((s) => s.toolId === ev.id);
+              if (effStep && !ev.ok) { effStep.status = 'warn'; effStep.detail = `${effStep.detail ?? ''}（执行失败）`.trim(); }
               const lr = liveRuns.get(id);
               if (lr) lr.tools = tools.map((t) => ({ toolId: t.toolId, name: t.name, detail: t.detail, status: t.status }));
               const wrote = writeTools.get(ev.id);
@@ -8474,6 +9204,7 @@ app.post('/api/conversations/:id/messages', async (c) => {
                 data: JSON.stringify({ id: messageId, agentId, on: ev.on }),
               });
             } else if (ev.type === 'permission') {
+              effSteps.push({ name: '等待人工审批', detail: `${ev.action} ${ (ev.resources || []).join(', ').slice(0, 100)}`, status: 'warn', at: Date.now() });
               const payload = {
                 agentId,
                 messageId,
@@ -8486,6 +9217,7 @@ app.post('/api/conversations/:id/messages', async (c) => {
               broadcast('permission.ask', payload, id);
               await stream.writeSSE({ event: 'permission.ask', data: JSON.stringify(payload) });
             } else if (ev.type === 'form') {
+              effSteps.push({ name: '等待人工确认', detail: String(ev.title ?? '需要填写确认表单').slice(0, 120), status: 'warn', at: Date.now() });
               const payload = {
                 agentId,
                 messageId,
@@ -8499,12 +9231,17 @@ app.post('/api/conversations/:id/messages', async (c) => {
               await stream.writeSSE({ event: 'form.ask', data: JSON.stringify(payload) });
             } else if (ev.type === 'error') {
               if (!full && !sawEvent) {
-                // 一个字都没出、也没动过工具就失败 → 回退到普通模型
+                // 一个字都没出、也没动过工具就失败 → 回退到普通模型候选链
                 usedOpencode = false;
                 failed = false;
                 opencodeFallbackReason = ev.message || '执行引擎运行失败';
+                if (picked?.id) {
+                  markModelFailure(picked.id);
+                  opencodeFailedModelId = picked.id;
+                }
               } else {
                 failed = true;
+                if (picked?.id) markModelFailure(picked.id);
                 await stream.writeSSE({ event: 'message.error', data: JSON.stringify({ id: messageId, error: ev.message }) });
               }
               break;
@@ -8539,23 +9276,39 @@ app.post('/api/conversations/:id/messages', async (c) => {
           }
 
           touchAgentSession(id, agentId, Date.now());
+            },
+            { signal: abortCtl.signal },
+          );
         } catch (err) {
-          if (!full && !aborted && !sawEvent) {
-            // 还没吐字、也没动过工具就失败 → 回退到普通模型
+          if (aborted) {
+            /* 用户已中止，不当作错误 */
+          } else if (!full && !sawEvent) {
+            // 还没吐字、也没动过工具就失败 → 回退到普通模型候选链
             usedOpencode = false;
             opencodeFallbackReason = String((err as Error)?.message ?? err);
+            if (picked?.id) {
+              markModelFailure(picked.id);
+              opencodeFailedModelId = picked.id;
+            }
           } else {
             failed = true;
+            if (picked?.id) markModelFailure(picked.id);
             await stream.writeSSE({ event: 'message.error', data: JSON.stringify({ id: messageId, error: String(err) }) });
           }
         }
       }
 
       if (!remoteUsed && !usedOpencode) {
-        const tried = new Set<string>();
-        const candidates = [...route.candidates, ...(picked ? [picked] : [])]
-          .filter((m) => m && !tried.has(m.id) && (tried.add(m.id), true));
         let lastErr: unknown = null;
+        // 统一候选链：主模型失败后回退；已通过 opencode 尝试并失败的模型不重复尝试，冷却中的模型排后面兜底
+        const seen = new Set<string>(opencodeFailedModelId ? [opencodeFailedModelId] : []);
+        const rawCandidates = [...route.candidates, ...(picked ? [picked] : [])]
+          .filter((m) => m && !seen.has(m.id) && (seen.add(m.id), true));
+        const candidates = [
+          ...rawCandidates.filter((m) => !isCooling(m.id)),
+          ...rawCandidates.filter((m) => isCooling(m.id)),
+        ];
+        if (!candidates.length && picked) candidates.push(picked);
         for (const cand of candidates) {
           if (aborted) break;
           try {
@@ -8589,6 +9342,7 @@ app.post('/api/conversations/:id/messages', async (c) => {
                       .sort((a, b) => Number(b.simulated) - Number(a.simulated))
                       .map((m) => m.name)
                   : undefined,
+                signal: abortCtl.signal,
               },
               fallback,
             )) {
@@ -8596,9 +9350,26 @@ app.post('/api/conversations/:id/messages', async (c) => {
               full += delta;
               await stream.writeSSE({ event: 'message.delta', data: JSON.stringify({ id: messageId, delta }) });
             }
+            if (cand.id !== picked?.id) {
+              recordRouteEvent({
+                kind: 'fallback',
+                agentId,
+                agentName: agent.name,
+                conversationId: id,
+                modelId: cand.id,
+                modelName: cand.name,
+                reason: `${picked?.name ?? opencodeFailedModelId ?? '主模型'} 不可用，回退到 ${cand.name}`,
+                candidates: candidates.map((m) => m.id),
+              });
+            }
             lastErr = null;
+            usedModelId = cand.id;
             break;
           } catch (err) {
+            if (aborted) {
+              lastErr = null;
+              break;
+            }
             lastErr = err;
             markModelFailure(cand.id);
             // 已经吐过字就不再换模型重来，避免前后不一致
@@ -8643,11 +9414,37 @@ app.post('/api/conversations/:id/messages', async (c) => {
         authorId: agentId,
         role: 'assistant',
         text: full,
-        modelId: picked?.id ?? null,
+        modelId: usedModelId,
         status: failed ? 'error' : aborted ? 'interrupted' : 'done',
         parts: messageParts.length ? messageParts : undefined,
       });
       produced.push(saved);
+      try {
+        const effEndedAt = Date.now();
+        effSteps.push({
+          name: '输出结论',
+          detail: `生成 ${full.length} 字回复${tools.length ? `，调用 ${tools.length} 次工具` : ''}`,
+          status: failed ? 'fail' : 'ok',
+          at: effEndedAt,
+          durMs: effEndedAt - effStartedAt,
+        });
+        addAgentRun({
+          id: effRunId,
+          conversationId: id,
+          agentId,
+          agentName: agent.name,
+          taskId: effTask?.id ?? null,
+          category: effCategory,
+          modelId: usedModelId ?? '',
+          status: failed ? 'error' : aborted ? 'interrupted' : 'done',
+          startedAt: effStartedAt,
+          endedAt: effEndedAt,
+          durationMs: effEndedAt - effStartedAt,
+          steps: effSteps,
+          tools: [...effTools],
+          error: failed ? String(full.slice(0, 200)) : '',
+        });
+      } catch { /* 效能记录失败不影响对话 */ }
       // 这一轮已经落库，实时快照作废（否则客户端刷新后会看到重复的“正在执行”气泡）
       liveRuns.delete(id);
       if (!failed) history.push({ role: 'assistant', content: full });
@@ -8791,6 +9588,9 @@ setLanPaused(getSettings().presenceOffline);
 
 // 技术组件中心上报：默认每 10 秒一次
 startReporter();
+
+// 技术组件中心通知公告：启动立即拉取，之后每 2 分钟同步一次
+startNoticePoller();
 
 // 浏览器 MCP：默认开启，启动时确保离线包里的 import.ps1 已经跑过
 ensureBrowserMcpStarted();

@@ -29,6 +29,10 @@ export interface Agent {
   owner?: string;
   /** 结构化定义原文（解析后的对象） */
   manifest?: Record<string, unknown> | null;
+  /** 同步/导入自其他终端的智能体时记录原始归属（用于中心端去重与归属统计） */
+  originAgentId?: string;
+  originInstanceId?: string;
+  originOwner?: string;
   createdAt: number;
 }
 
@@ -40,6 +44,8 @@ export interface Member {
   role: string;
   color: string;
   initial: string;
+  /** 自定义头像（data URL 或图片地址），为空时显示首字头像 */
+  avatar?: string;
   muted: boolean;
   /** 活跃度：mention=仅@，interval=间隔（合并窗口），realtime=实时 */
   activity: 'mention' | 'interval' | 'realtime';
@@ -242,6 +248,8 @@ export interface Task {
   centerTaskUrl?: string;
   /** 任务来源 */
   source?: TaskSource;
+  /** 任务主类型：代码开发 / 代码审查 / 测试验证 / 方案与文档 / 数据分析 / 运维与其他 */
+  category?: string;
   /** 关联的 GitLab MR 链接与标题 */
   mrUrl?: string;
   mrTitle?: string;

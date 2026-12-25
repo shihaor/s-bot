@@ -1,10 +1,13 @@
 ﻿import type { Agent, Conversation, GroupWorkflow, Message, ModelInfo, WorkflowEdge, WorkflowNode } from '@sbot/shared';
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
-import { addMessage, addWorkflowStep, createWorkflowRun, getAgent, getModel, setWorkflowDone, updateWorkflowRun } from './repo.js';
+import { addAgentRun, addMessage, addWorkflowStep, createWorkflowRun, getAgent, getModel, setWorkflowDone, tasksForConversation, updateWorkflowRun, type AgentRunStep } from './repo.js';
 import { ensureSession, runAgent, workspaceDirFor } from './opencode.js';
 import { generateReply, type ModelConfig } from './runtime.js';
+import { pickModelFor, markModelFailure, isCooling, recordRouteEvent } from './router.js';
+import { withModelSlot } from './modelScheduler.js';
 import { retrieve } from './ragflow.js';
+import { inferTaskCategory, normalizeTaskCategory } from './taskCategory.js';
 
 export interface WorkflowStream {
   writeSSE: (event: { event: string; data: string }) => Promise<void>;
@@ -81,7 +84,7 @@ function parseVerdict(text: string): { verdict: 'pass' | 'changes' | null; clean
 
 function modelCfg(m: ModelInfo | null): ModelConfig | null {
   if (!m?.baseUrl || !m?.apiKey) return null;
-  return { baseUrl: m.baseUrl, apiKey: m.apiKey, model: m.model };
+  return { baseUrl: m.baseUrl, apiKey: m.apiKey, model: m.model, modelId: m.id, modelName: m.name };
 }
 
 export interface WorkflowRunInput {
@@ -157,10 +160,13 @@ export async function runWorkflow(input: WorkflowRunInput): Promise<{ produced: 
     if (!conv.members.some((m) => m.memberType === 'agent' && m.memberId === agent.id)) return null;
 
     const messageId = `tmp_${agent.id}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`;
-    const picked =
-      (conv.modelId ? getModel(conv.modelId) : null) ||
-      (agent.modelId ? getModel(agent.modelId) : null) ||
-      input.defaultModel;
+    const effStartedAt = Date.now();
+    const effTask = tasksForConversation(conv.id).slice().sort((a, b) => b.createdAt - a.createdAt)[0] ?? null;
+    const effCategory = effTask
+      ? normalizeTaskCategory(effTask.category, effTask.title, effTask.description, effTask.source ?? '')
+      : inferTaskCategory('', `${label} ${prompt}`.slice(0, 400));
+    const route = pickModelFor(agent, conv, prompt);
+    const picked = route.model ?? input.defaultModel;
 
     await stream.writeSSE({
       event: 'message.start',
@@ -185,11 +191,13 @@ export async function runWorkflow(input: WorkflowRunInput): Promise<{ produced: 
     let full = '';
     let failed = false;
     let usedOpencode = false;
+    let usedModelId: string | null = picked?.id ?? null;
     const tools: Array<{ type: 'tool'; toolId: string; name: string; detail: string; file?: string | null; status: string }> = [];
 
+    let opencodeFailedId = '';
     if (input.opencodeOn) {
       try {
-        const sess = await ensureSession(conv.id, agent);
+        const sess = await ensureSession(conv.id, agent, picked);
         usedOpencode = true;
         const promptText2 = [
           `你是${agent.name}，${agent.role}。`,
@@ -209,72 +217,121 @@ export async function runWorkflow(input: WorkflowRunInput): Promise<{ produced: 
             : '',
         ].filter(Boolean).join('\n');
 
-        for await (const ev of runAgent({ sessionId: sess.sessionId, prompt: promptText2, signal, autoApprove: agent?.tools?.shell === true })) {
-          if (input.aborted()) break;
-          if (ev.type === 'delta') {
-            full += ev.text;
-            await stream.writeSSE({ event: 'message.delta', data: JSON.stringify({ id: messageId, delta: ev.text }) });
-          } else if (ev.type === 'tool') {
-            const existing = tools.find((t) => t.toolId === ev.id);
-            if (existing) {
-              if (ev.name) existing.name = ev.name;
-              if (ev.detail) existing.detail = ev.detail;
-              if (ev.file) existing.file = ev.file;
-            } else {
-              tools.push({ type: 'tool', toolId: ev.id, name: ev.name, detail: ev.detail ?? '', file: ev.file ?? null, status: 'running' });
+        await withModelSlot(
+          { modelId: picked?.id ?? '', modelName: picked?.name ?? '执行引擎', kind: 'opencode', label: `${agent.name}${label ? ` · ${label}` : ''}`, conversationId: conv.id, agentId: agent.id },
+          async () => {
+            for await (const ev of runAgent({ sessionId: sess.sessionId, prompt: promptText2, signal, autoApprove: agent?.tools?.shell === true })) {
+              if (input.aborted()) break;
+              if (ev.type === 'delta') {
+                full += ev.text;
+                await stream.writeSSE({ event: 'message.delta', data: JSON.stringify({ id: messageId, delta: ev.text }) });
+              } else if (ev.type === 'tool') {
+                const existing = tools.find((t) => t.toolId === ev.id);
+                if (existing) {
+                  if (ev.name) existing.name = ev.name;
+                  if (ev.detail) existing.detail = ev.detail;
+                  if (ev.file) existing.file = ev.file;
+                } else {
+                  tools.push({ type: 'tool', toolId: ev.id, name: ev.name, detail: ev.detail ?? '', file: ev.file ?? null, status: 'running' });
+                }
+                await stream.writeSSE({ event: 'tool', data: JSON.stringify({ id: messageId, toolId: ev.id, name: ev.name, detail: ev.detail ?? '', file: ev.file ?? null, status: 'running' }) });
+              } else if (ev.type === 'tool-end') {
+                const existing = tools.find((t) => t.toolId === ev.id);
+                if (existing) existing.status = ev.ok ? 'ok' : 'failed';
+                await stream.writeSSE({ event: 'tool', data: JSON.stringify({ id: messageId, toolId: ev.id, status: ev.ok ? 'ok' : 'failed' }) });
+              } else if (ev.type === 'permission') {
+                await stream.writeSSE({
+                  event: 'permission.ask',
+                  data: JSON.stringify({ agentId: agent.id, messageId, requestID: ev.requestID, action: ev.action, resources: ev.resources }),
+                });
+              } else if (ev.type === 'form') {
+                await stream.writeSSE({
+                  event: 'form.ask',
+                  data: JSON.stringify({ agentId: agent.id, messageId, formID: ev.formID, title: ev.title, fields: ev.fields }),
+                });
+              } else if (ev.type === 'error') {
+                if (!full) {
+                  usedOpencode = false;
+                  if (picked?.id) { markModelFailure(picked.id); opencodeFailedId = picked.id; }
+                } else {
+                  failed = true;
+                }
+                break;
+              } else if (ev.type === 'done') {
+                break;
+              }
             }
-            await stream.writeSSE({ event: 'tool', data: JSON.stringify({ id: messageId, toolId: ev.id, name: ev.name, detail: ev.detail ?? '', file: ev.file ?? null, status: 'running' }) });
-          } else if (ev.type === 'tool-end') {
-            const existing = tools.find((t) => t.toolId === ev.id);
-            if (existing) existing.status = ev.ok ? 'ok' : 'failed';
-            await stream.writeSSE({ event: 'tool', data: JSON.stringify({ id: messageId, toolId: ev.id, status: ev.ok ? 'ok' : 'failed' }) });
-          } else if (ev.type === 'permission') {
-            await stream.writeSSE({
-              event: 'permission.ask',
-              data: JSON.stringify({ agentId: agent.id, messageId, requestID: ev.requestID, action: ev.action, resources: ev.resources }),
-            });
-          } else if (ev.type === 'form') {
-            await stream.writeSSE({
-              event: 'form.ask',
-              data: JSON.stringify({ agentId: agent.id, messageId, formID: ev.formID, title: ev.title, fields: ev.fields }),
-            });
-          } else if (ev.type === 'error') {
-            if (!full) usedOpencode = false;
-            else failed = true;
-            break;
-          } else if (ev.type === 'done') {
-            break;
-          }
-        }
+          },
+          { signal },
+        );
       } catch {
-        if (!full) usedOpencode = false;
-        else failed = true;
+        if (input.aborted()) {
+          /* 用户已中止，不再回退 */
+        } else if (!full) {
+          usedOpencode = false;
+          if (picked?.id) { markModelFailure(picked.id); opencodeFailedId = picked.id; }
+        } else {
+          failed = true;
+        }
       }
     }
 
     if (!usedOpencode) {
-      try {
-        for await (const delta of generateReply(
-          {
-            agentName: agent.name,
-            agentRole: agent.role,
-            systemPrompt: agent.systemPrompt,
-            skills: agent.skills,
-            history: input.history,
-            userText: `${text}${prior.length ? `\n\n【前面已经完成的内容】\n${priorText()}` : ''}${extraContext ? `\n\n${extraContext}` : ''}\n\n【这一步要做的事】${prompt}`,
-            modelConfig: modelCfg(picked),
-            references: citations.length
-              ? citations.map((c) => `[${c.n}] ${c.doc}：${c.text}`).join('\n')
-              : undefined,
-          },
-          modelCfg(picked),
-        )) {
+      const seen = new Set<string>(opencodeFailedId ? [opencodeFailedId] : []);
+      const raw = [...route.candidates, ...(picked ? [picked] : [])]
+        .filter((m) => m && !seen.has(m.id) && (seen.add(m.id), true));
+      const candidates = [
+        ...raw.filter((m) => !isCooling(m.id)),
+        ...raw.filter((m) => isCooling(m.id)),
+      ];
+      if (!candidates.length && picked) candidates.push(picked);
+      const userText = `${text}${prior.length ? `\n\n【前面已经完成的内容】\n${priorText()}` : ''}${extraContext ? `\n\n${extraContext}` : ''}\n\n【这一步要做的事】${prompt}`;
+      for (const cand of candidates) {
+        if (input.aborted()) break;
+        let chunk = '';
+        try {
+          for await (const delta of generateReply(
+            {
+              agentName: agent.name,
+              agentRole: agent.role,
+              systemPrompt: agent.systemPrompt,
+              skills: agent.skills,
+              history: input.history,
+              userText,
+              modelConfig: modelCfg(cand),
+              references: citations.length
+                ? citations.map((c) => `[${c.n}] ${c.doc}：${c.text}`).join('\n')
+                : undefined,
+              signal,
+            },
+            modelCfg(cand),
+          )) {
+            if (input.aborted()) break;
+            chunk += delta;
+            full += delta;
+            await stream.writeSSE({ event: 'message.delta', data: JSON.stringify({ id: messageId, delta }) });
+          }
+          failed = false;
+          usedModelId = cand.id;
+          if (cand.id !== picked?.id) {
+            recordRouteEvent({
+              kind: 'fallback',
+              agentId: agent.id,
+              agentName: agent.name,
+              conversationId: conv.id,
+              modelId: cand.id,
+              modelName: cand.name,
+              reason: `${picked?.name ?? '主模型'} 不可用，回退到 ${cand.name}`,
+              candidates: candidates.map((m) => m.id),
+            });
+          }
+          break;
+        } catch {
           if (input.aborted()) break;
-          full += delta;
-          await stream.writeSSE({ event: 'message.delta', data: JSON.stringify({ id: messageId, delta }) });
+          failed = true;
+          markModelFailure(cand.id);
+          if (chunk) break;
         }
-      } catch {
-        failed = true;
       }
     }
 
@@ -293,11 +350,35 @@ export async function runWorkflow(input: WorkflowRunInput): Promise<{ produced: 
       authorId: agent.id,
       role: 'assistant',
       text: full,
-      modelId: picked?.id ?? null,
+      modelId: usedModelId,
       status: failed ? 'error' : input.aborted() ? 'interrupted' : 'done',
       parts: parts.length ? parts : undefined,
     });
     produced.push(saved);
+    try {
+      const effEndedAt = Date.now();
+      const effSteps: AgentRunStep[] = [
+        { name: '需求理解', detail: `${label ? `节点「${label}」：` : ''}${prompt.slice(0, 140)}`, status: 'ok', at: effStartedAt },
+        ...(citations.length ? [{ name: '知识库检索', detail: `检索到 ${citations.length} 条资料`, status: 'ok' as const, at: effStartedAt, tool: ['kb_search'] }] : []),
+        ...(tools.length ? [{ name: '工具调用', detail: tools.map((t) => t.name).slice(0, 6).join('、'), status: (tools.some((t) => t.status === 'failed') ? 'warn' : 'ok') as 'warn' | 'ok', at: effEndedAt, tool: [...new Set(tools.map((t) => t.name))] }] : []),
+        { name: '输出结论', detail: `生成 ${full.length} 字回复${tools.length ? `，调用 ${tools.length} 次工具` : ''}`, status: (failed ? 'fail' : 'ok') as 'fail' | 'ok', at: effEndedAt, durMs: effEndedAt - effStartedAt },
+      ];
+      addAgentRun({
+        id: `ar_${effStartedAt.toString(36)}_${agent.id}_${Math.random().toString(36).slice(2, 6)}`,
+        conversationId: conv.id,
+        agentId: agent.id,
+        agentName: agent.name,
+        taskId: effTask?.id ?? null,
+        category: effCategory,
+        modelId: usedModelId ?? '',
+        status: failed ? 'error' : input.aborted() ? 'interrupted' : 'done',
+        startedAt: effStartedAt,
+        endedAt: effEndedAt,
+        durationMs: effEndedAt - effStartedAt,
+        steps: effSteps,
+        tools: [...new Set(tools.map((t) => t.name))],
+      });
+    } catch { /* ignore */ }
 
     await stream.writeSSE({
       event: 'message.end',

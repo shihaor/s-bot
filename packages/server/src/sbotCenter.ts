@@ -3,6 +3,7 @@ import { getSettings, getOrCreateInstanceId, listAgents, listTasks, getAgent, ge
 import { getLanIdentity } from './lan.js';
 import { readLocalSkills } from './opencode.js';
 import { latestMattermostSession } from './mattermostAuth.js';
+import { getEfficiencyReportData } from './efficiency.js';
 
 /**
  * 把本机 S-BOT 的信息上报给服务端（技术组件中心 /item/sbot/report）：
@@ -493,6 +494,111 @@ export async function registerCenterTask(input: RegisterCenterTaskInput): Promis
   return { projectId, projectTitle, taskId: String(tid), createdProject };
 }
 
+export interface ShareNoticeResult {
+  ok: boolean;
+  noticeId?: string;
+  title?: string;
+  error?: string;
+}
+
+export interface AgentNoticeAgent {
+  id: string;
+  name: string;
+  role: string;
+  color?: string;
+  initial?: string;
+  description?: string;
+  owner?: string;
+  modelId?: string | null;
+  skills?: string[];
+  kbIds?: string[];
+  tags?: string[];
+  group?: string;
+  tools?: { read?: boolean; web?: boolean; shell?: boolean };
+  version?: string;
+  systemPrompt?: string;
+}
+
+export interface AgentNoticeOptions {
+  event?: 'share' | 'version';
+  fromVersion?: string;
+  version?: string;
+  note?: string;
+  actor?: string;
+}
+
+/**
+ * 智能体共享 / 版本更新时发布一条通知公告：
+ * 中心把公告存为已发布状态，其他 S-BOT 客户端同步中心公告后会在消息中心看到「谁分享了智能体 / 谁更新了版本」以及详情。
+ */
+export async function publishAgentShareNotice(agent: AgentNoticeAgent, opts: AgentNoticeOptions = {}): Promise<ShareNoticeResult> {
+  const settings = getSettings();
+  const base = normalizeCenterBase(settings.sbotCenterUrl ?? '');
+  const identity = getLanIdentity();
+  const sharer = opts.actor || identity.name || 'S-BOT 用户';
+  const models = listModels();
+  const model = models.find((m) => m.id === agent.modelId);
+  const tools = Object.entries(agent.tools ?? {}).filter(([, on]) => on).map(([key]) => key);
+  const event = opts.event === 'version' ? 'version' : 'share';
+  const version = opts.version || agent.version || '1.0.0';
+  const payload = {
+    instanceId: getOrCreateInstanceId(),
+    terminalName: identity.name || sharer,
+    sharer,
+    event,
+    fromVersion: opts.fromVersion ?? '',
+    agentVersion: version,
+    note: opts.note ?? '',
+    actor: sharer,
+    agent: {
+      id: agent.id,
+      name: agent.name,
+      role: agent.role,
+      color: agent.color ?? '#5B8CFF',
+      initial: agent.initial ?? agent.name.slice(0, 1),
+      description: agent.description ?? '',
+      owner: agent.owner || sharer,
+      model: model?.name ?? model?.model ?? '',
+      group: agent.group ?? '',
+      version,
+      skills: agent.skills ?? [],
+      kbIds: agent.kbIds ?? [],
+      tags: agent.tags ?? [],
+      tools,
+      systemPrompt: String(agent.systemPrompt ?? '').slice(0, 800),
+    },
+  };
+  try {
+    const res = await fetch(`${base}/sbot/agent/share-notice`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(8_000),
+    });
+    const text = await res.text();
+    let json: any = null;
+    try { json = text ? JSON.parse(text) : null; } catch { json = null; }
+    if (!res.ok) return { ok: false, error: `发布共享公告失败 HTTP ${res.status}` };
+    if (!json) return { ok: false, error: '发布共享公告失败：中心返回非 JSON 响应' };
+    if (json.code !== undefined && json.code !== 0) {
+      return { ok: false, error: String(json.msg ?? json.message ?? `技术组件中心 code=${json.code}`) };
+    }
+    const data = json.data ?? {};
+    return {
+      ok: true,
+      noticeId: data.id !== undefined && data.id !== null ? String(data.id) : '',
+      title: String(data.title ?? ''),
+    };
+  } catch (e) {
+    return { ok: false, error: String((e as Error)?.message ?? e).slice(0, 200) };
+  }
+}
+
+/** 智能体更新版本时发布版本更新公告 */
+export function publishAgentVersionNotice(agent: AgentNoticeAgent, opts: AgentNoticeOptions = {}): Promise<ShareNoticeResult> {
+  return publishAgentShareNotice(agent, { ...opts, event: 'version' });
+}
+
 export async function reportToCenter(): Promise<ReportResult> {
   const settings = getSettings();
   const base = normalizeCenterBase(settings.sbotCenterUrl ?? '');
@@ -501,11 +607,14 @@ export async function reportToCenter(): Promise<ReportResult> {
   const models = listModels();
   const identity = getLanIdentity();
   const mmSession = latestMattermostSession();
+  const eff = getEfficiencyReportData('30d');
+  const briefById = new Map(eff.briefs.map((b) => [b.id, b]));
 
   const agents = listAgents()
     .filter((a) => a.shared === true)
     .map((a) => {
       const model = models.find((m) => m.id === a.modelId);
+      const brief = briefById.get(a.id);
       return {
         id: a.id,
         name: a.name,
@@ -517,6 +626,11 @@ export async function reportToCenter(): Promise<ReportResult> {
         modelId: a.modelId,
         model: model?.name ?? model?.model ?? '',
         visibility: a.visibility,
+        version: a.version || '1.0.0',
+        owner: a.owner || a.originOwner || '',
+        originAgentId: a.originAgentId ?? '',
+        originInstanceId: a.originInstanceId ?? '',
+        originOwner: a.originOwner ?? '',
         tools: Object.entries(a.tools ?? {})
           .filter(([, on]) => on)
           .map(([key]) => key),
@@ -524,6 +638,7 @@ export async function reportToCenter(): Promise<ReportResult> {
         kbIds: a.kbIds ?? [],
         group: a.group ?? '',
         tags: a.tags ?? [],
+        efficiency: brief ?? null,
       };
     });
 
@@ -531,19 +646,7 @@ export async function reportToCenter(): Promise<ReportResult> {
     .filter((s) => sharedSkills.has(s.id))
     .map((s) => ({ id: s.id, name: s.name, description: s.description, content: s.content }));
 
-  const tasks = listTasks().map((t) => {
-    const assignee = t.assigneeId ? getAgent(t.assigneeId)?.name ?? '' : '';
-    const conv = t.conversationId ? getConversation(t.conversationId)?.title ?? '' : '';
-    return {
-      id: t.id,
-      title: t.title,
-      status: t.status,
-      priority: t.priority,
-      assignee,
-      conversation: conv,
-      createdAt: t.createdAt,
-    };
-  });
+  const tasks = eff.tasks;
 
   const payload = {
     instanceId: getOrCreateInstanceId(),

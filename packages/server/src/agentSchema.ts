@@ -19,6 +19,10 @@ export interface AgentManifest {
     color?: string;
     initial?: string;
   };
+  /** System Prompt（核心提示词，纳入版本快照） */
+  prompt: {
+    system: string;
+  };
   capabilities: {
     skills?: string[];
     tools?: { read?: boolean; web?: boolean; shell?: boolean };
@@ -61,12 +65,17 @@ export const EMPTY_MANIFEST: AgentManifest = {
   kind: 'sbot-agent',
   schemaVersion: 1,
   basic: { name: '', role: '', description: '', version: '1.0.0', owner: '' },
+  prompt: { system: '' },
   capabilities: { skills: [], tools: { read: true, web: false, shell: false }, kbIds: [], model: { mode: 'bound', modelId: null } },
   constraints: { allowed: [], denied: [], permissionScope: '' },
   input: { taskTypes: [], projects: [], context: [], acceptance: [] },
   output: { report: true, code: false, tests: false, citations: true, template: '' },
   metrics: {},
 };
+
+export function normalizeAgentManifest(raw: any): AgentManifest {
+  return normalize(raw);
+}
 
 function normalize(raw: any): AgentManifest {
   const cap = raw?.capabilities ?? {};
@@ -82,6 +91,9 @@ function normalize(raw: any): AgentManifest {
       owner: str(raw?.basic?.owner),
       color: str(raw?.basic?.color) || undefined,
       initial: str(raw?.basic?.initial) || undefined,
+    },
+    prompt: {
+      system: str(raw?.prompt?.system ?? raw?.basic?.systemPrompt ?? raw?.systemPrompt),
     },
     capabilities: {
       skills: arr(cap.skills),
@@ -143,29 +155,36 @@ export function manifestToYaml(manifest: AgentManifest): string {
 
 /** 从现有智能体字段生成结构化定义（兼容老数据） */
 export function manifestFromAgent(agent: {
-  name: string; role: string; description?: string; color?: string; initial?: string;
+  name: string; role: string; description?: string; color?: string; initial?: string; systemPrompt?: string;
   skills?: string[]; tools?: { read?: boolean; web?: boolean; shell?: boolean }; kbIds?: string[];
   modelId?: string | null; routeMode?: 'bound' | 'auto'; version?: string; owner?: string;
   manifest?: AgentManifest | null;
 }): AgentManifest {
-  if (agent.manifest) return agent.manifest;
-  const base = EMPTY_MANIFEST;
+  const stored = agent.manifest ? normalize(agent.manifest) : null;
+  const base = stored ?? EMPTY_MANIFEST;
+  const tools = agent.tools ?? base.capabilities.tools ?? {};
+  // 基础信息和能力以 agents 表当前字段为准（编辑表单改的是这些列），
+  // 约束 / 输入输出 / 评价标准来自结构化定义；systemPrompt 也以当前值为准。
   return {
     ...base,
     basic: {
-      name: agent.name,
-      role: agent.role,
-      description: agent.description ?? '',
-      version: agent.version ?? '1.0.0',
-      owner: agent.owner ?? '',
-      color: agent.color,
-      initial: agent.initial,
+      name: typeof agent.name === 'string' && agent.name ? agent.name : base.basic.name,
+      role: typeof agent.role === 'string' && agent.role ? agent.role : base.basic.role,
+      description: typeof agent.description === 'string' ? agent.description : base.basic.description,
+      version: typeof agent.version === 'string' && agent.version ? agent.version : base.basic.version,
+      owner: typeof agent.owner === 'string' ? agent.owner : base.basic.owner,
+      color: agent.color ?? base.basic.color,
+      initial: agent.initial ?? base.basic.initial,
     },
+    prompt: { system: typeof agent.systemPrompt === 'string' ? agent.systemPrompt : base.prompt.system },
     capabilities: {
-      skills: agent.skills ?? [],
-      tools: agent.tools ?? { read: true, web: false, shell: false },
-      kbIds: agent.kbIds ?? [],
-      model: { mode: agent.routeMode === 'auto' ? 'auto' : 'bound', modelId: agent.modelId ?? null },
+      skills: agent.skills ?? base.capabilities.skills ?? [],
+      tools: { read: tools.read !== false, web: tools.web === true, shell: tools.shell === true },
+      kbIds: agent.kbIds ?? base.capabilities.kbIds ?? [],
+      model: {
+        mode: agent.routeMode === 'auto' ? 'auto' : 'bound',
+        modelId: agent.modelId !== undefined ? agent.modelId : (base.capabilities.model?.modelId ?? null),
+      },
     },
   };
 }

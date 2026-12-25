@@ -179,6 +179,7 @@ ensureColumn('conversations', 'p2p_peers', "p2p_peers TEXT NOT NULL DEFAULT '[]'
 ensureColumn('conversations', 'workspace_dir', "workspace_dir TEXT NOT NULL DEFAULT ''");
 ensureColumn('conversations', 'permission_mode', "permission_mode TEXT NOT NULL DEFAULT 'supervised'");
 ensureColumn('conversations', 'max_humans', 'max_humans INTEGER NOT NULL DEFAULT 10');
+ensureColumn('humans', 'avatar', "avatar TEXT NOT NULL DEFAULT ''");
 /** 模型的能力画像（JSON：标签、上下文长度、测评结果）和价格（每百万 token 美元） */
 ensureColumn('models', 'meta', "meta TEXT NOT NULL DEFAULT '{}'");
 ensureColumn('models', 'input_price', 'input_price REAL NOT NULL DEFAULT 0');
@@ -189,6 +190,10 @@ ensureColumn('agents', 'route_mode', "route_mode TEXT NOT NULL DEFAULT 'bound'")
 ensureColumn('agents', 'manifest', "manifest TEXT NOT NULL DEFAULT ''");
 ensureColumn('agents', 'agent_version', "agent_version TEXT NOT NULL DEFAULT '1.0.0'");
 ensureColumn('agents', 'owner', "owner TEXT NOT NULL DEFAULT ''");
+/** 同步/导入自其他终端的智能体原始归属（中心端按原始归属去重，不重复计数） */
+ensureColumn('agents', 'origin_agent_id', "origin_agent_id TEXT NOT NULL DEFAULT ''");
+ensureColumn('agents', 'origin_instance_id', "origin_instance_id TEXT NOT NULL DEFAULT ''");
+ensureColumn('agents', 'origin_owner', "origin_owner TEXT NOT NULL DEFAULT ''");
 
 db.exec(`
 CREATE TABLE IF NOT EXISTS gitlab_links (
@@ -217,6 +222,27 @@ ensureColumn('gitlab_messages', 'external_id', "external_id TEXT NOT NULL DEFAUL
 ensureColumn('gitlab_messages', 'result', "result TEXT NOT NULL DEFAULT ''");
 ensureColumn('gitlab_messages', 'meta', "meta TEXT NOT NULL DEFAULT '{}'");
 
+db.exec(`
+CREATE TABLE IF NOT EXISTS center_notices (
+  id TEXT PRIMARY KEY,
+  external_id TEXT NOT NULL DEFAULT '',
+  title TEXT NOT NULL DEFAULT '',
+  body TEXT NOT NULL DEFAULT '',
+  author TEXT NOT NULL DEFAULT '',
+  publish_time INTEGER NOT NULL DEFAULT 0,
+  create_time INTEGER NOT NULL DEFAULT 0,
+  top INTEGER NOT NULL DEFAULT 0,
+  view_nums INTEGER NOT NULL DEFAULT 0,
+  batter_nums INTEGER NOT NULL DEFAULT 0,
+  unread INTEGER NOT NULL DEFAULT 0,
+  hidden INTEGER NOT NULL DEFAULT 0,
+  first_seen_at INTEGER NOT NULL DEFAULT 0,
+  updated_at INTEGER NOT NULL DEFAULT 0,
+  meta TEXT NOT NULL DEFAULT '{}'
+);
+CREATE INDEX IF NOT EXISTS idx_center_notices_visible ON center_notices(hidden, top, publish_time);
+`);
+
 ensureColumn('tasks', 'mr_url', "mr_url TEXT NOT NULL DEFAULT ''");
 ensureColumn('tasks', 'mr_title', "mr_title TEXT NOT NULL DEFAULT ''");
 ensureColumn('tasks', 'due_date', 'due_date INTEGER');
@@ -225,7 +251,39 @@ ensureColumn('tasks', 'project_title', "project_title TEXT NOT NULL DEFAULT ''")
 ensureColumn('tasks', 'center_task_id', 'center_task_id TEXT');
 ensureColumn('tasks', 'center_task_url', "center_task_url TEXT NOT NULL DEFAULT ''");
 ensureColumn('tasks', 'source', "source TEXT NOT NULL DEFAULT 'manual'");
+ensureColumn('tasks', 'category', "category TEXT NOT NULL DEFAULT ''");
 ensureColumn('tasks', 'pinned', 'pinned INTEGER NOT NULL DEFAULT 0');
+db.exec(`
+CREATE TABLE IF NOT EXISTS agent_runs (
+  id TEXT PRIMARY KEY,
+  conversation_id TEXT NOT NULL DEFAULT '',
+  agent_id TEXT NOT NULL DEFAULT '',
+  agent_name TEXT NOT NULL DEFAULT '',
+  task_id TEXT,
+  category TEXT NOT NULL DEFAULT '',
+  model_id TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'done',
+  started_at INTEGER NOT NULL,
+  ended_at INTEGER NOT NULL DEFAULT 0,
+  duration_ms INTEGER NOT NULL DEFAULT 0,
+  steps TEXT NOT NULL DEFAULT '[]',
+  tools TEXT NOT NULL DEFAULT '[]',
+  error TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_agent_runs_agent ON agent_runs(agent_id, started_at);
+CREATE INDEX IF NOT EXISTS idx_agent_runs_conv ON agent_runs(conversation_id, started_at);
+CREATE TABLE IF NOT EXISTS agent_evaluations (
+  agent_id TEXT PRIMARY KEY,
+  scores TEXT NOT NULL DEFAULT '{}',
+  composite REAL NOT NULL DEFAULT 0,
+  status TEXT NOT NULL DEFAULT '',
+  suggestions TEXT NOT NULL DEFAULT '[]',
+  analyzed_at INTEGER NOT NULL DEFAULT 0,
+  analyzer TEXT NOT NULL DEFAULT '',
+  updated_at INTEGER NOT NULL DEFAULT 0
+);
+`);
 ensureColumn('tasks', 'snoozed_until', 'snoozed_until INTEGER');
 ensureColumn('tasks', 'archived_at', 'archived_at INTEGER');
 ensureColumn('tasks', 'parent_task_id', 'parent_task_id TEXT');
@@ -260,6 +318,80 @@ CREATE TABLE IF NOT EXISTS agent_versions (
   created_at INTEGER NOT NULL
 );
 `);
+/* 版本治理：完整配置快照 / 哈希 / 父版本 / 生命周期状态 / 创建来源 */
+ensureColumn('agent_versions', 'config_hash', "config_hash TEXT NOT NULL DEFAULT ''");
+ensureColumn('agent_versions', 'config_json', "config_json TEXT NOT NULL DEFAULT ''");
+ensureColumn('agent_versions', 'parent_version_id', "parent_version_id TEXT NOT NULL DEFAULT ''");
+ensureColumn('agent_versions', 'status', "status TEXT NOT NULL DEFAULT 'released'");
+ensureColumn('agent_versions', 'source', "source TEXT NOT NULL DEFAULT 'manual'");
+
+db.exec(`
+CREATE TABLE IF NOT EXISTS agent_releases (
+  id TEXT PRIMARY KEY,
+  agent_id TEXT NOT NULL,
+  version_id TEXT NOT NULL,
+  from_version_id TEXT NOT NULL DEFAULT '',
+  action TEXT NOT NULL DEFAULT 'release',
+  actor TEXT NOT NULL DEFAULT '',
+  reason TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_agent_releases ON agent_releases(agent_id, created_at);
+
+CREATE TABLE IF NOT EXISTS agent_feedback (
+  id TEXT PRIMARY KEY,
+  agent_id TEXT NOT NULL,
+  rating TEXT NOT NULL,
+  note TEXT NOT NULL DEFAULT '',
+  source TEXT NOT NULL DEFAULT 'user',
+  conversation_id TEXT NOT NULL DEFAULT '',
+  message_id TEXT NOT NULL DEFAULT '',
+  task_id TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_agent_feedback ON agent_feedback(agent_id, created_at);
+
+CREATE TABLE IF NOT EXISTS optimization_tasks (
+  id TEXT PRIMARY KEY,
+  agent_id TEXT NOT NULL,
+  base_version_id TEXT NOT NULL DEFAULT '',
+  diagnosis TEXT NOT NULL DEFAULT '{}',
+  objective TEXT NOT NULL DEFAULT '{}',
+  status TEXT NOT NULL DEFAULT 'running',
+  error TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL,
+  finished_at INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS optimization_proposals (
+  id TEXT PRIMARY KEY,
+  task_id TEXT NOT NULL,
+  agent_id TEXT NOT NULL,
+  candidate_version_id TEXT NOT NULL DEFAULT '',
+  summary TEXT NOT NULL DEFAULT '',
+  diagnosis TEXT NOT NULL DEFAULT '{}',
+  changes TEXT NOT NULL DEFAULT '[]',
+  reasoning TEXT NOT NULL DEFAULT '',
+  expected_effect TEXT NOT NULL DEFAULT '{}',
+  risk_assessment TEXT NOT NULL DEFAULT '{}',
+  test_cases TEXT NOT NULL DEFAULT '[]',
+  status TEXT NOT NULL DEFAULT 'pending',
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_optimization_proposals ON optimization_proposals(agent_id, created_at);
+`);
+
+/** 旧版本记录：每个智能体只保留最新一条为 released，其余归档 */
+try {
+  db.exec(`
+    UPDATE agent_versions SET status = 'archived'
+     WHERE status = 'released' AND EXISTS (
+       SELECT 1 FROM agent_versions newer
+        WHERE newer.agent_id = agent_versions.agent_id
+          AND (newer.created_at > agent_versions.created_at OR (newer.created_at = agent_versions.created_at AND newer.id > agent_versions.id))
+     )
+  `);
+} catch { /* ignore */ }
 
 db.exec(`
 CREATE TABLE IF NOT EXISTS usage_events (

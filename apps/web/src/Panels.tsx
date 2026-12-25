@@ -894,6 +894,8 @@ export interface LocalProfile {
   role: string;
   color: string;
   initial: string;
+  /** 自定义头像（压缩后的 data URL），为空则显示首字头像 */
+  avatar?: string;
   status: 'online' | 'busy' | 'away';
   /** Mattermost 单点登录账号（有值表示当前通过 SSO 登录） */
   sso?: string;
@@ -914,8 +916,52 @@ export function LoginDialog({
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState<LocalProfile>(profile);
   const [error, setError] = useState('');
+  const avatarInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => { setDraft(profile); }, [profile]);
+
+  /** 选头像图片：居中裁剪成正方形并缩放到 160px，压成 JPEG/PNG data URL，避免图片过大 */
+  function pickAvatar(file: File) {
+    if (!file.type.startsWith('image/')) {
+      setError('请选择图片文件（png / jpg / webp 等）');
+      return;
+    }
+    if (file.size > 12 * 1024 * 1024) {
+      setError('图片不要超过 12MB');
+      return;
+    }
+    const reader = new FileReader();
+    reader.onerror = () => setError('读取图片失败');
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = () => setError('无法解析这张图片');
+      img.onload = () => {
+        try {
+          const size = 160;
+          const canvas = document.createElement('canvas');
+          canvas.width = size;
+          canvas.height = size;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) { setError('浏览器不支持图片裁剪'); return; }
+          const side = Math.min(img.width, img.height);
+          const sx = (img.width - side) / 2;
+          const sy = (img.height - side) / 2;
+          ctx.drawImage(img, sx, sy, side, side, 0, 0, size, size);
+          const dataUrl = file.type === 'image/png' ? canvas.toDataURL('image/png') : canvas.toDataURL('image/jpeg', 0.86);
+          if (dataUrl.length > 300_000) {
+            setDraft((d) => ({ ...d, avatar: canvas.toDataURL('image/jpeg', 0.7) }));
+          } else {
+            setDraft((d) => ({ ...d, avatar: dataUrl }));
+          }
+          setError('');
+        } catch {
+          setError('处理图片失败，换一张试试');
+        }
+      };
+      img.src = String(reader.result || '');
+    };
+    reader.readAsDataURL(file);
+  }
 
   function saveProfile() {
     const name = draft.name.trim();
@@ -928,6 +974,7 @@ export function LoginDialog({
       name,
       role: draft.role.trim(),
       initial: name.slice(0, 1) || '未',
+      avatar: draft.avatar || undefined,
     });
     setEditing(false);
     setError('');
@@ -946,7 +993,9 @@ export function LoginDialog({
             <>
               <div className="profile-hero">
                 <div className="profile-avatar" style={{ background: `${profile.color}22`, borderColor: profile.color, color: profile.color }}>
-                  {profile.initial || profile.name.slice(0, 1)}
+                  {profile.avatar
+                    ? <img className="profile-avatar-img" src={profile.avatar} alt="" />
+                    : (profile.initial || profile.name.slice(0, 1))}
                   {profile.status === 'online' && <span className="human-online" />}
                 </div>
                 <div className="profile-meta">
@@ -970,6 +1019,38 @@ export function LoginDialog({
             </>
           ) : (
             <div className="profile-edit">
+              <div className="profile-avatar-edit">
+                <div className="profile-avatar profile-avatar-preview" style={{ background: `${draft.color}22`, borderColor: draft.color, color: draft.color }}>
+                  {draft.avatar
+                    ? <img className="profile-avatar-img" src={draft.avatar} alt="" />
+                    : (draft.name.trim().slice(0, 1) || '未')}
+                </div>
+                <div className="profile-avatar-tools">
+                  <div className="profile-avatar-title">我的头像</div>
+                  <div className="profile-avatar-desc">支持 jpg / png / webp，自动裁剪为正方形并压缩保存。</div>
+                  <div className="profile-avatar-btns">
+                    <input
+                      ref={avatarInputRef}
+                      type="file"
+                      accept="image/*"
+                      style={{ display: 'none' }}
+                      onChange={(e) => {
+                        const f = e.target.files?.[0];
+                        if (f) pickAvatar(f);
+                        e.target.value = '';
+                      }}
+                    />
+                    <button className="btn" type="button" onClick={() => avatarInputRef.current?.click()}>
+                      更换头像
+                    </button>
+                    {draft.avatar && (
+                      <button className="btn" type="button" onClick={() => setDraft({ ...draft, avatar: undefined })}>
+                        恢复默认头像
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
               <div className="two">
                 <label className="field"><span>名字</span>
                   <input className="input" value={draft.name} onChange={(e) => setDraft({ ...draft, name: e.target.value })} placeholder="你的名字" />
@@ -1966,6 +2047,8 @@ export interface UpdateInfo {
   notes?: string;
   url?: string;
   size?: number;
+  minVersion?: string;
+  belowMin?: boolean;
   error?: string;
 }
 
@@ -2036,6 +2119,11 @@ export function UpdateDialog({ info, onClose }: { info: UpdateInfo; onClose: () 
           </p>
         </div>
         <div className="sheet-body">
+          {info.belowMin && (
+            <p className="update-warn">
+              当前版本 v{info.current} 已低于最低支持版本 v{info.minVersion}，请尽快升级，否则部分功能可能不兼容。
+            </p>
+          )}
           <div className="update-notes">
             <Markdown text={info.notes || '这一版没有写更新说明。'} />
           </div>

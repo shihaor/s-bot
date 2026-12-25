@@ -29,6 +29,8 @@ import {
   type MattermostChannel,
   fetchModels,
   fetchModelIds,
+  fetchModelServiceStatus,
+  type ModelServiceStatus,
   fetchOpencodeModels,
   fetchOpencodeStatus,
   fetchSettings,
@@ -227,6 +229,11 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
   const [jmeterJavaHome, setJmeterJavaHome] = useState('');
   const [jmeterBusy, setJmeterBusy] = useState(false);
   const [jmeterCheck, setJmeterCheck] = useState<JmeterCheckResult | null>(null);
+  /* ---- 模型服务并发与路由 ---- */
+  const [modelMaxConc, setModelMaxConc] = useState('4');
+  const [modelPerConc, setModelPerConc] = useState('2');
+  const [modelSchedStatus, setModelSchedStatus] = useState<ModelServiceStatus | null>(null);
+  const [modelSchedBusy, setModelSchedBusy] = useState(false);
   /* ---- 配置项搜索 ---- */
   const [settingQuery, setSettingQuery] = useState('');
   const settingsPaneRef = useRef<HTMLDivElement>(null);
@@ -234,7 +241,7 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
   /* ---- 软件更新（详细内容在右上角弹窗里，这里只保留版本号和手动检查） ---- */
   const [appVersion, setAppVersion] = useState('');
   const [updateBusy, setUpdateBusy] = useState(false);
-  const [updateInfo, setUpdateInfo] = useState<{ latest?: string; hasUpdate?: boolean; error?: string } | null>(null);
+  const [updateInfo, setUpdateInfo] = useState<{ latest?: string; hasUpdate?: boolean; minVersion?: string; belowMin?: boolean; error?: string } | null>(null);
 
   useEffect(() => {
     const sbot = (window as unknown as { sbot?: any }).sbot;
@@ -277,6 +284,39 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
       onToast(String(e));
     }
   }
+
+  async function refreshSchedulerStatus(showError = false) {
+    try {
+      setModelSchedStatus(await fetchModelServiceStatus());
+    } catch (e) {
+      if (showError) onToast(String(e));
+    }
+  }
+
+  async function saveModelScheduler() {
+    setModelSchedBusy(true);
+    try {
+      await patchSettings({
+        modelMaxConcurrency: Math.min(32, Math.max(1, Math.round(Number(modelMaxConc) || 4))),
+        modelPerModelConcurrency: Math.min(16, Math.max(1, Math.round(Number(modelPerConc) || 2))),
+      });
+      await refreshSchedulerStatus();
+      onToast('模型并发设置已保存');
+    } catch (e) {
+      onToast(String((e as Error)?.message ?? e));
+    } finally {
+      setModelSchedBusy(false);
+    }
+  }
+
+  useEffect(() => {
+    void refreshSchedulerStatus();
+    const timer = window.setInterval(() => {
+      if (!document.hidden) void refreshSchedulerStatus();
+    }, 4000);
+    return () => window.clearInterval(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   async function loadImportables(showToast = false) {
     try {
@@ -384,6 +424,8 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
       setJmeterEnabled(s.jmeterEnabled === true);
       setJmeterPath(s.jmeterPath ?? '');
       setJmeterJavaHome(s.jmeterJavaHome ?? '');
+      setModelMaxConc(String(s.modelMaxConcurrency ?? 4));
+      setModelPerConc(String(s.modelPerModelConcurrency ?? 2));
       setOcStatus(oc);
       void fetchSbotReportStatus().then(setSbotStatus).catch(() => { /* ignore */ });
     } catch (e) {
@@ -885,7 +927,9 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
         </div>
         {updateInfo?.hasUpdate && (
           <p className="sub" style={{ margin: '8px 0 0' }}>
-            有新版本时，右上角会出现「有新版本」入口，点开即可查看更新内容并下载安装。
+            {updateInfo.belowMin
+              ? `当前版本已低于最低支持版本 v${updateInfo.minVersion}，请尽快升级；启动和定时检查也会弹出升级提示。`
+              : '有新版本时，右上角会出现醒目入口并自动弹出提示，点开即可查看更新内容并下载安装。'}
           </p>
         )}
         {updateInfo?.error && (
@@ -993,6 +1037,77 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
               <button className="mini danger" title="删除" onClick={() => onConfirm({ title: '删除模型', message: `删除模型「${m.name}」？`, danger: true, onConfirm: () => { void (async () => { await deleteModel(m.id); await refresh(); onSaved(); onToast('模型已删除'); })(); } })}>×</button>
             </div>
           ))}
+        </div>
+
+        <div className="model-sched-box">
+          <div className="model-sched-head">
+            <div>
+              <b>并发与路由</b>
+              <span>主对话、辅助调用和执行引擎统一排队；按全局/单模型并发上限调度。</span>
+            </div>
+            <span className={`model-sched-chip${modelSchedStatus && modelSchedStatus.queued > 0 ? ' warn' : ''}`}>
+              {modelSchedStatus ? `运行中 ${modelSchedStatus.running} · 排队 ${modelSchedStatus.queued}` : '状态读取中…'}
+            </span>
+          </div>
+          <div className="model-sched-form">
+            <label className="field">
+              <span>全局最大并发（1-32）</span>
+              <input
+                className="input"
+                type="number"
+                min={1}
+                max={32}
+                value={modelMaxConc}
+                onChange={(e) => setModelMaxConc(e.target.value)}
+              />
+            </label>
+            <label className="field">
+              <span>单模型最大并发（1-16）</span>
+              <input
+                className="input"
+                type="number"
+                min={1}
+                max={16}
+                value={modelPerConc}
+                onChange={(e) => setModelPerConc(e.target.value)}
+              />
+            </label>
+            <button className="btn primary" disabled={modelSchedBusy} onClick={() => void saveModelScheduler()}>
+              {modelSchedBusy ? '保存中…' : '保存并发设置'}
+            </button>
+            <button className="btn" onClick={() => void refreshSchedulerStatus(true)}>刷新状态</button>
+          </div>
+          <div className="model-sched-info">
+            <div className="model-sched-route">
+              <span>当前路由</span>
+              {modelSchedStatus?.lastRoute ? (
+                <>
+                  <b>{modelSchedStatus.lastRoute.agentName || '系统'} → {modelSchedStatus.lastRoute.modelName || modelSchedStatus.lastRoute.modelId}</b>
+                  <em title={modelSchedStatus.lastRoute.reason}>{modelSchedStatus.lastRoute.reason}</em>
+                </>
+              ) : (
+                <b>暂无路由记录</b>
+              )}
+            </div>
+            {modelSchedStatus && modelSchedStatus.cooling.length > 0 && (
+              <div className="model-sched-cooling">
+                <span>冷却中</span>
+                {modelSchedStatus.cooling.map((c) => (
+                  <em key={c.modelId}>{c.modelName}（剩 {Math.max(1, Math.ceil(c.remainingMs / 60000))} 分钟）</em>
+                ))}
+              </div>
+            )}
+            {modelSchedStatus && (modelSchedStatus.active.length > 0 || modelSchedStatus.waiting.length > 0) && (
+              <div className="model-sched-lines">
+                {modelSchedStatus.active.slice(0, 4).map((t) => (
+                  <span key={t.id} className="msl active">运行：{t.modelName} · {t.kind}{t.label ? ` · ${t.label}` : ''}</span>
+                ))}
+                {modelSchedStatus.waiting.slice(0, 4).map((w) => (
+                  <span key={w.id} className="msl wait">排队：{w.modelName} · {w.label || w.kind}（{Math.max(1, Math.round(w.waitedMs / 1000))}s）</span>
+                ))}
+              </div>
+            )}
+          </div>
         </div>
 
         <div className="oc-models">

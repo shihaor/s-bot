@@ -14,6 +14,7 @@ import { kbMcpConfig } from './kbMcp.js';
 import { mattermostMcpConfig } from './mattermostMcp.js';
 import { jmeterMcpConfig } from './jmeterMcp.js';
 import { ensureGitBaseline } from './workspace.js';
+import { withModelSlot } from './modelScheduler.js';
 
 const isWin = process.platform === 'win32';
 const exeName = isWin ? 'opencode.exe' : 'opencode';
@@ -66,6 +67,8 @@ let binCache: { bin: string; version: string } | null | undefined;
 let starting: Promise<boolean> | null = null;
 /** 只用来让 opencode 加载 skill 的作用域，第一次列技能时创建 */
 let inventorySessionId: string | null = null;
+/** 每个 opencode 会话最近一次显式切换到的 S-BOT 模型 ID，避免重复切换 */
+const sessionModelIds = new Map<string, string>();
 
 function pathCandidates(): string[] {
   const list: string[] = [];
@@ -445,8 +448,8 @@ export function readLocalSkills(): Array<{ id: string; name: string; description
   return out;
 }
 
-/** 把 S-BOT 里的模型全部写进 sidecar 的 opencode 配置：同一个 baseUrl 一个 provider */
-function providerConfigFor(models: ModelInfo[], preferred: ModelInfo | null) {
+/** 把 S-BOT 里的模型全部写进 sidecar 的 opencode 配置：同一个 baseUrl 一个 provider（providerID 按 baseUrl 稳定分配） */
+function providerConfigFor(models: ModelInfo[]) {
   const buckets = new Map<string, { baseUrl: string; apiKey: string; models: Record<string, { name: string }> }>();
   for (const m of models) {
     const baseUrl = m.baseUrl.trim();
@@ -461,12 +464,7 @@ function providerConfigFor(models: ModelInfo[], preferred: ModelInfo | null) {
     bucket.models[m.model] = { name: m.name };
   }
 
-  const preferredKey = preferred?.baseUrl.trim().replace(/\/+$/, '');
-  const entries = [...buckets.entries()].sort((a, b) => {
-    if (a[0] === preferredKey) return -1;
-    if (b[0] === preferredKey) return 1;
-    return a[0].localeCompare(b[0]);
-  });
+  const entries = [...buckets.entries()].sort((a, b) => a[0].localeCompare(b[0]));
 
   const providers: Record<string, any> = {};
   const providerIdByUrl = new Map<string, string>();
@@ -482,6 +480,24 @@ function providerConfigFor(models: ModelInfo[], preferred: ModelInfo | null) {
   });
 
   return { providers, providerIdByUrl };
+}
+
+/** 计算某个 S-BOT 模型在 opencode 配置里的 providerID/modelID（用于按会话显式切换模型） */
+export function providerRefForModel(model: ModelInfo | null | undefined): { providerID: string; id: string } | null {
+  if (!model) return null;
+  if (model.baseUrl === 'opencode://') {
+    const raw = String(model.model ?? '').trim();
+    const slash = raw.indexOf('/');
+    if (slash > 0 && slash < raw.length - 1) {
+      return { providerID: raw.slice(0, slash), id: raw.slice(slash + 1) };
+    }
+    return null;
+  }
+  const key = model.baseUrl.trim().replace(/\/+$/, '');
+  if (!key) return null;
+  const { providerIdByUrl } = providerConfigFor(listModels());
+  const providerID = providerIdByUrl.get(key);
+  return providerID ? { providerID, id: model.model } : null;
 }
 
 export function configFilePath(): string {
@@ -582,6 +598,7 @@ export function restartSidecar(): void {
   starting = null;
   forgetSidecar();
   inventorySessionId = null;
+  sessionModelIds.clear();
 }
 
 function writeConfig(preferred?: ModelInfo | null) {
@@ -602,7 +619,7 @@ function writeConfig(preferred?: ModelInfo | null) {
     ?? getDefaultModel()
     ?? allModels[0]
     ?? null;
-  const { providers, providerIdByUrl } = providerConfigFor(allModels, def);
+  const { providers, providerIdByUrl } = providerConfigFor(allModels);
 
   if (def?.baseUrl === 'opencode://') {
     // 用 opencode 内置模型（如免费 zen）：直接引用 providerID/modelID，opencode 自己管鉴权
@@ -1004,6 +1021,7 @@ export async function ensureStarted(model?: ModelInfo | null): Promise<boolean> 
       client = null;
       pumpStarted = false;
       inventorySessionId = null;
+      sessionModelIds.clear();
       forgetSidecar();
     });
 
@@ -1125,27 +1143,49 @@ export async function ensureSession(conversationId: string, agent: Agent, prefer
   // 否则每条消息都会新开会话，上一轮给的方案/结论就丢了。
   const sameDir = !!existing && existsSync(existing.workspace)
     && (!bound || resolve(existing.workspace).toLowerCase() === resolve(bound).toLowerCase());
+  let sessionId: string;
+  let workspaceOut: string;
+  let created = false;
   if (existing && sameDir) {
-    return { sessionId: existing.sessionId, workspace: existing.workspace };
+    sessionId = existing.sessionId;
+    workspaceOut = existing.workspace;
+  } else {
+    const session = await client.session.create({
+      location: { directory: workspace },
+      title: `${agent.name} · ${conversationId}`,
+    });
+    saveAgentSession({
+      conversationId,
+      agentId: agent.id,
+      sessionId: session.id,
+      workspace,
+    });
+    sessionId = session.id;
+    workspaceOut = workspace;
+    created = true;
+    sessionModelIds.delete(sessionId);
   }
 
-  // 新会话按路由结果选模型：引擎的模型是配置级的，只在开会话前写一次，
-  // 已有会话保持原来的模型，避免中途换模型把上下文搞乱。
+  // 路由对齐：opencode 会话支持显式切换模型（session.switchModel）。
+  // 每次拿到路由结果后，把当前会话切到该模型（已切过则跳过），避免「界面显示新模型、实际还在用旧模型」。
   if (preferred) {
-    try { writeConfig(preferred); } catch { /* ignore */ }
+    const ref = providerRefForModel(preferred);
+    if (ref && sessionModelIds.get(sessionId) !== preferred.id) {
+      try {
+        await client.session.switchModel({ sessionID: sessionId, model: ref });
+        sessionModelIds.set(sessionId, preferred.id);
+      } catch (e) {
+        const msg = String((e as Error)?.message ?? e);
+        if (preferred.baseUrl === 'opencode://') {
+          // 内置模型由引擎配置兜底，切换失败不阻断已有路径
+          console.warn(`[s-bot] opencode switchModel skipped for ${preferred.name}: ${msg}`);
+        } else {
+          throw new Error(`执行引擎切换模型失败（${preferred.name}）：${msg}`);
+        }
+      }
+    }
   }
-
-  const session = await client.session.create({
-    location: { directory: workspace },
-    title: `${agent.name} · ${conversationId}`,
-  });
-  saveAgentSession({
-    conversationId,
-    agentId: agent.id,
-    sessionId: session.id,
-    workspace,
-  });
-  return { sessionId: session.id, workspace, created: true };
+  return { sessionId, workspace: workspaceOut, created };
 }
 
 export async function resetSession(conversationId: string, agentId: string): Promise<void> {
@@ -1153,6 +1193,7 @@ export async function resetSession(conversationId: string, agentId: string): Pro
   const existing = getAgentSession(conversationId, agentId);
   if (existing) {
     try { await client.session.remove({ sessionID: existing.sessionId }); } catch { /* ignore */ }
+    sessionModelIds.delete(existing.sessionId);
   }
   saveAgentSession({
     conversationId,
@@ -1716,10 +1757,16 @@ export async function* runAgent(input: RunInput): AsyncGenerator<OpencodeEvent> 
 /** 用 opencode 引擎做一次纯文本生成（不走 agent/工具），适合教练这类单次对话 */
 export async function generateText(prompt: string): Promise<string> {
   if (!client) throw new Error('执行引擎还没启动');
-  const res = (await client.generate.text({ prompt })) as { data?: { text?: string } };
-  const text = res?.data?.text;
-  if (typeof text === 'string') return text;
-  throw new Error('opencode 没有返回文本');
+  const m = getDefaultModel();
+  return withModelSlot(
+    { modelId: m?.id ?? 'opencode', modelName: m?.name ?? '执行引擎', kind: 'opencode', label: '引擎文本生成' },
+    async () => {
+      const res = (await client!.generate.text({ prompt })) as { data?: { text?: string } };
+      const text = res?.data?.text;
+      if (typeof text === 'string') return text;
+      throw new Error('opencode 没有返回文本');
+    },
+  );
 }
 
 function describeProgress(metadata: any): string {

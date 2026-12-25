@@ -26,6 +26,86 @@ const ICONS: Record<string, string> = {
 const STATUS_TEXT: Record<TopologyNode['status'], string> = { online: '在线', warn: '待配置 / 异常', offline: '未连接' };
 const KIND_TEXT: Record<TopologyNode['kind'], string> = { infra: '基础设施', model: '模型服务', service: '外部服务', data: '数据 / 知识库' };
 
+/** ---------- 拓扑布局：按容量自动分列 + 防重叠 ---------- */
+
+type TopoPos = { x: number; y: number; manual?: boolean };
+
+const TOPO_POS_KEY = 'sbot.topo.pos.v4';
+const TOPO_POS_LEGACY_KEY = 'sbot.topo.pos.v3';
+/** 与 styles.css 中 .topo-node 的尺寸保持一致，布局计算用 */
+const NODE_W = 168;
+const NODE_H = 58;
+const CORE_W = 176;
+const CORE_H = 66;
+const GAP_X = 12;
+const GAP_Y = 10;
+const CANVAS_PAD = 12;
+const LAN_GAP = 14;
+
+function nodeSize(id: string) {
+  return id === 'client' ? { w: CORE_W, h: CORE_H } : { w: NODE_W, h: NODE_H };
+}
+
+function boxesOverlap(a: { x: number; y: number }, b: { x: number; y: number }, aw: number, ah: number, bw: number, bh: number) {
+  return Math.abs(a.x - b.x) < (aw + bw) / 2 + 6 && Math.abs(a.y - b.y) < (ah + bh) / 2 + 6;
+}
+
+/** 分成若干列，列内数量尽量均衡（如 9 个节点分 2 列 → 5 + 4） */
+function splitColumns<T>(items: T[], capacity: number): T[][] {
+  if (!items.length) return [];
+  const cols = Math.max(1, Math.ceil(items.length / capacity));
+  const per = Math.ceil(items.length / cols);
+  const out: T[][] = [];
+  for (let i = 0; i < items.length; i += per) out.push(items.slice(i, i + per));
+  return out;
+}
+
+/** 默认布局：模型在右、服务在左、同事在下；每列放不下时自动开新列，保证间距 */
+function computeAutoLayout(data: TopologyData, w: number, h: number): Record<string, { x: number; y: number }> {
+  const out: Record<string, { x: number; y: number }> = {};
+  const client = data.nodes.find((n) => n.id === 'client');
+  const others = data.nodes.filter((n) => n.id !== 'client');
+  const models = others.filter((n) => n.kind === 'model');
+  const lan = others.find((n) => n.id === 'lan');
+  const services = others.filter((n) => n.kind !== 'model' && n.id !== 'lan');
+
+  const top = 14;
+  const sideBottom = h - CANVAS_PAD - (lan ? NODE_H + LAN_GAP : 0) - 12;
+  const availH = Math.max(NODE_H, sideBottom - top);
+  const capacity = Math.max(1, Math.floor((availH + GAP_Y) / (NODE_H + GAP_Y)));
+
+  const placeCols = (items: TopologyNode[], side: 'left' | 'right') => {
+    const cols = splitColumns(items, capacity);
+    cols.forEach((col, ci) => {
+      const x = side === 'left'
+        ? CANVAS_PAD + ci * (NODE_W + GAP_X) + NODE_W / 2
+        : w - CANVAS_PAD - ci * (NODE_W + GAP_X) - NODE_W / 2;
+      const k = col.length;
+      if (!k) return;
+      const rawGap = k > 1 ? (availH - k * NODE_H) / (k - 1) : 0;
+      const gap = Math.max(GAP_Y, Math.min(rawGap, 26));
+      const used = k * NODE_H + (k - 1) * gap;
+      const start = top + (availH - used) / 2 + NODE_H / 2;
+      col.forEach((n, i) => {
+        out[n.id] = { x, y: start + i * (NODE_H + gap) };
+      });
+    });
+    return cols.length;
+  };
+
+  const leftCols = placeCols(services, 'left');
+  const rightCols = placeCols(models, 'right');
+  const leftW = leftCols ? leftCols * NODE_W + (leftCols - 1) * GAP_X : 0;
+  const rightW = rightCols ? rightCols * NODE_W + (rightCols - 1) * GAP_X : 0;
+  const leftBound = CANVAS_PAD + leftW + (leftW ? 18 : 0);
+  const rightBound = w - CANVAS_PAD - rightW - (rightW ? 18 : 0);
+  const mid = (leftBound + rightBound) / 2;
+  const cx = Math.min(w - CANVAS_PAD - CORE_W / 2, Math.max(CANVAS_PAD + CORE_W / 2, mid));
+  if (client) out[client.id] = { x: cx, y: Math.max(CORE_H / 2 + 12, (top + sideBottom) / 2) };
+  if (lan) out[lan.id] = { x: cx, y: h - CANVAS_PAD - NODE_H / 2 - 2 };
+  return out;
+}
+
 interface LanPeer {
   id: string;
   name: string;
@@ -54,6 +134,9 @@ function Glyph({ icon }: { icon: string }) {
   if (icon === 'jmeter') {
     return <svg viewBox="0 0 24 24" {...common}><path d="M4 19h16" /><path d="M7 16V10m5 6V5m5 11v-4" /><path d="m4 6 4-2 4 2 5-2 3 2" /></svg>;
   }
+  if (icon === 'notice') {
+    return <svg viewBox="0 0 24 24" {...common}><path d="M18 8a6 6 0 1 0-12 0c0 6-2 7-2 7h16s-2-1-2-7" /><path d="M10.3 20a2 2 0 0 0 3.4 0" /></svg>;
+  }
   if (icon === 'center') {
     return <svg viewBox="0 0 24 24" {...common}><circle cx="12" cy="5" r="2.4" /><circle cx="5" cy="18" r="2.4" /><circle cx="19" cy="18" r="2.4" /><path d="M12 7.4v4m0 0-5 5m5-5 5 5" /></svg>;
   }
@@ -81,8 +164,10 @@ export function ModelTopology({
   const [query, setQuery] = useState('');
   const [peerQuery, setPeerQuery] = useState('');
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [pos, setPos] = useState<Record<string, { x: number; y: number }>>({});
+  const [pos, setPos] = useState<Record<string, TopoPos>>({});
   const [size, setSize] = useState({ w: 900, h: 560 });
+  /** 点「重置布局」时自增，触发重新计算 */
+  const [layoutEpoch, setLayoutEpoch] = useState(0);
   const [tip, setTip] = useState<{ x: number; y: number; node: TopologyNode } | null>(null);
   const [probing, setProbing] = useState<{ id: string; full: boolean } | null>(null);
   const [caps, setCaps] = useState<Record<string, ModelCapabilityReport | null>>({});
@@ -124,34 +209,65 @@ export function ModelTopology({
     return () => ro.disconnect();
   }, []);
 
-  // 默认布局：模型在客户端左边、其他服务在右边、同事在下边；用户拖过的用本地缓存
+  // 默认布局：模型在右、服务在左、同事在下；放不下自动分列，用户手动拖过的位置保留
   useEffect(() => {
     if (!data) return;
-    let saved: Record<string, { x: number; y: number }> = {};
-    try { saved = JSON.parse(localStorage.getItem('sbot.topo.pos.v3') ?? '{}'); } catch { saved = {}; }
-    const next: Record<string, { x: number; y: number }> = {};
-    const others = data.nodes.filter((n) => n.id !== 'client');
-    const models = others.filter((n) => n.kind === 'model');
-    const services = others.filter((n) => n.kind !== 'model' && n.id !== 'lan');
-    const lanNode = others.find((n) => n.id === 'lan');
-    const place = (n: TopologyNode, x: number, y: number) => {
-      const s = saved[n.id];
-      if (s && Number.isFinite(s.x) && Number.isFinite(s.y)) {
-        next[n.id] = {
-          x: Math.min(size.w - 100, Math.max(100, s.x)),
-          y: Math.min(size.h - 40, Math.max(40, s.y)),
-        };
-      } else {
-        next[n.id] = { x, y };
-      }
+    const auto = computeAutoLayout(data, size.w, size.h);
+    const clamp = (id: string, p: { x: number; y: number }) => {
+      const s = nodeSize(id);
+      return {
+        x: Math.min(size.w - s.w / 2 - 4, Math.max(s.w / 2 + 4, p.x)),
+        y: Math.min(size.h - s.h / 2 - 4, Math.max(s.h / 2 + 4, p.y)),
+      };
     };
-    const client = data.nodes.find((n) => n.id === 'client');
-    if (client) place(client, size.w * 0.5, size.h * 0.44);
-    models.forEach((n, i) => place(n, size.w * 0.83, size.h * ((i + 1) / (models.length + 1))));
-    services.forEach((n, i) => place(n, size.w * 0.17, size.h * ((i + 1) / (services.length + 1))));
-    if (lanNode) place(lanNode, size.w * 0.5, size.h * 0.87);
+    let stored: Record<string, TopoPos> = {};
+    let legacy: Record<string, { x: number; y: number }> = {};
+    try { stored = JSON.parse(localStorage.getItem(TOPO_POS_KEY) ?? '{}') ?? {}; } catch { stored = {}; }
+    try { legacy = JSON.parse(localStorage.getItem(TOPO_POS_LEGACY_KEY) ?? '{}') ?? {}; } catch { legacy = {}; }
+
+    const next: Record<string, TopoPos> = {};
+    for (const n of data.nodes) {
+      const p = auto[n.id];
+      next[n.id] = p ? { x: p.x, y: p.y } : { x: size.w / 2, y: size.h / 2 };
+    }
+    const accepted: Record<string, { x: number; y: number }> = {};
+    const tryManual = (id: string, p: { x: number; y: number }): boolean => {
+      if (!data.nodes.some((n) => n.id === id) || accepted[id]) return false;
+      const c = clamp(id, p);
+      const cs = nodeSize(id);
+      for (const [oid, op] of Object.entries(next)) {
+        if (oid === id || accepted[oid]) continue;
+        const os = nodeSize(oid);
+        if (boxesOverlap(c, op, cs.w, cs.h, os.w, os.h)) return false;
+      }
+      for (const [oid, op] of Object.entries(accepted)) {
+        const os = nodeSize(oid);
+        if (boxesOverlap(c, op, cs.w, cs.h, os.w, os.h)) return false;
+      }
+      accepted[id] = c;
+      next[id] = { ...c, manual: true };
+      return true;
+    };
+    // 1) v4 手动位置：不碰撞才保留
+    for (const [id, p] of Object.entries(stored)) {
+      if (p?.manual && Number.isFinite(p.x) && Number.isFinite(p.y)) tryManual(id, p);
+    }
+    // 2) 旧版 v3 坐标：只保留不互相压叠的，迁移到 v4，其余回退新布局
+    for (const [id, p] of Object.entries(legacy)) {
+      if (Number.isFinite(p?.x) && Number.isFinite(p?.y) && !accepted[id]) {
+        tryManual(id, p);
+      }
+    }
+    if (Object.keys(legacy).length) {
+      try {
+        const manualOnly: Record<string, TopoPos> = {};
+        for (const [id, p] of Object.entries(next)) if (p.manual) manualOnly[id] = p;
+        localStorage.setItem(TOPO_POS_KEY, JSON.stringify(manualOnly));
+        localStorage.removeItem(TOPO_POS_LEGACY_KEY);
+      } catch { /* ignore */ }
+    }
     setPos(next);
-  }, [data, size.w, size.h]);
+  }, [data, size.w, size.h, layoutEpoch]);
 
   // 拖动
   useEffect(() => {
@@ -160,10 +276,11 @@ export function ModelTopology({
       const el = canvasRef.current;
       if (!d || !el) return;
       const r = el.getBoundingClientRect();
-      const x = Math.min(r.width - 100, Math.max(100, e.clientX - r.left - d.dx));
-      const y = Math.min(r.height - 40, Math.max(40, e.clientY - r.top - d.dy));
+      const ns = nodeSize(d.id);
+      const x = Math.min(r.width - ns.w / 2 - 4, Math.max(ns.w / 2 + 4, e.clientX - r.left - d.dx));
+      const y = Math.min(r.height - ns.h / 2 - 4, Math.max(ns.h / 2 + 4, e.clientY - r.top - d.dy));
       d.moved = true;
-      setPos((prev) => ({ ...prev, [d.id]: { x, y } }));
+      setPos((prev) => ({ ...prev, [d.id]: { x, y, manual: true } }));
     };
     const up = () => {
       const d = dragRef.current;
@@ -171,7 +288,11 @@ export function ModelTopology({
       if (!d) return;
       if (d.moved) {
         setPos((prev) => {
-          try { localStorage.setItem('sbot.topo.pos.v3', JSON.stringify(prev)); } catch { /* ignore */ }
+          try {
+            const manualOnly: Record<string, TopoPos> = {};
+            for (const [id, p] of Object.entries(prev)) if (p.manual) manualOnly[id] = p;
+            localStorage.setItem(TOPO_POS_KEY, JSON.stringify(manualOnly));
+          } catch { /* ignore */ }
           return prev;
         });
       }
@@ -183,6 +304,15 @@ export function ModelTopology({
       window.removeEventListener('pointerup', up);
     };
   }, []);
+
+  function resetLayout() {
+    try {
+      localStorage.removeItem(TOPO_POS_KEY);
+      localStorage.removeItem(TOPO_POS_LEGACY_KEY);
+    } catch { /* ignore */ }
+    setLayoutEpoch((e) => e + 1);
+    onToast('已重置拓扑布局');
+  }
 
   const visible = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -209,7 +339,7 @@ export function ModelTopology({
   const directionOf = (n: TopologyNode): 'in' | 'out' | 'both' => {
     if (n.id === 'lan') return 'both';
     if (n.kind === 'model') return 'in';
-    if (['ragflow', 'gitlab', 'mattermost', 'center', 'seafile'].includes(n.id)) return 'in';
+    if (['ragflow', 'gitlab', 'mattermost', 'center', 'notice', 'seafile'].includes(n.id)) return 'in';
     return 'out';
   };
 
@@ -274,6 +404,7 @@ export function ModelTopology({
               {k === 'all' ? '全部' : KIND_TEXT[k]}
             </button>
           ))}
+          <button className="topo-reset" onClick={resetLayout} title="恢复自动排布（清除手动拖拽位置）">重置布局</button>
           <button className="topo-refresh" disabled={loading} onClick={() => void load(true)}>{loading ? '刷新中…' : '刷新'}</button>
         </div>
       </div>
@@ -360,26 +491,28 @@ export function ModelTopology({
                 <i className="topo-led" />
                 <div className="topo-glyph"><Glyph icon={n.icon} /></div>
                 <b>{n.name}</b>
-                <small>{n.sub}</small>
+                <div className="topo-node-subrow">
+                  <small>{n.sub}</small>
+                  {n.kind === 'model' && (() => {
+                    const c = n.meta.caps as { tools?: boolean; long?: boolean | null; format?: boolean | null; fast?: boolean } | null;
+                    if (!c) return null;
+                    const chips: Array<[string, string]> = [];
+                    if (c.tools) chips.push(['工具', 'good']);
+                    if (c.long) chips.push(['长文', 'good']);
+                    if (c.format) chips.push(['格式', 'good']);
+                    if (c.fast) chips.push(['快', 'good']);
+                    if (c.tools === false) chips.push(['无工具', 'bad']);
+                    if (chips.length === 0) return null;
+                    return (
+                      <span className="topo-caps-chips">
+                        {chips.slice(0, 3).map(([t, k]) => <i key={t} className={k}>{t}</i>)}
+                      </span>
+                    );
+                  })()}
+                </div>
                 {typeof n.meta.purpose === 'string' && n.meta.purpose ? (
                   <p className="topo-node-purpose">{String(n.meta.purpose)}</p>
                 ) : null}
-                {n.kind === 'model' && (() => {
-                  const c = n.meta.caps as { tools?: boolean; long?: boolean | null; format?: boolean | null; fast?: boolean } | null;
-                  if (!c) return null;
-                  const chips: Array<[string, string]> = [];
-                  if (c.tools) chips.push(['工具', 'good']);
-                  if (c.long) chips.push(['长文', 'good']);
-                  if (c.format) chips.push(['格式', 'good']);
-                  if (c.fast) chips.push(['快', 'good']);
-                  if (c.tools === false) chips.push(['无工具', 'bad']);
-                  if (chips.length === 0) return null;
-                  return (
-                    <div className="topo-caps-chips">
-                      {chips.slice(0, 3).map(([t, k]) => <i key={t} className={k}>{t}</i>)}
-                    </div>
-                  );
-                })()}
               </div>
             );
           })}

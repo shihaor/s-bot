@@ -1,6 +1,9 @@
+import { createHash } from 'node:crypto';
 import { db } from './db.js';
 import { broadcast } from './events.js';
 import { decryptSecret, encryptSecret } from './secrets.js';
+import { manifestFromAgent, normalizeAgentManifest, type AgentManifest } from './agentSchema.js';
+import { normalizeTaskCategory } from './taskCategory.js';
 import type { Agent, Conversation, GroupWorkflow, Member, Message, ModelInfo, Task } from '@sbot/shared';
 
 const mapAgent = (r: any): Agent => ({
@@ -26,6 +29,9 @@ const mapAgent = (r: any): Agent => ({
   manifest: (() => {
     try { return r.manifest ? JSON.parse(r.manifest) : null; } catch { return null; }
   })(),
+  originAgentId: r.origin_agent_id ?? '',
+  originInstanceId: r.origin_instance_id ?? '',
+  originOwner: r.origin_owner ?? '',
   createdAt: r.created_at,
 });
 
@@ -61,7 +67,8 @@ function membersOf(conversationId: string): Member[] {
               COALESCE(a.name, NULLIF(h.remark, ''), h.name, m.member_id) AS name,
               COALESCE(a.role, h.role, '') AS role,
               COALESCE(a.color, h.color, '#6B7385') AS color,
-              COALESCE(a.initial, h.initial, '人') AS initial
+              COALESCE(a.initial, h.initial, '人') AS initial,
+              COALESCE(h.avatar, '') AS avatar
          FROM conversation_members m
          LEFT JOIN agents a ON a.id = m.member_id
          LEFT JOIN humans h ON h.id = m.member_id
@@ -78,6 +85,7 @@ function membersOf(conversationId: string): Member[] {
     role: r.role,
     color: r.color,
     initial: r.initial,
+    avatar: r.avatar || '',
     muted: !!r.muted,
     activity: r.activity === 'mention' || r.activity === 'interval' ? r.activity : 'realtime',
     intervalSecs: Number(r.interval_secs) || 30,
@@ -438,11 +446,14 @@ export function createAgent(input: {
   version?: string;
   owner?: string;
   manifest?: Record<string, unknown> | null;
+  originAgentId?: string;
+  originInstanceId?: string;
+  originOwner?: string;
 }): Agent {
   const id = `ag_${Date.now().toString(36)}`;
   const createdAt = Date.now();
   db.prepare(
-    'INSERT INTO agents (id, name, role, color, initial, model_id, system_prompt, description, visibility, tools, skills, kb_ids, owner_id, agent_group, tags, shared, created_at, route_mode, agent_version, owner, manifest) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+    'INSERT INTO agents (id, name, role, color, initial, model_id, system_prompt, description, visibility, tools, skills, kb_ids, owner_id, agent_group, tags, shared, created_at, route_mode, agent_version, owner, manifest, origin_agent_id, origin_instance_id, origin_owner) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
   ).run(
     id,
     input.name,
@@ -465,6 +476,9 @@ export function createAgent(input: {
     input.version ?? '1.0.0',
     input.owner ?? '',
     input.manifest ? JSON.stringify(input.manifest) : '',
+    input.originAgentId ?? '',
+    input.originInstanceId ?? '',
+    input.originOwner ?? '',
   );
   return getAgent(id)!;
 }
@@ -537,6 +551,11 @@ export interface AgentVersion {
   agentId: string;
   version: string;
   manifest: Record<string, unknown>;
+  configHash: string;
+  config: Record<string, unknown>;
+  parentVersionId: string;
+  status: string;
+  source: string;
   note: string;
   author: string;
   createdAt: number;
@@ -546,13 +565,33 @@ export function addAgentVersion(input: {
   agentId: string;
   version: string;
   manifest: Record<string, unknown>;
+  configHash?: string;
+  config?: Record<string, unknown>;
+  parentVersionId?: string;
+  status?: string;
+  source?: string;
   note?: string;
   author?: string;
 }): AgentVersion {
   const id = `agv_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
   db.prepare(
-    'INSERT INTO agent_versions (id, agent_id, version, manifest, note, author, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
-  ).run(id, input.agentId, input.version, JSON.stringify(input.manifest), input.note ?? '', input.author ?? '', Date.now());
+    `INSERT INTO agent_versions
+      (id, agent_id, version, manifest, config_hash, config_json, parent_version_id, status, source, note, author, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  ).run(
+    id,
+    input.agentId,
+    input.version,
+    JSON.stringify(input.manifest),
+    input.configHash ?? '',
+    input.config ? JSON.stringify(input.config) : '',
+    input.parentVersionId ?? '',
+    input.status ?? 'released',
+    input.source ?? 'manual',
+    input.note ?? '',
+    input.author ?? '',
+    Date.now(),
+  );
   return getAgentVersion(id)!;
 }
 
@@ -564,6 +603,11 @@ export function getAgentVersion(id: string): AgentVersion | null {
     agentId: r.agent_id,
     version: r.version,
     manifest: (() => { try { return JSON.parse(r.manifest || '{}'); } catch { return {}; } })(),
+    configHash: r.config_hash ?? '',
+    config: (() => { try { return r.config_json ? JSON.parse(r.config_json) : {}; } catch { return {}; } })(),
+    parentVersionId: r.parent_version_id ?? '',
+    status: r.status ?? 'released',
+    source: r.source ?? 'manual',
     note: r.note ?? '',
     author: r.author ?? '',
     createdAt: r.created_at,
@@ -574,6 +618,305 @@ export function listAgentVersions(agentId: string): AgentVersion[] {
   return (db.prepare('SELECT id FROM agent_versions WHERE agent_id = ? ORDER BY created_at DESC').all(agentId) as Array<{ id: string }>)
     .map((r) => getAgentVersion(r.id)!)
     .filter(Boolean);
+}
+
+export function setAgentVersionStatus(id: string, status: string): void {
+  db.prepare('UPDATE agent_versions SET status = ? WHERE id = ?').run(status, id);
+}
+
+/** 稳定序列化（对象 key 排序），用于计算配置指纹 */
+function stableStringify(value: unknown): string {
+  if (value === null || typeof value !== 'object') return JSON.stringify(value);
+  if (Array.isArray(value)) return `[${value.map(stableStringify).join(',')}]`;
+  const obj = value as Record<string, unknown>;
+  return `{${Object.keys(obj).sort().map((k) => `${JSON.stringify(k)}:${stableStringify(obj[k])}`).join(',')}}`;
+}
+
+/** 生成智能体完整配置快照：结构化定义 + systemPrompt + 模型配置 + 技能版本 + 工具/知识库/约束 */
+export function buildAgentSnapshot(agent: Agent): { manifest: AgentManifest; config: Record<string, unknown>; hash: string } {
+  const manifest = manifestFromAgent(agent as unknown as Parameters<typeof manifestFromAgent>[0]);
+  const model = agent.modelId ? getModel(agent.modelId) : null;
+  const skillIds = manifest.capabilities.skills ?? [];
+  const skills = skillIds.map((id) => {
+    const latest = listSkillVersions(id)[0];
+    return { id, version: latest?.version ?? '' };
+  });
+  const config: Record<string, unknown> = {
+    manifest,
+    systemPrompt: manifest.prompt.system,
+    model: model
+      ? { id: model.id, name: model.name, model: model.model, baseUrl: model.baseUrl, tools: model.tools, inputPrice: model.inputPrice ?? 0, outputPrice: model.outputPrice ?? 0 }
+      : null,
+    routeMode: agent.routeMode === 'auto' ? 'auto' : 'bound',
+    skills,
+    tools: agent.tools ?? {},
+    kbIds: agent.kbIds ?? [],
+    visibility: agent.visibility,
+    group: agent.group ?? '',
+    tags: agent.tags ?? [],
+  };
+  const hash = createHash('sha256').update(stableStringify(config)).digest('hex');
+  return { manifest, config, hash };
+}
+
+export interface AgentRelease {
+  id: string;
+  agentId: string;
+  versionId: string;
+  fromVersionId: string;
+  action: string;
+  actor: string;
+  reason: string;
+  createdAt: number;
+}
+
+export function addAgentRelease(input: {
+  agentId: string;
+  versionId: string;
+  fromVersionId?: string;
+  action?: string;
+  actor?: string;
+  reason?: string;
+}): AgentRelease {
+  const id = `agr_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+  const createdAt = Date.now();
+  db.prepare(
+    'INSERT INTO agent_releases (id, agent_id, version_id, from_version_id, action, actor, reason, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+  ).run(id, input.agentId, input.versionId, input.fromVersionId ?? '', input.action ?? 'release', input.actor ?? '', input.reason ?? '', createdAt);
+  return { id, agentId: input.agentId, versionId: input.versionId, fromVersionId: input.fromVersionId ?? '', action: input.action ?? 'release', actor: input.actor ?? '', reason: input.reason ?? '', createdAt };
+}
+
+export function listAgentReleases(agentId: string, limit = 30): AgentRelease[] {
+  return (db.prepare('SELECT * FROM agent_releases WHERE agent_id = ? ORDER BY created_at DESC LIMIT ?').all(agentId, limit) as any[]).map((r) => ({
+    id: r.id,
+    agentId: r.agent_id,
+    versionId: r.version_id,
+    fromVersionId: r.from_version_id ?? '',
+    action: r.action,
+    actor: r.actor ?? '',
+    reason: r.reason ?? '',
+    createdAt: r.created_at,
+  }));
+}
+
+/**
+ * 在每次「生效」的变更后记录版本：
+ * - 配置指纹相同的重复保存不生成新版本
+ * - 新版本为 released 时，旧 released 版本自动归档
+ * - 同时写入发布/回滚审计事件
+ */
+export function recordAgentVersion(agentId: string, opts: {
+  note?: string;
+  author?: string;
+  source?: string;
+  status?: string;
+  parentVersionId?: string;
+  action?: string;
+  fromVersionId?: string;
+  reason?: string;
+  actor?: string;
+  manifestOverride?: AgentManifest;
+  configOverride?: Record<string, unknown>;
+  hashOverride?: string;
+} = {}): AgentVersion | null {
+  const agent = getAgent(agentId);
+  if (!agent) return null;
+  const snap = buildAgentSnapshot(agent);
+  const manifest = opts.manifestOverride ?? snap.manifest;
+  const config = opts.configOverride ?? snap.config;
+  const hash = opts.hashOverride ?? snap.hash;
+  const status = opts.status ?? 'released';
+  const all = listAgentVersions(agentId);
+  const latestReleased = all.find((v) => v.status === 'released') ?? null;
+  const latestAny = all[0] ?? null;
+  if (status === 'released' && latestReleased && latestReleased.configHash === hash) {
+    return latestReleased;
+  }
+  const parentVersionId = opts.parentVersionId ?? (status === 'candidate' || status === 'draft' ? latestReleased?.id ?? latestAny?.id ?? '' : latestReleased?.id ?? '');
+  if (status === 'released') {
+    db.prepare("UPDATE agent_versions SET status = 'archived' WHERE agent_id = ? AND status = 'released'").run(agentId);
+  }
+  const version = addAgentVersion({
+    agentId,
+    version: manifest.basic.version || '1.0.0',
+    manifest: manifest as unknown as Record<string, unknown>,
+    configHash: hash,
+    config,
+    parentVersionId,
+    status,
+    source: opts.source ?? 'manual',
+    note: opts.note ?? '',
+    author: opts.author ?? '',
+  });
+  if (status === 'released') {
+    addAgentRelease({
+      agentId,
+      versionId: version.id,
+      fromVersionId: opts.fromVersionId ?? latestReleased?.id ?? '',
+      action: opts.action ?? 'release',
+      actor: opts.actor ?? opts.author ?? '',
+      reason: opts.reason ?? opts.note ?? '',
+    });
+  }
+  return version;
+}
+
+/** 应用某个历史/候选版本到线上并生成新的 released 版本（回滚 / 发布候选版本共用） */
+export function applyAgentManifestVersion(agentId: string, versionId: string, opts: {
+  action: 'release' | 'rollback';
+  actor?: string;
+  reason?: string;
+  note?: string;
+}): { agent: Agent; version: AgentVersion } | null {
+  const agent = getAgent(agentId);
+  const v = getAgentVersion(versionId);
+  if (!agent || !v || v.agentId !== agentId) return null;
+  const m = normalizeAgentManifest(v.manifest);
+  const prev = listAgentVersions(agentId).find((x) => x.status === 'released') ?? null;
+  // 把快照里的 prompt.system 回写到 agents.manifest 和 system_prompt
+  updateAgent(agentId, {
+    name: m.basic.name,
+    role: m.basic.role,
+    description: m.basic.description ?? '',
+    color: m.basic.color,
+    initial: m.basic.initial ?? m.basic.name.slice(0, 1),
+    systemPrompt: m.prompt.system,
+    skills: m.capabilities.skills ?? [],
+    tools: m.capabilities.tools ?? { read: true, web: false, shell: false },
+    kbIds: m.capabilities.kbIds ?? [],
+    modelId: m.capabilities.model?.modelId ?? null,
+    routeMode: m.capabilities.model?.mode === 'auto' ? 'auto' : 'bound',
+    version: m.basic.version,
+    owner: m.basic.owner ?? '',
+    manifest: m as unknown as Record<string, unknown>,
+  });
+  const next = getAgent(agentId)!;
+  const snap = buildAgentSnapshot(next);
+  // 候选版本直接沿用原版本行并标为 released；回滚/发布历史版本生成新的 released 版本行
+  if (v.status === 'candidate' || v.status === 'draft') {
+    db.prepare("UPDATE agent_versions SET status = 'archived' WHERE agent_id = ? AND status = 'released'").run(agentId);
+    db.prepare("UPDATE agent_versions SET status = 'released', manifest = ?, config_hash = ?, config_json = ?, note = CASE WHEN note = '' THEN ? ELSE note END WHERE id = ?")
+      .run(JSON.stringify(snap.manifest), snap.hash, JSON.stringify(snap.config), opts.note ?? '', v.id);
+    addAgentRelease({
+      agentId,
+      versionId: v.id,
+      fromVersionId: prev?.id ?? '',
+      action: opts.action,
+      actor: opts.actor ?? '',
+      reason: opts.reason ?? opts.note ?? '',
+    });
+    return { agent: next, version: getAgentVersion(v.id)! };
+  }
+  const saved = recordAgentVersion(agentId, {
+    note: opts.note ?? (opts.action === 'rollback' ? `回滚到 ${v.version}` : `发布 ${v.version}`),
+    author: opts.actor ?? (opts.action === 'rollback' ? 'rollback' : 'release'),
+    source: opts.action === 'rollback' ? 'rollback' : 'manual',
+    status: 'released',
+    action: opts.action,
+    fromVersionId: prev?.id ?? '',
+    reason: opts.reason ?? opts.note ?? '',
+    actor: opts.actor ?? '',
+    parentVersionId: prev?.id ?? '',
+  })!;
+  return { agent: next, version: saved };
+}
+
+/** 直接为 AI 优化方案创建候选版本（不改动线上智能体配置） */
+export function createCandidateAgentVersion(agentId: string, candidateManifest: AgentManifest, opts: {
+  note?: string;
+  author?: string;
+  source?: string;
+  originalVersionId: string;
+}): AgentVersion | null {
+  const agent = getAgent(agentId);
+  if (!agent) return null;
+  // 用候选 manifest 合成快照配置（不写 agents 表）
+  const fakeAgent: Agent = {
+    ...agent,
+    name: candidateManifest.basic.name,
+    role: candidateManifest.basic.role,
+    description: candidateManifest.basic.description ?? '',
+    systemPrompt: candidateManifest.prompt.system,
+    skills: candidateManifest.capabilities.skills ?? [],
+    tools: candidateManifest.capabilities.tools ?? agent.tools,
+    kbIds: candidateManifest.capabilities.kbIds ?? [],
+    modelId: candidateManifest.capabilities.model?.modelId ?? null,
+    routeMode: candidateManifest.capabilities.model?.mode === 'auto' ? 'auto' : 'bound',
+    version: candidateManifest.basic.version,
+    owner: candidateManifest.basic.owner ?? '',
+    manifest: candidateManifest as unknown as Record<string, unknown>,
+  };
+  const snap = buildAgentSnapshot(fakeAgent);
+  const candidate = addAgentVersion({
+    agentId,
+    version: candidateManifest.basic.version || '1.0.0',
+    manifest: candidateManifest as unknown as Record<string, unknown>,
+    configHash: snap.hash,
+    config: snap.config,
+    parentVersionId: opts.originalVersionId,
+    status: 'candidate',
+    source: opts.source ?? 'ai',
+    note: opts.note ?? '',
+    author: opts.author ?? 'ai',
+  });
+  return candidate;
+}
+
+/* ---------- 智能体反馈（人工采纳 / 打回 / 返工信号） ---------- */
+
+export interface AgentFeedback {
+  id: string;
+  agentId: string;
+  rating: 'adopt' | 'reject' | 'rework';
+  note: string;
+  source: string;
+  conversationId: string;
+  messageId: string;
+  taskId: string;
+  createdAt: number;
+}
+
+export function addAgentFeedback(input: {
+  agentId: string;
+  rating: 'adopt' | 'reject' | 'rework';
+  note?: string;
+  source?: string;
+  conversationId?: string;
+  messageId?: string;
+  taskId?: string;
+}): AgentFeedback | null {
+  if (!input.agentId || !getAgent(input.agentId)) return null;
+  const rating = input.rating === 'reject' ? 'reject' : input.rating === 'rework' ? 'rework' : 'adopt';
+  const id = `agf_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+  const createdAt = Date.now();
+  db.prepare(
+    'INSERT INTO agent_feedback (id, agent_id, rating, note, source, conversation_id, message_id, task_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+  ).run(id, input.agentId, rating, input.note ?? '', input.source ?? 'user', input.conversationId ?? '', input.messageId ?? '', input.taskId ?? '', createdAt);
+  return {
+    id,
+    agentId: input.agentId,
+    rating,
+    note: input.note ?? '',
+    source: input.source ?? 'user',
+    conversationId: input.conversationId ?? '',
+    messageId: input.messageId ?? '',
+    taskId: input.taskId ?? '',
+    createdAt,
+  };
+}
+
+export function listAgentFeedback(agentId: string, limit = 50): AgentFeedback[] {
+  return (db.prepare('SELECT * FROM agent_feedback WHERE agent_id = ? ORDER BY created_at DESC LIMIT ?').all(agentId, limit) as any[]).map((r) => ({
+    id: r.id,
+    agentId: r.agent_id,
+    rating: r.rating,
+    note: r.note ?? '',
+    source: r.source ?? 'user',
+    conversationId: r.conversation_id ?? '',
+    messageId: r.message_id ?? '',
+    taskId: r.task_id ?? '',
+    createdAt: r.created_at,
+  }));
 }
 
 /* ---------- 技能结构化定义版本 ---------- */
@@ -961,6 +1304,178 @@ export function hasGitlabMessage(id: string): boolean {
   return !!db.prepare('SELECT 1 FROM gitlab_messages WHERE id = ?').get(id);
 }
 
+/* ---------- 技术组件中心：通知公告 ---------- */
+
+export interface CenterNotice {
+  id: string;
+  externalId: string;
+  title: string;
+  body: string;
+  author: string;
+  publishTime: number;
+  createTime: number;
+  top: number;
+  viewNums: number;
+  batterNums: number;
+  unread: boolean;
+  hidden: boolean;
+  firstSeenAt: number;
+  updatedAt: number;
+  meta?: Record<string, unknown>;
+}
+
+export interface CenterNoticeInput {
+  externalId: string;
+  title: string;
+  body: string;
+  author: string;
+  publishTime: number;
+  createTime: number;
+  top: number;
+  viewNums: number;
+  batterNums: number;
+}
+
+function mapCenterNotice(r: any): CenterNotice {
+  return {
+    id: r.id,
+    externalId: r.external_id ?? '',
+    title: r.title ?? '',
+    body: r.body ?? '',
+    author: r.author ?? '',
+    publishTime: Number(r.publish_time) || 0,
+    createTime: Number(r.create_time) || 0,
+    top: Number(r.top) || 0,
+    viewNums: Number(r.view_nums) || 0,
+    batterNums: Number(r.batter_nums) || 0,
+    unread: !!r.unread,
+    hidden: !!r.hidden,
+    firstSeenAt: Number(r.first_seen_at) || 0,
+    updatedAt: Number(r.updated_at) || 0,
+    meta: (() => { try { return JSON.parse(r.meta || '{}'); } catch { return {}; } })(),
+  };
+}
+
+export function centerNoticeCountAll(): number {
+  const r = db.prepare('SELECT count(*) AS c FROM center_notices').get() as { c: number };
+  return r.c;
+}
+
+export function listCenterNotices(limit = 200): CenterNotice[] {
+  return (db
+    .prepare(
+      `SELECT * FROM center_notices
+        WHERE hidden = 0
+        ORDER BY CASE WHEN top > 0 THEN 0 ELSE 1 END, top DESC, publish_time DESC, create_time DESC
+        LIMIT ?`,
+    )
+    .all(limit) as any[]).map(mapCenterNotice);
+}
+
+export function getCenterNotice(id: string): CenterNotice | null {
+  const r = db.prepare('SELECT * FROM center_notices WHERE id = ?').get(id) as any;
+  return r ? mapCenterNotice(r) : null;
+}
+
+export function centerNoticesUnreadCount(): number {
+  const r = db.prepare('SELECT count(*) AS c FROM center_notices WHERE hidden = 0 AND unread = 1').get() as { c: number };
+  return r.c;
+}
+
+export function markCenterNoticeRead(id: string): void {
+  db.prepare('UPDATE center_notices SET unread = 0 WHERE id = ?').run(id);
+}
+
+export function markAllCenterNoticesRead(): void {
+  db.prepare('UPDATE center_notices SET unread = 0 WHERE hidden = 0').run();
+}
+
+export function patchCenterNoticeMeta(id: string, meta: Record<string, unknown>): void {
+  const row = db.prepare('SELECT meta FROM center_notices WHERE id = ?').get(id) as any;
+  if (!row) return;
+  let prev: Record<string, unknown> = {};
+  try { prev = JSON.parse(row.meta || '{}'); } catch { prev = {}; }
+  db.prepare('UPDATE center_notices SET meta = ? WHERE id = ?').run(JSON.stringify({ ...prev, ...meta }), id);
+}
+
+/**
+ * 用中心返回的已发布公告快照更新本地缓存：
+ * - 首次同步：最近 7 天内发布的公告标未读，更早的作为已读历史导入；
+ * - 之后新公告标未读；标题/正文/发布时间变化视为重新发布，重新标未读；
+ * - 快照里不存在的公告隐藏（不再展示、不计未读）。
+ */
+export function applyCenterNoticesSnapshot(
+  items: CenterNoticeInput[],
+  opts: { firstSync: boolean; now: number },
+): { added: number; updated: number; removed: number } {
+  const existingRows = db.prepare('SELECT * FROM center_notices').all() as any[];
+  const existing = new Map<string, CenterNotice>(existingRows.map((r) => [r.id, mapCenterNotice(r)]));
+  const seen = new Set<string>();
+  const cutoff = opts.now - 7 * 24 * 60 * 60 * 1000;
+  let added = 0;
+  let updated = 0;
+  let removed = 0;
+
+  const insertStmt = db.prepare(
+    `INSERT INTO center_notices
+       (id, external_id, title, body, author, publish_time, create_time, top, view_nums, batter_nums,
+        unread, hidden, first_seen_at, updated_at, meta)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, '{}')`,
+  );
+  const updateStmt = db.prepare(
+    `UPDATE center_notices
+        SET title = ?, body = ?, author = ?, publish_time = ?, create_time = ?, top = ?,
+            view_nums = ?, batter_nums = ?, unread = ?, hidden = 0, updated_at = ?
+      WHERE id = ?`,
+  );
+  const hideStmt = db.prepare('UPDATE center_notices SET hidden = 1, unread = 0, updated_at = ? WHERE id = ?');
+
+  for (const item of items) {
+    const id = `notice_${item.externalId}`;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    const old = existing.get(id);
+    if (!old) {
+      const unread = opts.firstSync ? (item.publishTime >= cutoff ? 1 : 0) : 1;
+      insertStmt.run(
+        id, item.externalId, item.title, item.body, item.author, item.publishTime, item.createTime,
+        item.top, item.viewNums, item.batterNums, unread, opts.now, opts.now,
+      );
+      added += 1;
+      continue;
+    }
+    const contentChanged = old.title !== item.title || old.body !== item.body
+      || old.author !== item.author || old.publishTime !== item.publishTime;
+    const restored = old.hidden;
+    const metaChanged = old.top !== item.top || old.viewNums !== item.viewNums
+      || old.batterNums !== item.batterNums || old.createTime !== item.createTime;
+    if (!contentChanged && !restored && !metaChanged) continue;
+    const unread = contentChanged || restored ? 1 : (old.unread ? 1 : 0);
+    updateStmt.run(
+      item.title, item.body, item.author, item.publishTime, item.createTime, item.top,
+      item.viewNums, item.batterNums, unread, opts.now, id,
+    );
+    if (contentChanged || restored) updated += 1;
+  }
+
+  for (const [id, old] of existing) {
+    if (seen.has(id) || old.hidden) continue;
+    hideStmt.run(opts.now, id);
+    removed += 1;
+  }
+  return { added, updated, removed };
+}
+
+/** settings 表的通用键值读写（用于保存公告同步时间等内部状态） */
+export function getSettingValue(key: string): string {
+  const row = db.prepare('SELECT value FROM settings WHERE key = ?').get(key) as { value: string } | undefined;
+  return row?.value ?? '';
+}
+
+export function setSettingValue(key: string, value: string): void {
+  db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(key, value);
+}
+
 export function setTaskMr(id: string, url: string, title: string): void {
   db.prepare('UPDATE tasks SET mr_url = ?, mr_title = ? WHERE id = ?').run(url, title, id);
 }
@@ -1046,6 +1561,7 @@ const mapTask = (r: any): Task => ({
   centerTaskId: r.center_task_id ?? null,
   centerTaskUrl: r.center_task_url ?? '',
   source: r.source ?? 'manual',
+  category: r.category || normalizeTaskCategory('', r.title, r.description, r.source),
   mrUrl: r.mr_url ?? '',
   mrTitle: r.mr_title ?? '',
   pinned: !!r.pinned,
@@ -1095,6 +1611,7 @@ export function createTask(input: {
   centerTaskId?: string | null;
   centerTaskUrl?: string;
   source?: Task['source'];
+  category?: string;
   pinned?: boolean;
   snoozedUntil?: number | null;
   archivedAt?: number | null;
@@ -1102,9 +1619,10 @@ export function createTask(input: {
   checklist?: Task['checklist'];
 }): Task {
   const id = `task_${Date.now().toString(36)}_${(seq++).toString(36)}`;
+  const category = normalizeTaskCategory(input.category, input.title, input.description ?? '', input.source ?? 'manual');
   db.prepare(
-    `INSERT INTO tasks (id, title, description, conversation_id, creator_name, status, priority, assignee_id, due_date, project_id, project_title, center_task_id, center_task_url, source, pinned, snoozed_until, archived_at, parent_task_id, checklist_json, created_at, completed_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
+    `INSERT INTO tasks (id, title, description, conversation_id, creator_name, status, priority, assignee_id, due_date, project_id, project_title, center_task_id, center_task_url, source, category, pinned, snoozed_until, archived_at, parent_task_id, checklist_json, created_at, completed_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
   ).run(
     id,
     input.title,
@@ -1120,6 +1638,7 @@ export function createTask(input: {
     input.centerTaskId ?? null,
     input.centerTaskUrl ?? '',
     input.source ?? 'manual',
+    category,
     input.pinned ? 1 : 0,
     input.snoozedUntil ?? null,
     input.archivedAt ?? null,
@@ -1145,6 +1664,7 @@ export function updateTask(
     centerTaskId?: string | null;
     centerTaskUrl?: string;
     source?: Task['source'];
+    category?: string;
     pinned?: boolean;
     snoozedUntil?: number | null;
     archivedAt?: number | null;
@@ -1171,6 +1691,7 @@ export function updateTask(
   if (patch.centerTaskId !== undefined) { fields.push('center_task_id = ?'); values.push(patch.centerTaskId); }
   if (patch.centerTaskUrl !== undefined) { fields.push('center_task_url = ?'); values.push(patch.centerTaskUrl); }
   if (patch.source !== undefined) { fields.push('source = ?'); values.push(patch.source); }
+  if (patch.category !== undefined) { fields.push('category = ?'); values.push(normalizeTaskCategory(patch.category, patch.title ?? '', patch.description ?? '', patch.source ?? '')); }
   if (patch.pinned !== undefined) { fields.push('pinned = ?'); values.push(patch.pinned ? 1 : 0); }
   if (patch.snoozedUntil !== undefined) { fields.push('snoozed_until = ?'); values.push(patch.snoozedUntil); }
   if (patch.archivedAt !== undefined) { fields.push('archived_at = ?'); values.push(patch.archivedAt); }
@@ -1525,6 +2046,10 @@ export interface AppSettings {
   jmeterPath: string;
   /** 可选 JAVA_HOME（JMeter 找不到 Java 时使用） */
   jmeterJavaHome: string;
+  /** 模型服务全局最大并发请求数（跨所有模型） */
+  modelMaxConcurrency: number;
+  /** 单个模型最大并发请求数（默认上限，单模型未单独设置时使用） */
+  modelPerModelConcurrency: number;
 }
 
 export const DEFAULT_OPENCODE_URL = 'http://10.201.1.19:80/artifactory/installer/opencode/OpenCode.zip';
@@ -1644,8 +2169,16 @@ export function getSettings(): AppSettings {
     jmeterEnabled: map.jmeter_enabled === '1' || map.jmeter_enabled === 'true',
     jmeterPath: map.jmeter_path ?? '',
     jmeterJavaHome: map.jmeter_java_home ?? '',
+    modelMaxConcurrency: clampInt(map.model_max_concurrency, 4, 1, 32),
+    modelPerModelConcurrency: clampInt(map.model_per_model_concurrency, 2, 1, 16),
     presenceOffline: map.presence_offline === '1',
   };
+}
+
+function clampInt(raw: unknown, fallback: number, min: number, max: number): number {
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(max, Math.max(min, Math.round(n)));
 }
 
 export function saveSettings(next: Partial<AppSettings>): void {
@@ -1694,6 +2227,8 @@ export function saveSettings(next: Partial<AppSettings>): void {
   if (next.jmeterEnabled !== undefined) stmt.run('jmeter_enabled', next.jmeterEnabled ? '1' : '0');
   if (next.jmeterPath !== undefined) stmt.run('jmeter_path', next.jmeterPath);
   if (next.jmeterJavaHome !== undefined) stmt.run('jmeter_java_home', next.jmeterJavaHome);
+  if (next.modelMaxConcurrency !== undefined) stmt.run('model_max_concurrency', String(clampInt(next.modelMaxConcurrency, 4, 1, 32)));
+  if (next.modelPerModelConcurrency !== undefined) stmt.run('model_per_model_concurrency', String(clampInt(next.modelPerModelConcurrency, 2, 1, 16)));
   if (next.presenceOffline !== undefined) stmt.run('presence_offline', next.presenceOffline ? '1' : '0');
 }
 
@@ -1969,6 +2504,8 @@ export interface Human {
   role: string;
   color: string;
   initial: string;
+  /** 自定义头像（data URL 或图片地址） */
+  avatar?: string;
   simulated?: boolean;
   /** 备注：本机给这个人起的别名（留空表示用原名） */
   remark?: string;
@@ -1985,6 +2522,7 @@ const mapHuman = (r: any): Human => ({
   role: r.role ?? '',
   color: r.color ?? '#5B8CFF',
   initial: r.initial ?? '人',
+  avatar: r.avatar ?? '',
   simulated: !!r.simulated,
   remark: r.remark ?? '',
   lastSeen: Number(r.last_seen ?? 0),
@@ -2005,26 +2543,54 @@ export function touchHumanSeen(id: string, ts = Date.now()): void {
   db.prepare('UPDATE humans SET last_seen = ? WHERE id = ?').run(ts, id);
 }
 
-/** 按名字找或建一个真人（登录时调用） */export function upsertHuman(input: { name: string; role?: string }): Human {
+/** 按名字找或建一个真人（登录时调用） */export function upsertHuman(input: { name: string; role?: string; color?: string; initial?: string; avatar?: string }): Human {
   const name = input.name.trim();
   const existing = db.prepare('SELECT * FROM humans WHERE name = ?').get(name) as any;
   if (existing) {
-    if (input.role !== undefined) {
-      db.prepare('UPDATE humans SET role = ? WHERE id = ?').run(input.role, existing.id);
+    const sets: string[] = [];
+    const vals: unknown[] = [];
+    if (input.role !== undefined) { sets.push('role = ?'); vals.push(input.role); }
+    if (input.color !== undefined && /^#[0-9a-fA-F]{6}$/.test(input.color)) { sets.push('color = ?'); vals.push(input.color); }
+    if (input.initial !== undefined && input.initial.trim()) { sets.push('initial = ?'); vals.push(input.initial.trim().slice(0, 2)); }
+    if (input.avatar !== undefined) { sets.push('avatar = ?'); vals.push(input.avatar); }
+    if (sets.length) {
+      vals.push(existing.id);
+      db.prepare(`UPDATE humans SET ${sets.join(', ')} WHERE id = ?`).run(...vals as any[]);
     }
     return getHuman(existing.id)!;
   }
   const id = `hu_${Date.now().toString(36)}`;
-  const color = HUMAN_COLORS[Math.abs([...name].reduce((n, ch) => n + ch.charCodeAt(0), 0)) % HUMAN_COLORS.length]!;
-  db.prepare('INSERT INTO humans (id, name, role, color, initial, created_at) VALUES (?, ?, ?, ?, ?, ?)').run(
+  const color = input.color && /^#[0-9a-fA-F]{6}$/.test(input.color)
+    ? input.color
+    : HUMAN_COLORS[Math.abs([...name].reduce((n, ch) => n + ch.charCodeAt(0), 0)) % HUMAN_COLORS.length]!;
+  db.prepare('INSERT INTO humans (id, name, role, color, initial, avatar, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)').run(
     id,
     name,
     input.role ?? '',
     color,
-    name.slice(0, 1) || '人',
+    input.initial?.trim().slice(0, 2) || name.slice(0, 1) || '人',
+    input.avatar ?? '',
     Date.now(),
   );
   return getHuman(id)!;
+}
+
+/** 更新真人自己的资料（名字、职位、头像颜色/自定义头像） */
+export function updateHumanProfile(id: string, patch: { name?: string; role?: string; color?: string; initial?: string; avatar?: string }): Human | null {
+  const existing = getHuman(id);
+  if (!existing) return null;
+  const sets: string[] = [];
+  const vals: unknown[] = [];
+  if (patch.name !== undefined && patch.name.trim()) { sets.push('name = ?'); vals.push(patch.name.trim()); }
+  if (patch.role !== undefined) { sets.push('role = ?'); vals.push(patch.role.trim()); }
+  if (patch.color !== undefined && /^#[0-9a-fA-F]{6}$/.test(patch.color)) { sets.push('color = ?'); vals.push(patch.color); }
+  if (patch.initial !== undefined && patch.initial.trim()) { sets.push('initial = ?'); vals.push(patch.initial.trim().slice(0, 2)); }
+  if (patch.avatar !== undefined) { sets.push('avatar = ?'); vals.push(String(patch.avatar)); }
+  if (sets.length) {
+    vals.push(id);
+    db.prepare(`UPDATE humans SET ${sets.join(', ')} WHERE id = ?`).run(...vals as any[]);
+  }
+  return getHuman(id);
 }
 
 /**
@@ -2151,4 +2717,189 @@ export function addWorkflowStep(input: {
     Date.now(),
   );
   return id;
+}
+
+/* ---------- 效能中心：智能体执行记录与评分 ---------- */
+
+export interface AgentRunStep {
+  name: string;
+  detail?: string;
+  status?: 'ok' | 'warn' | 'fail' | 'running';
+  tool?: string[];
+  at?: number;
+  durMs?: number;
+  toolId?: string;
+}
+
+export interface AgentRun {
+  id: string;
+  conversationId: string;
+  agentId: string;
+  agentName: string;
+  taskId: string | null;
+  category: string;
+  modelId: string;
+  status: string;
+  startedAt: number;
+  endedAt: number;
+  durationMs: number;
+  steps: AgentRunStep[];
+  tools: string[];
+  error: string;
+  createdAt: number;
+}
+
+function mapAgentRun(r: any): AgentRun {
+  const parse = <T>(raw: string, fallback: T): T => {
+    try { return JSON.parse(raw) as T; } catch { return fallback; }
+  };
+  return {
+    id: r.id,
+    conversationId: r.conversation_id ?? '',
+    agentId: r.agent_id ?? '',
+    agentName: r.agent_name ?? '',
+    taskId: r.task_id ?? null,
+    category: r.category ?? '',
+    modelId: r.model_id ?? '',
+    status: r.status ?? 'done',
+    startedAt: Number(r.started_at) || 0,
+    endedAt: Number(r.ended_at) || 0,
+    durationMs: Number(r.duration_ms) || 0,
+    steps: parse<AgentRunStep[]>(r.steps || '[]', []),
+    tools: parse<string[]>(r.tools || '[]', []),
+    error: r.error ?? '',
+    createdAt: Number(r.created_at) || 0,
+  };
+}
+
+export function addAgentRun(input: {
+  id?: string;
+  conversationId?: string;
+  agentId: string;
+  agentName?: string;
+  taskId?: string | null;
+  category?: string;
+  modelId?: string;
+  status?: string;
+  startedAt: number;
+  endedAt?: number;
+  durationMs?: number;
+  steps?: AgentRunStep[];
+  tools?: string[];
+  error?: string;
+}): AgentRun {
+  const id = input.id ?? `run_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+  const endedAt = input.endedAt ?? Date.now();
+  const durationMs = Math.max(0, input.durationMs ?? (endedAt - input.startedAt));
+  db.prepare(
+    `INSERT OR REPLACE INTO agent_runs
+       (id, conversation_id, agent_id, agent_name, task_id, category, model_id, status, started_at, ended_at, duration_ms, steps, tools, error, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  ).run(
+    id,
+    input.conversationId ?? '',
+    input.agentId,
+    input.agentName ?? '',
+    input.taskId ?? null,
+    input.category ?? '',
+    input.modelId ?? '',
+    input.status ?? 'done',
+    input.startedAt,
+    endedAt,
+    durationMs,
+    JSON.stringify(input.steps ?? []),
+    JSON.stringify(input.tools ?? []),
+    input.error ?? '',
+    Date.now(),
+  );
+  return mapAgentRun(db.prepare('SELECT * FROM agent_runs WHERE id = ?').get(id));
+}
+
+export function listAgentRuns(agentId?: string, since = 0, limit = 300): AgentRun[] {
+  const where: string[] = [];
+  const args: Array<string | number> = [];
+  if (agentId) { where.push('agent_id = ?'); args.push(agentId); }
+  if (since > 0) { where.push('started_at >= ?'); args.push(since); }
+  const sql = `SELECT * FROM agent_runs ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY started_at DESC LIMIT ?`;
+  args.push(Math.max(1, Math.min(2000, limit)));
+  return (db.prepare(sql).all(...args as any[]) as any[]).map(mapAgentRun);
+}
+
+export function getLatestAgentRun(agentId: string): AgentRun | null {
+  const r = db.prepare('SELECT * FROM agent_runs WHERE agent_id = ? ORDER BY started_at DESC LIMIT 1').get(agentId) as any;
+  return r ? mapAgentRun(r) : null;
+}
+
+export interface AgentEvaluation {
+  agentId: string;
+  scores: Record<string, number>;
+  composite: number;
+  status: string;
+  suggestions: Array<{
+    id: string;
+    dimension: string;
+    title: string;
+    detail: string;
+    delta: Record<string, number>;
+    applied?: boolean;
+  }>;
+  analyzedAt: number;
+  analyzer: string;
+  updatedAt: number;
+}
+
+function mapAgentEvaluation(r: any): AgentEvaluation {
+  const parse = <T>(raw: string, fallback: T): T => {
+    try { return JSON.parse(raw) as T; } catch { return fallback; }
+  };
+  const scores = parse<Record<string, number>>(r.scores || '{}', {});
+  return {
+    agentId: r.agent_id,
+    scores,
+    composite: Number(r.composite) || 0,
+    status: r.status ?? '',
+    suggestions: parse<AgentEvaluation['suggestions']>(r.suggestions || '[]', []),
+    analyzedAt: Number(r.analyzed_at) || 0,
+    analyzer: r.analyzer ?? '',
+    updatedAt: Number(r.updated_at) || 0,
+  };
+}
+
+export function getAgentEvaluation(agentId: string): AgentEvaluation | null {
+  const r = db.prepare('SELECT * FROM agent_evaluations WHERE agent_id = ?').get(agentId) as any;
+  return r ? mapAgentEvaluation(r) : null;
+}
+
+export function listAgentEvaluations(): AgentEvaluation[] {
+  return (db.prepare('SELECT * FROM agent_evaluations').all() as any[]).map(mapAgentEvaluation);
+}
+
+export function saveAgentEvaluation(input: {
+  agentId: string;
+  scores: Record<string, number>;
+  composite: number;
+  status: string;
+  suggestions: AgentEvaluation['suggestions'];
+  analyzedAt?: number;
+  analyzer?: string;
+}): AgentEvaluation {
+  const now = Date.now();
+  db.prepare(
+    `INSERT INTO agent_evaluations (agent_id, scores, composite, status, suggestions, analyzed_at, analyzer, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(agent_id) DO UPDATE SET
+       scores = excluded.scores, composite = excluded.composite, status = excluded.status,
+       suggestions = excluded.suggestions, analyzed_at = excluded.analyzed_at,
+       analyzer = excluded.analyzer, updated_at = excluded.updated_at`,
+  ).run(
+    input.agentId,
+    JSON.stringify(input.scores),
+    input.composite,
+    input.status,
+    JSON.stringify(input.suggestions),
+    input.analyzedAt ?? now,
+    input.analyzer ?? 'heuristic',
+    now,
+  );
+  return getAgentEvaluation(input.agentId)!;
 }

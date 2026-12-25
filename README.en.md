@@ -56,6 +56,8 @@ It is not just another chat window. It gives you an **AI team** that can discuss
 | ⌨️ **AI coding & real execution** | opencode Coding Agent engine: read/write files, run commands, edit code and execute tasks; strict approval / auto-edit / full-auto modes |
 | 🧹 **Git / Worktree / MR** | Task-scoped Git worktrees and branches, diff review, selective file commit, AI-generated commit messages, branch push and one-click GitLab MR |
 | 🖥️ **Fast code panel** | Read-only Monaco editor, lazy file tree, lightweight diff by default, resizable file-tree width, detached window / maximize, auto-open on agent edits |
+| 🔔 **Message Center** | Unifies GitLab notifications and Component Center notices; notices are pulled proactively every 2 minutes with pinned/unread filters, first sync only marks notices from the last 7 days unread, and one click sends a notice to an agent for interpretation or task creation |
+| 📊 **Efficiency Center** | Personal agent / skill / knowledge-base / task overview, task-type distribution and agent efficiency ranking; drawer shows task process, six-dimension scores and optimization suggestions, supports AI analysis, auto version release on adoption, and one-click batch agent checkup |
 | 🎯 **JMeter load-testing MCP** | Reads code to list APIs and confirm a plan → builds .jmx → runs background load tests (status/stop supported) → analyzes JTL and produces SLA reports; JMeter is not bundled — just configure your local JMeter path |
 | ✅ **Task management** | List / board / inbox / archive views, snooze, pin, checklists, subtasks, priority, assignee, due date, overdue reminders and bulk actions |
 | 📚 **Knowledge base & documents** | RAGFlow retrieval with citation badges; Seafile-to-RAGFlow sync; Office tools and artifact preview / download |
@@ -125,6 +127,24 @@ You can also add models directly in **Settings → Model Services**. Once config
 - Post-run detection of tasks plus ongoing task summaries from follow-up conversations;
 - Streaming replies, message quotes, file/code-snippet references, draft persistence and a left-aligned message list.
 
+### 🔔 Message Center (GitLab + Component Notices)
+
+- The **Message Center** in the sidebar unifies two sources: GitLab notifications and Component Center notices; filter by All / GitLab / Component Notices, pinned notices come first, and the sidebar badge shows total unread;
+- GitLab notifications keep MR / review / test types plus the repository binding, branches & commits and MR tabs; review notifications can create and dispatch tasks to agents;
+- Component notices reuse the center URL from Settings (default `http://10.201.2.38:8085`, `/item` appended automatically): the server pulls immediately on startup and calls `/item/notice/listAll` every 2 minutes, keeping only `status=PUBLISHED` notices;
+- On first sync only notices published in the last 7 days are marked unread; older ones are imported as read history. New notices or changed title/body/publish time become unread again; unpublished or deleted notices are hidden automatically;
+- Notice details show publisher, publish time, views/likes and body, with copy body, **Ask an agent to interpret** and **Create task** actions; interpretation and tasks are linked to the current conversation and dispatched to an agent, with task source set to Component Notice;
+- Supports marking one/all read and **Refresh now**; on sync failure cached notices are kept with an inline error, and if the center read API requires login S-BOT reuses the Mattermost SSO center session automatically;
+- Sharing an agent / releasing a new agent version publishes a notice to the Component Center: list items are tagged **智能体** or **版本**, and details show sharer (or updater), version change, update notes, description, model, skills, knowledge bases, tags and system-prompt excerpt, with one-click **Sync to local**.
+
+### 🩺 Efficiency Center (Personal View)
+
+- The **Efficiency Center** in the sidebar shows personal agent / skill / knowledge-base / task counts (each with metric definitions), a task-type distribution donut, and agent efficiency ranking (tasks processed, average duration, estimated saved hours, composite score, status);
+- Clicking an agent in the ranking opens a drawer with the task process timeline, six-dimension AI scores (requirement understanding / code implementation / context understanding / exception handling / testing / tool usage) and weighted composite score, plus **Let AI analyze execution** to generate optimization suggestions;
+- Adopting suggestions writes them into the agent's system prompt and structured manifest, bumps the patch version (`v1.0.0 → v1.0.1`) and records a release version/history; shared agents also publish a version-update notice;
+- **Agent Checkup** opens a batch-checkup drawer with a top progress bar; agents are analyzed one by one and each result slides in from the left, with click-through to details and suggestion adoption;
+- Scores, suggestions and task associations are reported by the S-BOT terminal to the Component Center team view (team assets, AI-involved projects/tasks, project-task-agent relations, team agent ranking and optimization).
+
 ### 📋 Tasks & Work
 
 - **Task management**: a dedicated sidebar page with list and board views (todo / in progress / awaiting confirmation / done / cancelled, drag to change status);
@@ -191,7 +211,7 @@ You can also add models directly in **Settings → Model Services**. Once config
 - P2P group invites: LAN-pushed invites and 7-day invite links;
 - Find colleagues: search local humans and Mattermost users; send invites via Mattermost;
 - Server management (SSH / Web terminal), cloud terminal and network monitoring pages;
-- Model services: built-in presets for DeepSeek / Qwen / OpenAI / Claude / Gemini / Kimi / Zhipu / SiliconFlow / Ollama, model ID fetching and custom OpenAI-compatible endpoints;
+- Model services: built-in presets for DeepSeek / Qwen / OpenAI / Claude / Gemini / Kimi / Zhipu / SiliconFlow / Ollama, model ID fetching and custom OpenAI-compatible endpoints; a unified model scheduler enforces global / per-model concurrency limits with queue and running visibility, failure cooling, automatic routing (bound model > conversation model > default or task-based auto-pick), candidate-chain fallback, and explicit opencode session model switching;
 - Conversation context menu "show count only, no notification": keep unread counts without desktop notifications, restorable anytime;
 - Light / dark / system-follow themes, desktop notifications, tray, single instance and update check.
 
@@ -203,7 +223,7 @@ You can also add models directly in **Settings → Model Services**. Once config
 - **Frontend**: React + Vite, on-demand Monaco Editor, custom Markdown / code panel / task management / workflow UI
 - **Backend**: Node.js + Hono + SQLite (`node:sqlite`) + SSE, local-first single process
 - **Execution engine**: opencode (Coding Agent) sidecar with MCP tools, permission approval and multi-turn tool calls
-- **Integrations**: Mattermost (SSO / API / MCP), RAGFlow (retrieval augmentation), Seafile (knowledge sync), GitLab (MR / repositories), JMeter (load-testing MCP), LAN P2P
+- **Integrations**: Mattermost (SSO / API / MCP), RAGFlow (retrieval augmentation), Seafile (knowledge sync), GitLab (MR / repositories), Component Center (tasks / reports / notices), JMeter (load-testing MCP), LAN P2P
 - **Models**: any OpenAI-compatible API, intranet model gateway, local Ollama, DeepSeek, etc.
 
 ---

@@ -1,7 +1,12 @@
+import { acquireModelSlot, slotMetaFromConfig, withModelSlot } from './modelScheduler.js';
+
 export interface ModelConfig {
   baseUrl: string;
   apiKey: string;
   model: string;
+  /** S-BOT 模型表里的 ID / 显示名，用于并发调度与观测 */
+  modelId?: string;
+  modelName?: string;
 }
 
 export interface StreamContext {
@@ -19,6 +24,8 @@ export interface StreamContext {
   humanNames?: string[];
   /** 是否群聊：私聊时不提及其他智能体，也不让智能体互相 @ 交接 */
   group?: boolean;
+  /** 取消信号：排队等待或请求模型时可立即中止 */
+  signal?: AbortSignal;
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -92,48 +99,54 @@ async function* llmStream(ctx: StreamContext, cfg: ModelConfig): AsyncGenerator<
     { role: 'user', content: ctx.userText },
   ];
 
-  const res = await fetch(`${cfg.baseUrl.replace(/\/$/, '')}/chat/completions`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json', authorization: `Bearer ${cfg.apiKey}` },
-    body: JSON.stringify({ model: cfg.model, messages, stream: true, temperature: 0.7, stream_options: { include_usage: true } }),
-  });
+  const release = await acquireModelSlot(slotMetaFromConfig(cfg, 'chat', ctx.agentName), { signal: ctx.signal });
+  try {
+    const res = await fetch(`${cfg.baseUrl.replace(/\/$/, '')}/chat/completions`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${cfg.apiKey}` },
+      body: JSON.stringify({ model: cfg.model, messages, stream: true, temperature: 0.7, stream_options: { include_usage: true } }),
+      signal: ctx.signal,
+    });
 
-  if (!res.ok || !res.body) {
-    const body = await res.text().catch(() => '');
-    throw new Error(`模型请求失败 ${res.status} ${body.slice(0, 200)}`);
-  }
+    if (!res.ok || !res.body) {
+      const body = await res.text().catch(() => '');
+      throw new Error(`模型请求失败 ${res.status} ${body.slice(0, 200)}`);
+    }
 
-  const reader = res.body.getReader();
-  const decoder = new TextDecoder();
-  let buf = '';
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buf = '';
 
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    buf += decoder.decode(value, { stream: true });
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buf += decoder.decode(value, { stream: true });
 
-    let idx: number;
-    while ((idx = buf.indexOf('\n')) >= 0) {
-      const line = buf.slice(0, idx).trim();
-      buf = buf.slice(idx + 1);
-      if (!line.startsWith('data:')) continue;
-      const data = line.slice(5).trim();
-      if (!data || data === '[DONE]') continue;
-      try {
-        const json = JSON.parse(data);
-        const usage = json?.usage;
-        if (usage && ctx.onUsage) {
-          ctx.onUsage({
-            tokensIn: Number(usage.prompt_tokens ?? 0),
-            tokensOut: Number(usage.completion_tokens ?? 0),
-          });
+      let idx: number;
+      while ((idx = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, idx).trim();
+        buf = buf.slice(idx + 1);
+        if (!line.startsWith('data:')) continue;
+        const data = line.slice(5).trim();
+        if (!data || data === '[DONE]') continue;
+        try {
+          const json = JSON.parse(data);
+          const usage = json?.usage;
+          if (usage && ctx.onUsage) {
+            ctx.onUsage({
+              tokensIn: Number(usage.prompt_tokens ?? 0),
+              tokensOut: Number(usage.completion_tokens ?? 0),
+            });
+          }
+          const delta = json?.choices?.[0]?.delta?.content;
+          if (typeof delta === 'string' && delta) yield delta;
+        } catch {
+          // 忽略不完整分片
         }
-        const delta = json?.choices?.[0]?.delta?.content;
-        if (typeof delta === 'string' && delta) yield delta;
-      } catch {
-        // 忽略不完整分片
       }
     }
+  } finally {
+    release();
   }
 }
 
@@ -163,22 +176,25 @@ export async function probeModel(cfg: ModelConfig): Promise<{
   let tokensIn = 0;
   let tokensOut = 0;
   const at = Date.now();
-  const call = async (messages: ChatTurn[], maxTokens: number) => {
-    const res = await fetch(`${base}/chat/completions`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', authorization: `Bearer ${cfg.apiKey}` },
-      body: JSON.stringify({ model: cfg.model, messages, stream: false, temperature: 0, max_tokens: maxTokens }),
-      signal: AbortSignal.timeout(30000),
-    });
-    if (!res.ok) {
-      const body = await res.text().catch(() => '');
-      throw new Error(`模型请求失败 ${res.status} ${body.slice(0, 160)}`);
-    }
-    const json = (await res.json()) as any;
-    tokensIn += Number(json?.usage?.prompt_tokens ?? 0);
-    tokensOut += Number(json?.usage?.completion_tokens ?? 0);
-    return String(json?.choices?.[0]?.message?.content ?? '');
-  };
+  const call = async (messages: ChatTurn[], maxTokens: number) => withModelSlot(
+    slotMetaFromConfig(cfg, 'probe', '快速测评'),
+    async () => {
+      const res = await fetch(`${base}/chat/completions`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${cfg.apiKey}` },
+        body: JSON.stringify({ model: cfg.model, messages, stream: false, temperature: 0, max_tokens: maxTokens }),
+        signal: AbortSignal.timeout(30000),
+      });
+      if (!res.ok) {
+        const body = await res.text().catch(() => '');
+        throw new Error(`模型请求失败 ${res.status} ${body.slice(0, 160)}`);
+      }
+      const json = (await res.json()) as any;
+      tokensIn += Number(json?.usage?.prompt_tokens ?? 0);
+      tokensOut += Number(json?.usage?.completion_tokens ?? 0);
+      return String(json?.choices?.[0]?.message?.content ?? '');
+    },
+  );
 
   const reply = (await call([{ role: 'user', content: '只回复两个字母：OK' }], 8)).trim();
   const latencyMs = Date.now() - at;
@@ -238,22 +254,25 @@ export async function probeModelCapabilities(
   const base = cfg.baseUrl.replace(/\/$/, '');
   let tokensIn = 0;
   let tokensOut = 0;
-  const call = async (messages: ChatTurn[], maxTokens: number, timeoutMs = 30000): Promise<string> => {
-    const res = await fetch(`${base}/chat/completions`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', authorization: `Bearer ${cfg.apiKey}` },
-      body: JSON.stringify({ model: cfg.model, messages, stream: false, temperature: 0, max_tokens: maxTokens }),
-      signal: AbortSignal.timeout(timeoutMs),
-    });
-    if (!res.ok) {
-      const body = await res.text().catch(() => '');
-      throw new Error(`模型请求失败 ${res.status} ${body.slice(0, 160)}`);
-    }
-    const json = (await res.json()) as any;
-    tokensIn += Number(json?.usage?.prompt_tokens ?? 0);
-    tokensOut += Number(json?.usage?.completion_tokens ?? 0);
-    return String(json?.choices?.[0]?.message?.content ?? '');
-  };
+  const call = async (messages: ChatTurn[], maxTokens: number, timeoutMs = 30000): Promise<string> => withModelSlot(
+    slotMetaFromConfig(cfg, 'probe', '能力测评'),
+    async () => {
+      const res = await fetch(`${base}/chat/completions`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${cfg.apiKey}` },
+        body: JSON.stringify({ model: cfg.model, messages, stream: false, temperature: 0, max_tokens: maxTokens }),
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      if (!res.ok) {
+        const body = await res.text().catch(() => '');
+        throw new Error(`模型请求失败 ${res.status} ${body.slice(0, 160)}`);
+      }
+      const json = (await res.json()) as any;
+      tokensIn += Number(json?.usage?.prompt_tokens ?? 0);
+      tokensOut += Number(json?.usage?.completion_tokens ?? 0);
+      return String(json?.choices?.[0]?.message?.content ?? '');
+    },
+  );
 
   // 1) 延迟
   const at = Date.now();
@@ -363,34 +382,36 @@ export async function probeModelCapabilities(
 export async function completeChat(
   cfg: ModelConfig,
   messages: ChatTurn[],
-  options: { temperature?: number; maxTokens?: number } = {},
+  options: { temperature?: number; maxTokens?: number; label?: string } = {},
 ): Promise<string> {
-  const res = await fetch(`${cfg.baseUrl.replace(/\/$/, '')}/chat/completions`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json', authorization: `Bearer ${cfg.apiKey}` },
-    body: JSON.stringify({
-      model: cfg.model,
-      messages,
-      stream: false,
-      temperature: options.temperature ?? 0.4,
-      max_tokens: options.maxTokens ?? 2400,
-    }),
+  return withModelSlot(slotMetaFromConfig(cfg, 'complete', options.label ?? '辅助调用'), async () => {
+    const res = await fetch(`${cfg.baseUrl.replace(/\/$/, '')}/chat/completions`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${cfg.apiKey}` },
+      body: JSON.stringify({
+        model: cfg.model,
+        messages,
+        stream: false,
+        temperature: options.temperature ?? 0.4,
+        max_tokens: options.maxTokens ?? 2400,
+      }),
+    });
+
+    if (!res.ok) {
+      const body = await res.text().catch(() => '');
+      throw new Error(`模型请求失败 ${res.status} ${body.slice(0, 300)}`);
+    }
+
+    const json = (await res.json()) as {
+      choices?: { message?: { content?: unknown } }[];
+    };
+    const content = json?.choices?.[0]?.message?.content;
+    if (typeof content === 'string') return content;
+    if (Array.isArray(content)) {
+      return content
+        .map((part: any) => (typeof part === 'string' ? part : String(part?.text ?? '')))
+        .join('');
+    }
+    return '';
   });
-
-  if (!res.ok) {
-    const body = await res.text().catch(() => '');
-    throw new Error(`模型请求失败 ${res.status} ${body.slice(0, 300)}`);
-  }
-
-  const json = (await res.json()) as {
-    choices?: { message?: { content?: unknown } }[];
-  };
-  const content = json?.choices?.[0]?.message?.content;
-  if (typeof content === 'string') return content;
-  if (Array.isArray(content)) {
-    return content
-      .map((part: any) => (typeof part === 'string' ? part : String(part?.text ?? '')))
-      .join('');
-  }
-  return '';
 }

@@ -1,16 +1,18 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Agent, Task } from '@sbot/shared';
 import {
-  bindGitlabRepo, createGitlabMessageTask, fetchAgents, fetchGitStatus, fetchGitlabBranches, fetchGitlabCommits, fetchGitlabLink, fetchGitlabLinks, fetchGitlabMessages,
-  fetchGitlabMr, fetchGitlabMrs, fetchGitlabStatus, fetchTasks, linkTaskMr, postGitlabMrStatus,
-  readGitlabMessages, reviewGitlabMr, searchGitlabProjects, syncGitlab, syncGitlabReviews, unbindGitlabRepo, parseGitRemotePath,
-  type GlDiffFile, type GlLink, type GlMessage, type GlMr, type GlProject,
+  bindGitlabRepo, createGitlabMessageTask, createNoticeTask, fetchAgents, fetchCloudTerminals, fetchGitStatus, fetchGitlabBranches, fetchGitlabCommits, fetchGitlabLink, fetchGitlabLinks,
+  fetchGitlabMr, fetchGitlabMrs, fetchMessageCenter, fetchMessageStatus, fetchTasks, linkTaskMr, parseSharedAgentNotice, postGitlabMrStatus,
+  readMessages, reviewGitlabMr, searchGitlabProjects, stripSharedAgentMarker, syncCloudAgent, syncGitlab, syncGitlabReviews, syncNotices, unbindGitlabRepo, parseGitRemotePath,
+  type GlDiffFile, type GlLink, type GlMr, type GlProject, type MessageCenterStatus, type MessageSource, type SharedAgentNoticePayload, type UnifiedMessage,
 } from './api';
 import { Markdown } from './markdown';
 
 type Tab = 'notify' | 'repo' | 'commits' | 'mr';
+type MsgSourceFilter = 'all' | MessageSource;
 
 const timeText = (ts: number) => new Date(ts).toLocaleString('zh-CN', { hour12: false }).slice(5, 16);
+const fullTimeText = (ts: number) => (ts ? new Date(ts).toLocaleString('zh-CN', { hour12: false }) : '');
 
 export function GitLabPage({
   onToast,
@@ -41,8 +43,9 @@ export function GitLabPage({
   onOpenCodeLocation?: (r: { conversationId: string | null; file: string; line: number; projectPath?: string }) => void;
 }) {
   const [tab, setTab] = useState<Tab>('notify');
-  const [status, setStatus] = useState<{ configured: boolean; baseUrl: string; unread: number } | null>(null);
-  const [messages, setMessages] = useState<GlMessage[]>([]);
+  const [status, setStatus] = useState<MessageCenterStatus | null>(null);
+  const [messages, setMessages] = useState<UnifiedMessage[]>([]);
+  const [msgSource, setMsgSource] = useState<MsgSourceFilter>('all');
   const [activeMsg, setActiveMsg] = useState<string | null>(null);
 
   const [link, setLink] = useState<GlLink | null>(null);
@@ -68,6 +71,8 @@ export function GitLabPage({
   const [agents, setAgents] = useState<Agent[]>([]);
   const [taskDialog, setTaskDialog] = useState<{
     messageId: string;
+    source: 'gitlab' | 'center-notice';
+    mode?: 'interpret' | 'task';
     title: string;
     description: string;
     priority: 'high' | 'mid' | 'low';
@@ -76,35 +81,40 @@ export function GitLabPage({
     busy: boolean;
   } | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
+  const [syncingShared, setSyncingShared] = useState(false);
   const unreadRef = useRef(onUnread);
   useEffect(() => { unreadRef.current = onUnread; }, [onUnread]);
 
   const load = useCallback(async () => {
     try {
-      const st = await fetchGitlabStatus();
+      const st = await fetchMessageStatus();
       setStatus(st);
-      if (!st.configured) return;
-      // 先把 MR 上的 AI 审查报告同步进来（服务端 60 秒节流），再拉通知
-      const synced = await syncGitlabReviews().catch(() => null);
-      const [msgs] = await Promise.all([fetchGitlabMessages().catch(() => [] as GlMessage[])]);
+      let msgs = await fetchMessageCenter().catch(() => [] as UnifiedMessage[]);
       setMessages(msgs);
       unreadRef.current?.(msgs.filter((m) => m.unread).length);
-      if (synced && (synced.created || synced.updated)) {
-        const again = await fetchGitlabMessages().catch(() => msgs);
-        setMessages(again);
-        unreadRef.current?.(again.filter((m) => m.unread).length);
-      }
-      const lk = conversation ? await fetchGitlabLink(conversation.id).catch(() => null) : null;
-      setLink(lk);
-      const linksAll = await fetchGitlabLinks().catch(() => [] as GlLink[]);
-      setAllLinks(linksAll);
-      setViewProjectId((prev) => (lk ? lk.projectId : (linksAll.some((l) => l.projectId === prev) ? prev : (linksAll[0]?.projectId ?? ''))));
       const [ts, ag] = await Promise.all([
         fetchTasks().catch(() => [] as Task[]),
         fetchAgents().catch(() => [] as Agent[]),
       ]);
       setTasks(ts);
       setAgents(ag);
+      if (st.gitlab.configured) {
+        // 先把 MR 上的 AI 审查报告同步进来（服务端 60 秒节流），再刷新消息
+        const synced = await syncGitlabReviews().catch(() => null);
+        if (synced && (synced.created || synced.updated)) {
+          msgs = await fetchMessageCenter().catch(() => msgs);
+          setMessages(msgs);
+          unreadRef.current?.(msgs.filter((m) => m.unread).length);
+        }
+        const lk = conversation ? await fetchGitlabLink(conversation.id).catch(() => null) : null;
+        setLink(lk);
+        const linksAll = await fetchGitlabLinks().catch(() => [] as GlLink[]);
+        setAllLinks(linksAll);
+        setViewProjectId((prev) => (lk ? lk.projectId : (linksAll.some((l) => l.projectId === prev) ? prev : (linksAll[0]?.projectId ?? ''))));
+      } else {
+        setLink(null);
+        setAllLinks([]);
+      }
     } catch (e) {
       onToast(String((e as Error).message ?? e));
     }
@@ -112,15 +122,19 @@ export function GitLabPage({
 
   useEffect(() => { void load(); }, [load]);
 
-  // 其他端/后台操作产生的通知：SSE 事件让 tick 变化，这里重新拉取
+  // 其他端/后台操作产生的消息：SSE 事件让 tick 变化，这里重新拉取
   useEffect(() => {
     if (!tick) return;
-    void fetchGitlabMessages()
-      .then((msgs) => {
+    void Promise.all([
+      fetchMessageCenter().catch(() => null),
+      fetchMessageStatus().catch(() => null),
+    ]).then(([msgs, st]) => {
+      if (msgs) {
         setMessages(msgs);
         unreadRef.current?.(msgs.filter((m) => m.unread).length);
-      })
-      .catch(() => { /* ignore */ });
+      }
+      if (st) setStatus(st);
+    });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tick]);
 
@@ -172,14 +186,44 @@ export function GitLabPage({
 
   const unread = useMemo(() => messages.filter((m) => m.unread).length, [messages]);
   const active = messages.find((m) => m.id === activeMsg) ?? null;
+  const activeSharedAgent = useMemo(
+    () => (active && active.source === 'center-notice' ? parseSharedAgentNotice(active.body) : null),
+    [active],
+  );
+  const sourceCounts = useMemo(() => ({
+    all: messages.length,
+    gitlab: messages.filter((m) => m.source === 'gitlab').length,
+    'center-notice': messages.filter((m) => m.source === 'center-notice').length,
+  }), [messages]);
+  const visibleMessages = useMemo(
+    () => (msgSource === 'all' ? messages : messages.filter((m) => m.source === msgSource)),
+    [messages, msgSource],
+  );
 
   async function doSync() {
     setBusy('sync');
     try {
-      const r = await syncGitlab();
-      onToast(`同步完成：新增 ${r.added} 条通知${r.errors.length ? `，${r.errors.length} 个仓库失败` : ''}`);
+      const parts: string[] = [];
+      const errs: string[] = [];
+      try {
+        const r = await syncNotices();
+        if (r.errors.length) errs.push(...r.errors);
+        else parts.push(`公告 +${r.added}${r.updated ? ` / 更新 ${r.updated}` : ''}${r.removed ? ` / 隐藏 ${r.removed}` : ''}`);
+      } catch (e) {
+        errs.push(String((e as Error).message ?? e));
+      }
+      if (status?.gitlab.configured) {
+        try {
+          const r = await syncGitlab();
+          parts.push(`GitLab +${r.added}`);
+          if (r.errors.length) errs.push(...r.errors);
+        } catch (e) {
+          errs.push(String((e as Error).message ?? e));
+        }
+      }
+      if (parts.length) onToast(`同步完成：${parts.join('，')}${errs.length ? `（${errs.length} 个错误）` : ''}`);
+      if (errs.length) onToast(errs[0]!);
       await load();
-      if (r.errors.length) onToast(r.errors[0]!);
     } catch (e) {
       onToast(String((e as Error).message ?? e));
     } finally {
@@ -187,12 +231,60 @@ export function GitLabPage({
     }
   }
 
-  async function openMsg(m: GlMessage) {
+  async function openMsg(m: UnifiedMessage) {
     setActiveMsg(m.id);
     if (m.unread) {
-      const r = await readGitlabMessages({ id: m.id }).catch(() => null);
+      const r = await readMessages({ id: m.id }).catch(() => null);
       setMessages((prev) => prev.map((x) => (x.id === m.id ? { ...x, unread: false } : x)));
       if (r) unreadRef.current?.(r.unread);
+      void fetchMessageStatus().then(setStatus).catch(() => { /* ignore */ });
+    }
+  }
+
+  async function copyBody(text: string) {
+    try {
+      await navigator.clipboard.writeText(text);
+      onToast('已复制公告正文');
+      return;
+    } catch { /* 尝试兼容旧环境 */ }
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    try {
+      document.execCommand('copy');
+      onToast('已复制公告正文');
+    } catch {
+      onToast('复制失败，请手动选择正文复制');
+    }
+    ta.remove();
+  }
+
+  /** 把公告里分享的智能体从来源终端同步到本地 */
+  async function syncSharedAgent(payload: SharedAgentNoticePayload) {
+    if (syncingShared) return;
+    const agent = payload.agent ?? {};
+    const instanceId = String(payload.instanceId || '');
+    const agentId = String(payload.agentId || agent.id || '');
+    if (!instanceId || !agentId) {
+      onToast('公告里缺少来源终端或智能体 ID，无法同步');
+      return;
+    }
+    setSyncingShared(true);
+    try {
+      const { terminals } = await fetchCloudTerminals();
+      const terminal = terminals.find((t) => String(t.instanceId || '') === instanceId);
+      if (!terminal) throw new Error('未找到分享该智能体的终端上报记录（对方终端可能已下线或被删除）');
+      const r = await syncCloudAgent(Number(terminal.id), agentId, true);
+      onToast(r.warning
+        ? `已同步「${agent.name || agentId}」到本地（${r.warning}）`
+        : `已同步智能体「${agent.name || agentId}」到本地${r.messages ? `（含 ${r.messages} 条记忆）` : ''}`);
+    } catch (e) {
+      onToast(String((e as Error)?.message ?? e));
+    } finally {
+      setSyncingShared(false);
     }
   }
 
@@ -209,7 +301,7 @@ export function GitLabPage({
     });
   }
 
-  function openTaskDialog(m: GlMessage) {
+  function openTaskDialog(m: UnifiedMessage) {
     const meta = (m.meta ?? {}) as Record<string, unknown>;
     const convId = (link && link.projectId === m.projectId ? link.conversationId : (meta.taskConversationId as string))
       || (conversation?.id ?? null);
@@ -217,6 +309,7 @@ export function GitLabPage({
     const label = (m.title || '').replace(/^AI 审查\s*·\s*/, '');
     setTaskDialog({
       messageId: m.id,
+      source: 'gitlab',
       title: `${isBlock ? '修复' : '跟进'} ${label} 的审查问题`,
       description: [
         m.body,
@@ -233,27 +326,84 @@ export function GitLabPage({
     });
   }
 
+  /** 打开公告的任务弹窗：mode=interpret 让智能体解读，mode=task 生成跟进任务 */
+  function openNoticeDialog(m: UnifiedMessage, mode: 'interpret' | 'task') {
+    const meta = (m.meta ?? {}) as Record<string, unknown>;
+    const convId = (meta.taskConversationId as string) || (conversation?.id ?? null);
+    const when = fullTimeText(m.createdAt);
+    const who = m.author || '技术组件中心';
+    const body = m.body || '（公告没有正文）';
+    const isInterpret = mode === 'interpret';
+    const title = isInterpret ? `解读公告：${m.title}` : `跟进公告：${m.title}`;
+    const description = isInterpret
+      ? [
+        `公告标题：${m.title}`,
+        `发布人：${who}`,
+        when ? `发布时间：${when}` : '',
+        '',
+        '公告正文：',
+        body,
+        '',
+        '---',
+        '请解读这篇技术组件中心公告：',
+        '1. 用简明语言概括公告的核心内容和适用范围；',
+        '2. 标出对当前团队/项目的关键影响、风险和需要采取的行动；',
+        '3. 给出可执行的后续建议。',
+      ].filter((line) => line !== undefined).join('\n')
+      : [
+        `公告标题：${m.title}`,
+        `发布人：${who}`,
+        when ? `发布时间：${when}` : '',
+        '',
+        '公告正文：',
+        body,
+        '',
+        '---',
+        '请阅读以上技术组件中心公告，梳理需要落实的事项并跟进完成；如有需要确认的信息，请在任务或会话中说明。',
+      ].filter((line) => line !== undefined).join('\n');
+    setTaskDialog({
+      messageId: m.id,
+      source: 'center-notice',
+      mode,
+      title,
+      description,
+      priority: 'mid',
+      assigneeId: '',
+      conversationId: convId,
+      busy: false,
+    });
+  }
+
   async function submitTask() {
     const d = taskDialog;
     if (!d) return;
     setTaskDialog({ ...d, busy: true });
     try {
-      const r = await createGitlabMessageTask(d.messageId, {
+      const input = {
         title: d.title,
         description: d.description,
         priority: d.priority,
         assigneeId: d.assigneeId || null,
         conversationId: d.conversationId,
-      });
+      };
+      const r = d.source === 'center-notice'
+        ? await createNoticeTask(d.messageId, { ...input, mode: d.mode ?? 'task' })
+        : await createGitlabMessageTask(d.messageId, input);
       setMessages((prev) => prev.map((x) => (x.id === d.messageId
         ? { ...x, meta: { ...(x.meta ?? {}), taskId: r.task.id, taskTitle: r.task.title, taskConversationId: r.conversationId } }
         : x)));
       setTasks(await fetchTasks().catch(() => tasks));
       setTaskDialog(null);
       onTaskCreated?.(r);
-      onToast(r.assigneeId
-        ? '已生成任务并派发给智能体开始执行，可在任务列表或智能体私聊里查看'
-        : '已生成任务，可在任务列表或会话任务气泡里看到');
+      if (d.source === 'center-notice' && d.mode === 'interpret') {
+        onToast(r.assigneeId
+          ? '已派发给智能体开始解读，稍后可在智能体私聊或任务列表里查看'
+          : '已生成解读任务，可在任务列表里查看');
+      } else {
+        onToast(r.assigneeId
+          ? '已生成任务并派发给智能体开始执行，可在任务列表或智能体私聊里查看'
+          : '已生成任务，可在任务列表或会话任务气泡里看到');
+      }
     } catch (e) {
       setTaskDialog({ ...d, busy: false });
       onToast(String((e as Error).message ?? e));
@@ -325,7 +475,9 @@ export function GitLabPage({
       setReport(r.report);
       setReportMeta(`${r.model} · ${r.files} 个文件${r.posted ? ' · 已回写评论' : ''}`);
       onToast(r.posted ? '审查完成，已回写到 GitLab' : '审查完成');
-      setMessages(await fetchGitlabMessages().catch(() => messages));
+      const refreshed = await fetchMessageCenter().catch(() => messages);
+      setMessages(refreshed);
+      unreadRef.current?.(refreshed.filter((m) => m.unread).length);
     } catch (e) {
       onToast(String((e as Error).message ?? e));
     } finally {
@@ -364,72 +516,106 @@ export function GitLabPage({
     }
   }
 
-  if (status && !status.configured) {
-    return (
-      <div className="page gl-page">
-        <div className="gl-empty">
-          <h2>GitLab 还没有配置</h2>
-          <p>去「设置 → GitLab」填地址和 Access Token，然后回来绑定仓库。</p>
-        </div>
-      </div>
-    );
-  }
-
   return (
     <div className="page gl-page">
       <div className="gl-head">
         <div>
-          <h2>GitLab 消息</h2>
+          <h2>消息中心</h2>
           <p>
-            {status?.baseUrl || ''}
-            {conversation ? ` · 当前会话：${conversation.title}` : ' · 未打开会话'}
-            {link ? ` · 已绑定 ${link.projectPath}` : ' · 未绑定仓库'}
+            GitLab：{status ? (status.gitlab.configured ? (status.gitlab.baseUrl || '已配置') : '未配置') : '…'}
+            {' · '}中心公告：{status?.center.url || '…'}
+            {status?.center.lastSyncAt ? ` · 上次公告同步 ${fullTimeText(status.center.lastSyncAt)}` : ' · 公告尚未同步'}
+            {conversation ? ` · 当前会话：${conversation.title}` : ''}
           </p>
+          {status?.center.lastError ? (
+            <p className="gl-sync-warn">⚠ 公告同步失败：{status.center.lastError}（已保留本地缓存，可稍后点「立即刷新」重试）</p>
+          ) : null}
         </div>
         <div className="gl-actions">
-          <button className="btn" disabled={busy === 'sync'} onClick={() => void doSync()}>{busy === 'sync' ? '同步中…' : '同步 MR'}</button>
-          <button className="btn" onClick={() => { void readGitlabMessages({ all: true }).then(() => { setMessages((p) => p.map((m) => ({ ...m, unread: false }))); unreadRef.current?.(0); }); }}>全部已读</button>
+          <button className="btn" disabled={busy === 'sync'} onClick={() => void doSync()}>{busy === 'sync' ? '刷新中…' : '立即刷新'}</button>
+          <button
+            className="btn"
+            onClick={() => {
+              void readMessages({ all: true }).then(() => {
+                setMessages((p) => p.map((m) => ({ ...m, unread: false })));
+                unreadRef.current?.(0);
+                void fetchMessageStatus().then(setStatus).catch(() => { /* ignore */ });
+              });
+            }}
+          >
+            全部已读
+          </button>
         </div>
       </div>
 
       <div className="gl-tabs">
-        <button className={tab === 'notify' ? 'on' : ''} onClick={() => setTab('notify')}>通知 {unread ? <b>{unread}</b> : null}</button>
-        <button className={tab === 'repo' ? 'on' : ''} onClick={() => setTab('repo')}>仓库绑定</button>
+        <button className={tab === 'notify' ? 'on' : ''} onClick={() => setTab('notify')}>消息 {unread ? <b>{unread}</b> : null}</button>
+        <button className={tab === 'repo' ? 'on' : ''} onClick={() => setTab('repo')}>GitLab 仓库</button>
         <button className={tab === 'commits' ? 'on' : ''} onClick={() => setTab('commits')}>分支与提交</button>
         <button className={tab === 'mr' ? 'on' : ''} onClick={() => setTab('mr')}>MR</button>
       </div>
 
       {tab === 'notify' && (
-        <div className="gl-split">
+        <>
+          <div className="gl-source-filter">
+            <button className={msgSource === 'all' ? 'on' : ''} onClick={() => setMsgSource('all')}>全部 <span>{sourceCounts.all}</span></button>
+            <button className={msgSource === 'gitlab' ? 'on' : ''} onClick={() => setMsgSource('gitlab')}>GitLab <span>{sourceCounts.gitlab}</span></button>
+            <button className={msgSource === 'center-notice' ? 'on' : ''} onClick={() => setMsgSource('center-notice')}>中心公告 <span>{sourceCounts['center-notice']}</span></button>
+          </div>
+          <div className="gl-split">
           <div className="gl-list">
-            {messages.length === 0 && <div className="mt-empty">还没有通知。绑定仓库后点「同步 MR」，或对 MR 做一次自动审查。</div>}
-            {messages.map((m) => (
+            {visibleMessages.length === 0 && (
+              <div className="mt-empty">
+                {messages.length === 0
+                  ? '还没有消息。绑定 GitLab 仓库后同步 MR，或等待技术组件中心发布公告。'
+                  : msgSource === 'center-notice'
+                    ? '中心公告暂时为空，可点右上角「立即刷新」。'
+                    : '当前来源没有消息。'}
+              </div>
+            )}
+            {visibleMessages.map((m) => {
+              const shared = m.source === 'center-notice' ? parseSharedAgentNotice(m.body) : null;
+              return (
               <button key={m.id} className={`gl-item ${m.unread ? 'unread' : ''} ${activeMsg === m.id ? 'on' : ''}`} onClick={() => void openMsg(m)}>
-                <span className={`gl-kind ${m.kind}`}>{m.kind === 'review' || m.kind === 'ai-review' ? '评审' : m.kind === 'test' ? '测试' : 'MR'}</span>
+                {m.source === 'center-notice' ? (
+                  <span className={`gl-kind notice${m.pinned ? ' pinned' : ''}${shared ? ' shared' : ''}`}>{m.pinned ? '置顶' : shared ? (shared.event === 'version' ? '版本' : '智能体') : '公告'}</span>
+                ) : (
+                  <span className={`gl-kind ${m.kind}`}>{m.kind === 'review' || m.kind === 'ai-review' ? '评审' : m.kind === 'test' ? '测试' : 'MR'}</span>
+                )}
                 <span className="gl-item-main">
                   <span className="t">
-                    {m.kind === 'ai-review' && (
+                    {m.source === 'gitlab' && m.kind === 'ai-review' && (
                       <span className={`gl-result ${String(m.result || '').toLowerCase()}`}>
                         {m.result === 'BLOCK' ? 'BLOCK' : m.result === 'PASS' ? 'PASS' : '报告'}
                       </span>
                     )}
                     {m.title}
                   </span>
-                  <span className="s">{timeText(m.createdAt)}{m.projectName ? ` · ${m.projectName}` : ''}</span>
+                  {m.source === 'center-notice' && m.summary ? <span className="s gl-item-summary">{m.summary}</span> : null}
+                  <span className="s">
+                    {timeText(m.createdAt)}
+                    {m.source === 'center-notice'
+                      ? ` · ${shared?.actor || shared?.sharer || m.author || '技术组件中心'}`
+                      : (m.projectName ? ` · ${m.projectName}` : '')}
+                  </span>
                 </span>
                 {m.unread && <i className="dot" />}
               </button>
-            ))}
+              );
+            })}
           </div>
           <div className="gl-detail">
             {!active ? (
-              <div className="mt-empty">选一条通知查看详情</div>
+              <div className="mt-empty">选一条消息查看详情</div>
             ) : (
               <>
                 <div className="gl-detail-head">
-                  <h3>{active.title}</h3>
+                  <h3>
+                    {active.source === 'center-notice' && active.pinned ? <span className="gl-pin">置顶</span> : null}
+                    {active.title}
+                  </h3>
                   <div className="gl-detail-actions">
-                    {active.mrIid && active.projectId && (
+                    {active.source === 'gitlab' && active.mrIid && active.projectId && (
                       <button
                         className="btn"
                         onClick={() => {
@@ -453,10 +639,57 @@ export function GitLabPage({
                         查看 MR 变更
                       </button>
                     )}
-                    <a className="btn" href={active.url} target="_blank" rel="noreferrer">打开 GitLab</a>
+                    {active.source === 'gitlab' && active.url ? (
+                      <a className="btn" href={active.url} target="_blank" rel="noreferrer">打开 GitLab</a>
+                    ) : null}
                   </div>
                 </div>
-                {active.kind === 'ai-review' ? (
+                {active.source === 'center-notice' ? (
+                  activeSharedAgent ? (
+                    <>
+                      <div className="gl-notice-meta">
+                        <span>来源：技术组件中心</span>
+                        <span>{activeSharedAgent.event === 'version' ? '更新人' : '分享人'}：{activeSharedAgent.actor || activeSharedAgent.sharer || active.author || '—'}</span>
+                        <span>发布时间：{fullTimeText(active.createdAt)}</span>
+                        <span>浏览 {Number(active.meta?.viewNums ?? 0)}</span>
+                        <span>点赞 {Number(active.meta?.batterNums ?? 0)}</span>
+                        {active.meta?.taskId ? <span className="ok">已生成任务</span> : null}
+                      </div>
+                      <div className="gl-notice-actions">
+                        <button className="btn primary" disabled={syncingShared} onClick={() => void syncSharedAgent(activeSharedAgent)}>
+                          {syncingShared ? '同步中…' : '同步到本地'}
+                        </button>
+                        <button className="btn" onClick={() => openNoticeDialog(active, 'interpret')}>让智能体解读</button>
+                        <button className="btn" onClick={() => openNoticeDialog(active, 'task')}>生成任务</button>
+                        <button className="btn" onClick={() => void copyBody(sharedAgentCopyText(activeSharedAgent))}>复制详情</button>
+                        {active.meta?.taskId && active.meta?.taskConversationId && onOpenConversation ? (
+                          <button className="btn" onClick={() => onOpenConversation(String(active.meta?.taskConversationId))}>打开任务会话</button>
+                        ) : null}
+                      </div>
+                      <SharedAgentCard payload={activeSharedAgent} />
+                    </>
+                  ) : (
+                    <>
+                      <div className="gl-notice-meta">
+                        <span>来源：技术组件中心</span>
+                        {active.author ? <span>发布人：{active.author}</span> : null}
+                        <span>发布时间：{fullTimeText(active.createdAt)}</span>
+                        <span>浏览 {Number(active.meta?.viewNums ?? 0)}</span>
+                        <span>点赞 {Number(active.meta?.batterNums ?? 0)}</span>
+                        {active.meta?.taskId ? <span className="ok">已生成任务</span> : null}
+                      </div>
+                      <div className="gl-notice-actions">
+                        <button className="btn primary" onClick={() => openNoticeDialog(active, 'interpret')}>让智能体解读</button>
+                        <button className="btn" onClick={() => openNoticeDialog(active, 'task')}>生成任务</button>
+                        <button className="btn" onClick={() => void copyBody(active.body || active.title)}>复制正文</button>
+                        {active.meta?.taskId && active.meta?.taskConversationId && onOpenConversation ? (
+                          <button className="btn" onClick={() => onOpenConversation(String(active.meta?.taskConversationId))}>打开任务会话</button>
+                        ) : null}
+                      </div>
+                      <pre className="gl-body gl-notice-body">{stripSharedAgentMarker(active.body) || '（公告没有正文）'}</pre>
+                    </>
+                  )
+                ) : active.kind === 'ai-review' ? (
                 <>
                   <div className="gl-review-meta">
                     <span className={`gl-result ${String(active.result || '').toLowerCase()}`}>
@@ -516,9 +749,17 @@ export function GitLabPage({
             )}
           </div>
         </div>
+        </>
       )}
 
-      {tab === 'repo' && (
+      {tab !== 'notify' && status && !status.gitlab.configured && (
+        <div className="gl-empty">
+          <h2>GitLab 还没有配置</h2>
+          <p>去「设置 → GitLab」填地址和 Access Token，然后回来绑定仓库。消息中心的中心公告仍可正常查看。</p>
+        </div>
+      )}
+
+      {tab === 'repo' && status?.gitlab.configured && (
         <div className="gl-repo">
           {link && (
             <div className="gl-link">
@@ -656,7 +897,7 @@ export function GitLabPage({
         </div>
       )}
 
-      {tab === 'commits' && (
+      {tab === 'commits' && status?.gitlab.configured && (
         <div className="gl-commits">
           {allLinks.length > 1 && (
             <div className="gl-branch" style={{ marginBottom: 8 }}>
@@ -691,7 +932,7 @@ export function GitLabPage({
         </div>
       )}
 
-      {tab === 'mr' && (
+      {tab === 'mr' && status?.gitlab.configured && (
         <div className="gl-split">
           <div className="gl-list">
             {allLinks.length > 1 && (
@@ -760,8 +1001,18 @@ export function GitLabPage({
         <div className="overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) setTaskDialog(null); }}>
           <div className="sheet gl-task-sheet">
             <div className="sheet-head">
-              <h3>生成任务</h3>
-              <p>任务会挂到绑定会话，并默认指派该会话里的智能体，之后走现有任务流程。</p>
+              <h3>
+                {taskDialog.source === 'center-notice'
+                  ? (taskDialog.mode === 'interpret' ? '让智能体解读公告' : '生成公告任务')
+                  : '生成任务'}
+              </h3>
+              <p>
+                {taskDialog.source === 'center-notice'
+                  ? (taskDialog.mode === 'interpret'
+                    ? '会创建一条解读任务并派发给智能体，解读结果可在智能体私聊或任务列表里查看。'
+                    : '任务会关联当前会话并派发给智能体，之后走现有任务流程。')
+                  : '任务会挂到绑定会话，并默认指派该会话里的智能体，之后走现有任务流程。'}
+              </p>
             </div>
             <div className="sheet-body">
               <label className="field">
@@ -784,24 +1035,121 @@ export function GitLabPage({
                 <label className="field">
                   <span>指派智能体</span>
                   <select className="input" value={taskDialog.assigneeId} onChange={(e) => setTaskDialog({ ...taskDialog, assigneeId: e.target.value })}>
-                    <option value="">自动（绑定会话里的智能体）</option>
+                    <option value="">
+                      {taskDialog.source === 'center-notice' ? '自动（当前会话或默认智能体）' : '自动（绑定会话里的智能体）'}
+                    </option>
                     {agents.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
                   </select>
                 </label>
               </div>
               <p className="sub" style={{ margin: 0 }}>
-                {taskDialog.conversationId ? '会话：已绑定到该仓库的会话' : '会话：未绑定（只生成任务，不进会话）'}
+                {taskDialog.source === 'center-notice'
+                  ? (taskDialog.conversationId ? '会话：当前打开的会话' : '会话：未打开（会自动选择默认智能体执行）')
+                  : (taskDialog.conversationId ? '会话：已绑定到该仓库的会话' : '会话：未绑定（只生成任务，不进会话）')}
               </p>
             </div>
             <div className="sheet-foot">
               <button className="btn" onClick={() => setTaskDialog(null)}>取消</button>
               <button className="btn primary" disabled={taskDialog.busy || !taskDialog.title.trim()} onClick={() => void submitTask()}>
-                {taskDialog.busy ? '生成中…' : '生成任务'}
+                {taskDialog.busy
+                  ? '处理中…'
+                  : taskDialog.source === 'center-notice' && taskDialog.mode === 'interpret'
+                    ? '开始解读'
+                    : '生成任务'}
               </button>
             </div>
           </div>
         </div>
       )}
+    </div>
+  );
+}
+
+function sharedAgentCopyText(p: SharedAgentNoticePayload): string {
+  const a = p.agent ?? {};
+  const isVersion = p.event === 'version';
+  const who = p.actor || p.sharer || 'S-BOT 用户';
+  const ver = p.version || a.version || '1.0.0';
+  return [
+    isVersion
+      ? `【智能体版本更新】${who} 更新了智能体「${a.name || ''}」v${ver}`
+      : `【智能体共享】${who} 分享了智能体「${a.name || ''}」`,
+    isVersion ? `更新人：${who}` : `分享人：${who}`,
+    `所属终端：${p.terminalName || '—'}`,
+    ...(isVersion ? [
+      `版本变更：${p.fromVersion ? `v${p.fromVersion} → ` : ''}v${ver}`,
+      `更新说明：${p.note || '发布新版本'}`,
+    ] : []),
+    `岗位/角色：${a.role || '—'}`,
+    `负责人：${a.owner || p.sharer || '—'}`,
+    `简介：${a.description || '无'}`,
+    `模型：${a.model || '未绑定'}`,
+    `版本：${ver}`,
+    `分组：${a.group || '—'}`,
+    `可用工具：${(a.tools ?? []).join('、') || '无'}`,
+    `绑定技能：${(a.skills ?? []).join('、') || '无'}`,
+    `关联知识库：${(a.kbIds ?? []).join('、') || '无'}`,
+    `标签：${(a.tags ?? []).join('、') || '无'}`,
+    a.systemPrompt ? `系统提示词：\n${a.systemPrompt}` : '',
+  ].filter(Boolean).join('\n');
+}
+
+function SharedAgentCard({ payload }: { payload: SharedAgentNoticePayload }) {
+  const agent = payload.agent ?? {};
+  const isVersion = payload.event === 'version';
+  const color = agent.color || '#5B8CFF';
+  const initial = agent.initial || (agent.name || '智').slice(0, 1);
+  const who = payload.actor || payload.sharer || '—';
+  const ver = payload.version || agent.version || '1.0.0';
+  const tags = agent.tags ?? [];
+  const skills = agent.skills ?? [];
+  const kbIds = agent.kbIds ?? [];
+  const tools = agent.tools ?? [];
+  return (
+    <div className="gl-shared-agent">
+      <div className="gl-sa-head">
+        <div className="av" style={{ width: 44, height: 44, flexBasis: 44, fontSize: 16, background: `${color}22`, border: `2px solid ${color}`, color }}>{initial}</div>
+        <div className="gl-sa-title">
+          <h4>{agent.name || '未命名智能体'} <span className="gl-sa-badge">{isVersion ? '版本更新' : '智能体分享'}</span></h4>
+          <div>{agent.role || '—'}</div>
+        </div>
+        <div className="gl-sa-sharer">{isVersion ? '更新人' : '分享人'} <b>{who}</b></div>
+      </div>
+      {isVersion ? (
+        <div className="gl-sa-version">
+          <b>v{payload.fromVersion ? `${payload.fromVersion} → ` : ''}v{ver}</b>
+          {payload.note ? <span>{payload.note}</span> : <span>发布新版本</span>}
+        </div>
+      ) : null}
+      {agent.description ? <p className="gl-sa-desc">{agent.description}</p> : null}
+      <div className="gl-sa-grid">
+        <div><span>负责人</span><b>{agent.owner || payload.sharer || '—'}</b></div>
+        <div><span>所属终端</span><b>{payload.terminalName || '—'}</b></div>
+        <div><span>模型</span><b>{agent.model || '未绑定'}</b></div>
+        <div><span>版本</span><b>{agent.version || '1.0.0'}</b></div>
+        <div><span>分组</span><b>{agent.group || '—'}</b></div>
+        <div><span>可用工具</span><b>{tools.length ? tools.join('、') : '无'}</b></div>
+      </div>
+      <div className="gl-sa-lists">
+        <div>
+          <span>绑定技能</span>
+          {skills.length ? skills.map((s, i) => <i key={`${s}-${i}`}>{s}</i>) : <em>无</em>}
+        </div>
+        <div>
+          <span>关联知识库</span>
+          {kbIds.length ? kbIds.map((s, i) => <i key={`${s}-${i}`}>{s}</i>) : <em>无</em>}
+        </div>
+        <div>
+          <span>标签</span>
+          {tags.length ? tags.map((s, i) => <i key={`${s}-${i}`} className="tag">{s}</i>) : <em>无</em>}
+        </div>
+      </div>
+      {agent.systemPrompt ? (
+        <div className="gl-sa-prompt-wrap">
+          <div className="gl-sa-section-title">系统提示词（节选）</div>
+          <pre className="gl-sa-prompt">{agent.systemPrompt}</pre>
+        </div>
+      ) : null}
     </div>
   );
 }

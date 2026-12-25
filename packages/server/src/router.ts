@@ -14,7 +14,23 @@ const CODE_HINTS = /(代码|实现|重构|bug|报错|异常|接口|函数|类|sq
 
 const cooling = new Map<string, number>();
 
+export interface RouteRecord {
+  at: number;
+  kind: 'pick' | 'fallback';
+  agentId: string;
+  agentName: string;
+  conversationId: string;
+  modelId: string;
+  modelName: string;
+  reason: string;
+  candidates: string[];
+}
+
+const routeLog: RouteRecord[] = [];
+const MAX_ROUTE_LOG = 120;
+
 export function markModelFailure(modelId: string, ms = 5 * 60 * 1000): void {
+  if (!modelId) return;
   cooling.set(modelId, Date.now() + ms);
 }
 
@@ -28,6 +44,31 @@ export function isCooling(modelId: string): boolean {
   return true;
 }
 
+export function recordRouteEvent(input: Omit<RouteRecord, 'at'>): void {
+  routeLog.push({ ...input, at: Date.now() });
+  if (routeLog.length > MAX_ROUTE_LOG) routeLog.splice(0, routeLog.length - MAX_ROUTE_LOG);
+}
+
+/** 最近的模型路由记录（新的在前） */
+export function listRouteLog(limit = 30): RouteRecord[] {
+  return routeLog.slice(-Math.max(1, Math.min(MAX_ROUTE_LOG, limit))).reverse();
+}
+
+/** 当前处于失败冷却期的模型（供状态接口/设置页展示） */
+export function listCoolingModels(): Array<{ modelId: string; modelName: string; until: number; remainingMs: number }> {
+  const now = Date.now();
+  const out: Array<{ modelId: string; modelName: string; until: number; remainingMs: number }> = [];
+  for (const [modelId, until] of [...cooling.entries()]) {
+    if (until <= now) {
+      cooling.delete(modelId);
+      continue;
+    }
+    const m = getModel(modelId);
+    out.push({ modelId, modelName: m?.name ?? modelId, until, remainingMs: until - now });
+  }
+  return out.sort((a, b) => b.remainingMs - a.remainingMs);
+}
+
 export interface RouteResult {
   model: ModelInfo | null;
   reason: string;
@@ -35,7 +76,7 @@ export interface RouteResult {
   candidates: ModelInfo[];
 }
 
-export function pickModelFor(agent: Agent, conv: Conversation | null, text: string): RouteResult {
+function pickModelForRaw(agent: Agent, conv: Conversation | null, text: string): RouteResult {
   const models = listModels();
   if (!models.length) return { model: null, reason: '还没有配置模型', candidates: [] };
 
@@ -89,4 +130,20 @@ export function pickModelFor(agent: Agent, conv: Conversation | null, text: stri
     reason: `自动路由（${best.m.name}，得分 ${best.score}）`,
     candidates: scored.map((s) => s.m),
   };
+}
+
+/** 路由入口：选择模型并记录本次路由原因，便于设置页/状态接口观测 */
+export function pickModelFor(agent: Agent, conv: Conversation | null, text: string): RouteResult {
+  const r = pickModelForRaw(agent, conv, text);
+  recordRouteEvent({
+    kind: 'pick',
+    agentId: agent.id,
+    agentName: agent.name,
+    conversationId: conv?.id ?? '',
+    modelId: r.model?.id ?? '',
+    modelName: r.model?.name ?? '',
+    reason: r.reason,
+    candidates: r.candidates.map((m) => m.id),
+  });
+  return r;
 }

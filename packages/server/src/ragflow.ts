@@ -76,9 +76,14 @@ export async function ragflowStatus(): Promise<{
     return { ok: false, configured: false, baseUrl, error: '还没有填 RAGFlow API Key' };
   }
   try {
-    const json = await rf('/api/v1/datasets?page=1&page_size=100', {}, 5000);
-    const list = Array.isArray(json?.data) ? json.data : [];
-    return { ok: true, configured: true, baseUrl, datasets: list.length };
+    let total = 0;
+    for (let page = 1; page <= 50; page++) {
+      const json = await rf(`/api/v1/datasets?page=${page}&page_size=100`, {}, 5000);
+      const list = Array.isArray(json?.data) ? json.data : [];
+      total += list.length;
+      if (list.length < 100) break;
+    }
+    return { ok: true, configured: true, baseUrl, datasets: total };
   } catch (e) {
     lastError = String((e as Error).message ?? e);
     return { ok: false, configured: true, baseUrl, error: lastError };

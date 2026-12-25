@@ -18,6 +18,7 @@ import {
 } from './repo.js';
 import type { Conversation } from '@sbot/shared';
 import { completeChat, type ChatTurn, type ModelConfig } from './runtime.js';
+import { slotMetaFromConfig, withModelSlot } from './modelScheduler.js';
 
 /**
  * Mattermost 私聊 <-> S-BOT 消息列表同步，以及按策略自动回复。
@@ -292,7 +293,7 @@ function modelConfig(): ModelConfig | null {
   if (!m || !m.baseUrl) return null;
   // 内置执行引擎的 opencode:// 协议不走 OpenAI 兼容 HTTP，这里跳过自动回复
   if (m.baseUrl.startsWith('opencode://')) return null;
-  return { baseUrl: m.baseUrl, apiKey: m.apiKey, model: m.model };
+  return { baseUrl: m.baseUrl, apiKey: m.apiKey, model: m.model, modelId: m.id, modelName: m.name };
 }
 
 function buildReplyTurns(convId: string, myHumanId: string): ChatTurn[] {
@@ -374,24 +375,26 @@ async function completeChatWithImages(cfg: ModelConfig, system: string, turns: C
       ];
     }
   }
-  const res = await fetch(`${cfg.baseUrl.replace(/\/$/, '')}/chat/completions`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json', authorization: `Bearer ${cfg.apiKey}` },
-    body: JSON.stringify({
-      model: cfg.model,
-      messages,
-      stream: false,
-      temperature: 0.6,
-      max_tokens: 600,
-    }),
-    signal: AbortSignal.timeout(60_000),
+  return withModelSlot(slotMetaFromConfig(cfg, 'mattermost', 'Mattermost 自动回复'), async () => {
+    const res = await fetch(`${cfg.baseUrl.replace(/\/$/, '')}/chat/completions`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${cfg.apiKey}` },
+      body: JSON.stringify({
+        model: cfg.model,
+        messages,
+        stream: false,
+        temperature: 0.6,
+        max_tokens: 600,
+      }),
+      signal: AbortSignal.timeout(60_000),
+    });
+    if (!res.ok) {
+      const body = await res.text().catch(() => '');
+      throw new Error(`模型请求失败 ${res.status} ${body.slice(0, 300)}`);
+    }
+    const json = (await res.json()) as { choices?: { message?: { content?: unknown } }[] };
+    return parseModelText(json?.choices?.[0]?.message?.content);
   });
-  if (!res.ok) {
-    const body = await res.text().catch(() => '');
-    throw new Error(`模型请求失败 ${res.status} ${body.slice(0, 300)}`);
-  }
-  const json = (await res.json()) as { choices?: { message?: { content?: unknown } }[] };
-  return parseModelText(json?.choices?.[0]?.message?.content);
 }
 
 async function generateAutoReply(

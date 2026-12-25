@@ -36,6 +36,10 @@ export interface CloudSharedAgent {
   skills?: string[];
   tags?: string[];
   tools?: string[];
+  owner?: string;
+  originAgentId?: string;
+  originInstanceId?: string;
+  originOwner?: string;
 }
 
 export interface CloudSharedSkill {

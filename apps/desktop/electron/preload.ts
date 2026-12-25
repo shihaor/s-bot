@@ -24,6 +24,8 @@ contextBridge.exposeInMainWorld('sbot', {
     url?: string;
     size?: number;
     releasedAt?: number;
+    minVersion?: string;
+    belowMin?: boolean;
     error?: string;
   }>,
   // 下载安装包（进度通过 onUpdateProgress 回传）

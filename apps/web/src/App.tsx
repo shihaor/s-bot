@@ -1,4 +1,4 @@
-﻿import { lazy, memo, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+﻿import { lazy, memo, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { Agent, ChatIntro, Conversation, GroupWorkflow, Member, Message, ModelInfo, Task } from '@sbot/shared';
 import confetti from 'canvas-confetti';
 import {
@@ -25,7 +25,7 @@ import {
   fetchAgents,
   fetchConversations,
   fetchHumans,
-  fetchGitlabStatus,
+  fetchMessageStatus,
   fetchGitStatus,
   fetchGitlabLinks,
   fetchWorkspaceTree,
@@ -68,6 +68,7 @@ import {
   replyHumanWait,
   replyPermission,
   replyForm,
+  submitAgentFeedback,
   acceptHandoff as acceptHandoffApi,
   fetchPendingInteractions,
   previewFile,
@@ -86,6 +87,8 @@ import {
   updateMember as updateMemberApi,
   updateTask as updateTaskApi,
   updateHumanRemark,
+  updateHumanProfile,
+  loginHuman,
   type ExecutionPlan,
   type KbDataset,
   type FormField,
@@ -102,6 +105,8 @@ import AgentsPage from './AgentsPage';
 import SkillsPage from './SkillsPage';
 import AgentCoach from './AgentCoach';
 import { OnboardingTour, ONBOARDING_STORAGE_KEY, type TourAction } from './OnboardingTour';
+import { EmojiPicker } from './EmojiPicker';
+import { IdleHockey, type IdlePhase } from './IdleHockey';
 
 /** 实验室只在进入时才加载（里面是一整套 3D 大屏，别拖慢首屏） */
 const LabPage = lazy(() => import('./LabPage'));
@@ -111,6 +116,99 @@ const ModelTopology = lazy(() => import('./ModelTopology').then((m) => ({ defaul
 const GitLabPage = lazy(() => import('./GitLabPage').then((m) => ({ default: m.GitLabPage })));
 const WorkReportPage = lazy(() => import('./WorkReportPage').then((m) => ({ default: m.WorkReportPage })));
 const TaskManagementPage = lazy(() => import('./TaskManagementPage').then((m) => ({ default: m.TaskManagementPage })));
+const EfficiencyCenterPage = lazy(() => import('./EfficiencyCenterPage'));
+
+/* ---------- 左侧菜单：默认顺序（实验室最后）+ 可拖拽自定义顺序 ---------- */
+
+type RailItemId = 'chat' | 'agents' | 'skills' | 'models' | 'servers' | 'network' | 'cloud' | 'gitlab' | 'work' | 'tasks' | 'efficiency' | 'lab';
+const RAIL_ORDER_KEY = 'sbot.rail.order.v2';
+const DEFAULT_RAIL_ORDER: RailItemId[] = ['chat', 'agents', 'skills', 'models', 'servers', 'network', 'cloud', 'gitlab', 'work', 'tasks', 'efficiency', 'lab'];
+
+const RAIL_ITEMS: Record<RailItemId, { title: string; icon: ReactNode }> = {
+  chat: {
+    title: '消息',
+    icon: <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><path d="M21 11.5a8.4 8.4 0 0 1-9 8.4 9 9 0 0 1-3.8-.8L3 20l1-4.3A8.4 8.4 0 0 1 12 3a8.4 8.4 0 0 1 9 8.5z" /></svg>,
+  },
+  agents: {
+    title: '智能体',
+    icon: <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><circle cx="9" cy="8" r="3.2" /><path d="M2.8 20a6.2 6.2 0 0 1 12.4 0" /><path d="M16.5 5.5a3 3 0 0 1 0 5.6" /><path d="M18 20a5.4 5.4 0 0 0-2.2-4.3" /></svg>,
+  },
+  skills: {
+    title: '技能',
+    icon: <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><path d="M13 2 4.5 13.5H11l-1 8.5 8.5-11.5H12z" /></svg>,
+  },
+  models: {
+    title: '连接拓扑',
+    icon: (
+      <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
+        <circle cx="5" cy="6" r="2.2" /><circle cx="5" cy="18" r="2.2" /><circle cx="19" cy="12" r="2.4" />
+        <path d="M7.2 6h5.2a2 2 0 0 1 2 2v1.6M7.2 18h5.2a2 2 0 0 0 2-2v-1.6" />
+      </svg>
+    ),
+  },
+  servers: {
+    title: '服务器维护',
+    icon: <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><rect x="3" y="3.5" width="18" height="7" rx="1.6" /><rect x="3" y="13.5" width="18" height="7" rx="1.6" /><circle cx="7" cy="7" r="0.9" fill="currentColor" /><circle cx="7" cy="17" r="0.9" fill="currentColor" /></svg>,
+  },
+  network: {
+    title: '网络监控',
+    icon: <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><path d="M3 12h4l2.6-6 4 12L16 9l2 3h3" /></svg>,
+  },
+  cloud: {
+    title: '云端终端',
+    icon: <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><path d="M7 18h10a4 4 0 0 0 .6-7.96A6 6 0 0 0 6 9.5 4.5 4.5 0 0 0 7 18z" /><path d="M12 11v5M9.8 13.2 12 11l2.2 2.2" /></svg>,
+  },
+  gitlab: {
+    title: '消息中心',
+    icon: <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><path d="M18 8a6 6 0 1 0-12 0c0 6-2 7-2 7h16s-2-1-2-7" /><path d="M10.3 20a2 2 0 0 0 3.4 0" /></svg>,
+  },
+  work: {
+    title: '工作内容',
+    icon: <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><rect x="4" y="3" width="16" height="18" rx="2" /><path d="M8 8h8M8 12h8M8 16h5" /></svg>,
+  },
+  tasks: {
+    title: '任务管理',
+    icon: <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><rect x="3.5" y="4" width="17" height="16" rx="2" /><path d="M7.5 9.5l2 2 4-4M7.5 16h9" /></svg>,
+  },
+  efficiency: {
+    title: '效能中心',
+    icon: <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><path d="M4 19V9m5 10V5m5 14v-7m5 7V3" /><path d="M3 19h18" opacity=".5" /></svg>,
+  },
+  lab: {
+    title: '实验室',
+    icon: <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><path d="M9.5 2.8h5" /><path d="M10.6 2.8v6.4L5.2 18.4A2 2 0 0 0 6.9 21.4h10.2a2 2 0 0 0 1.7-3L13.4 9.2V2.8" /><path d="M7.6 15.4h8.8" /></svg>,
+  },
+};
+
+function loadRailOrder(): RailItemId[] {
+  try {
+    const raw = JSON.parse(localStorage.getItem(RAIL_ORDER_KEY) ?? '[]');
+    if (Array.isArray(raw)) {
+      const seen = new Set<string>();
+      const out: RailItemId[] = [];
+      for (const id of raw) {
+        if (typeof id === 'string' && Object.prototype.hasOwnProperty.call(RAIL_ITEMS, id) && !seen.has(id)) {
+          seen.add(id);
+          out.push(id as RailItemId);
+        }
+      }
+      for (const id of DEFAULT_RAIL_ORDER) {
+        if (!seen.has(id)) out.push(id);
+      }
+      return out;
+    }
+  } catch { /* ignore */ }
+  return [...DEFAULT_RAIL_ORDER];
+}
+
+function reorderRail(order: RailItemId[], dragId: RailItemId, targetId: RailItemId, after: boolean): RailItemId[] {
+  if (dragId === targetId) return order;
+  const next = order.filter((id) => id !== dragId);
+  const idx = next.indexOf(targetId);
+  if (idx < 0) return [...next, dragId];
+  next.splice(after ? idx + 1 : idx, 0, dragId);
+  return next;
+}
 import SettingsPage from './SettingsPage';
 import WorkflowEditor from './WorkflowEditor';
 import WorkflowCoach from './WorkflowCoach';
@@ -715,10 +813,10 @@ function renderParts(
   );
 }
 
-function Avatar({ name, initial, color, size = 36 }: { name: string; initial: string; color: string; size?: number }) {
+function Avatar({ name, initial, color, size = 36, avatar }: { name: string; initial: string; color: string; size?: number; avatar?: string }) {
   return (
     <div
-      className="av"
+      className={`av${avatar ? ' has-img' : ''}`}
       title={name}
       style={{
         width: size,
@@ -730,7 +828,9 @@ function Avatar({ name, initial, color, size = 36 }: { name: string; initial: st
         color,
       }}
     >
-      {initial || name.slice(0, 1)}
+      {avatar
+        ? <img className="av-img" src={avatar} alt="" draggable={false} />
+        : (initial || name.slice(0, 1))}
     </div>
   );
 }
@@ -753,6 +853,7 @@ function loadLocalProfile(): LocalProfile {
           role: String(p.role ?? ''),
           color: String(p.color ?? '#5B8CFF'),
           initial: String(p.initial ?? String(p.name).slice(0, 1)),
+          avatar: p.avatar ? String(p.avatar) : undefined,
           status: p.status === 'busy' || p.status === 'away' ? p.status : 'online',
           sso: p.sso ? String(p.sso) : undefined,
         };
@@ -760,13 +861,14 @@ function loadLocalProfile(): LocalProfile {
     }
     const savedUser = localStorage.getItem('sbot.userInfo');
     if (savedUser) {
-      const u = JSON.parse(savedUser) as { name?: string; role?: string; initial?: string };
+      const u = JSON.parse(savedUser) as { name?: string; role?: string; initial?: string; avatar?: string };
       if (u.name) {
         return {
           name: u.name,
           role: u.role ?? '',
           color: '#5B8CFF',
           initial: u.initial ?? u.name.slice(0, 1),
+          avatar: u.avatar ? String(u.avatar) : undefined,
           status: 'online',
         };
       }
@@ -822,12 +924,24 @@ export default function App() {
   const [runtime, setRuntime] = useState('');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
-  const [view, setView] = useState<'chat' | 'home' | 'agents' | 'skills' | 'models' | 'gitlab' | 'work' | 'tasks' | 'lab' | 'servers' | 'network' | 'cloud' | 'settings'>('chat');
+  const [view, setView] = useState<'chat' | 'home' | 'agents' | 'skills' | 'models' | 'gitlab' | 'work' | 'tasks' | 'efficiency' | 'lab' | 'servers' | 'network' | 'cloud' | 'settings'>('chat');
+  /** 左侧菜单顺序（可拖拽调整，本地记忆） */
+  const [railOrder, setRailOrder] = useState<RailItemId[]>(loadRailOrder);
+  const [railDragId, setRailDragId] = useState<RailItemId | null>(null);
+  const [railDrop, setRailDrop] = useState<{ id: RailItemId; after: boolean } | null>(null);
+  const railDragMovedRef = useRef(false);
+  useEffect(() => {
+    try { localStorage.setItem(RAIL_ORDER_KEY, JSON.stringify(railOrder)); } catch { /* ignore */ }
+  }, [railOrder]);
   const [toast, setToast] = useState('');
   const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; conv: Conversation } | null>(null);
   /** 有新版本时右上角出现的更新入口 */
   const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
   const [updateOpen, setUpdateOpen] = useState(false);
+  const [appVersion, setAppVersion] = useState('');
+  const updateCheckAtRef = useRef(0);
+  /** 消息级人工反馈（采纳/未采纳），用于智能体效能诊断 */
+  const [msgFeedback, setMsgFeedback] = useState<Record<string, 'adopt' | 'reject'>>({});
   /** 哪个会话的执行引擎正在整理记忆（compaction） */
   const [compactingConv, setCompactingConv] = useState<string | null>(null);
   /** 通过服务端实时快照补出来的「正在运行」标记（刷新后用来恢复停止按钮） */
@@ -978,6 +1092,142 @@ export default function App() {
   /** 导出 / 分享会话弹窗 */
   const [shareTarget, setShareTarget] = useState<Conversation | null>(null);
   const [dragOver, setDragOver] = useState(false);
+  const [emojiOpen, setEmojiOpen] = useState(false);
+  const emojiWrapRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    if (!emojiOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (emojiWrapRef.current && !emojiWrapRef.current.contains(e.target as Node)) setEmojiOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setEmojiOpen(false); };
+    document.addEventListener('mousedown', onDown);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onDown);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [emojiOpen]);
+
+  /** 输入框空闲彩蛋：长时间无操作后结冰，小人跑出来打冰球 */
+  const [idlePhase, setIdlePhase] = useState<IdlePhase>('awake');
+  const canIdleHockey = view === 'chat'
+    && !!activeId
+    && input === ''
+    && attachments.length === 0
+    && fileRefs.length === 0
+    && lineRefs.length === 0
+    && !emojiOpen
+    && mention === null
+    && slash === null
+    && !dragOver
+    && !queueEdit
+    && !queueDrag
+    && !humanWait
+    && (queuedMap[activeId]?.length ?? 0) === 0;
+  useEffect(() => {
+    if (!canIdleHockey) {
+      setIdlePhase('awake');
+      return;
+    }
+    const rawMs = Number(localStorage.getItem('sbot.idleHockeyMs'));
+    const idleMs = Number.isFinite(rawMs) && rawMs >= 500 ? rawMs : 5_000;
+    let phase: IdlePhase = 'awake';
+    let idleTimer = 0;
+    let stageTimer = 0;
+    let thawTimer = 0;
+    let lastActivity = Date.now();
+    let moveAt = 0;
+    const setPhase = (next: IdlePhase) => {
+      phase = next;
+      setIdlePhase(next);
+    };
+    const clearTimers = () => {
+      window.clearTimeout(idleTimer);
+      window.clearTimeout(stageTimer);
+      window.clearTimeout(thawTimer);
+    };
+    const schedule = (delay = idleMs) => {
+      window.clearTimeout(idleTimer);
+      idleTimer = window.setTimeout(() => {
+        if (document.hidden || (typeof document.hasFocus === 'function' && !document.hasFocus())) {
+          lastActivity = Date.now();
+          schedule();
+          return;
+        }
+        if (document.querySelector('.overlay, .drawer-overlay, .ctx-menu')) {
+          lastActivity = Date.now();
+          schedule();
+          return;
+        }
+        const remain = idleMs - (Date.now() - lastActivity);
+        if (remain > 60) {
+          schedule(remain);
+          return;
+        }
+        if (phase !== 'awake') return;
+        setPhase('freezing');
+        stageTimer = window.setTimeout(() => {
+          if (phase === 'freezing') setPhase('playing');
+        }, 900);
+      }, delay);
+    };
+    const thaw = () => {
+      lastActivity = Date.now();
+      if (phase === 'awake' || phase === 'thawing') return;
+      window.clearTimeout(idleTimer);
+      window.clearTimeout(stageTimer);
+      window.clearTimeout(thawTimer);
+      setPhase('thawing');
+      thawTimer = window.setTimeout(() => {
+        if (phase === 'thawing') {
+          setPhase('awake');
+          schedule();
+        }
+      }, 320);
+    };
+    const onActivity = () => {
+      if (phase === 'awake') {
+        lastActivity = Date.now();
+        return;
+      }
+      thaw();
+    };
+    const onMove = (e: PointerEvent) => {
+      if (e.pointerType === 'mouse') {
+        const now = Date.now();
+        if (now - moveAt < 240) return;
+        moveAt = now;
+      }
+      onActivity();
+    };
+    const onAway = () => {
+      lastActivity = Date.now();
+      if (phase !== 'awake') thaw();
+    };
+
+    setPhase('awake');
+    lastActivity = Date.now();
+    schedule();
+    window.addEventListener('pointerdown', onActivity, { passive: true });
+    window.addEventListener('pointermove', onMove, { passive: true });
+    window.addEventListener('keydown', onActivity, { passive: true });
+    window.addEventListener('wheel', onActivity, { passive: true });
+    window.addEventListener('touchstart', onActivity, { passive: true });
+    window.addEventListener('focusin', onActivity, { passive: true });
+    window.addEventListener('blur', onAway);
+    document.addEventListener('visibilitychange', onAway);
+    return () => {
+      clearTimers();
+      window.removeEventListener('pointerdown', onActivity);
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('keydown', onActivity);
+      window.removeEventListener('wheel', onActivity);
+      window.removeEventListener('touchstart', onActivity);
+      window.removeEventListener('focusin', onActivity);
+      window.removeEventListener('blur', onAway);
+      document.removeEventListener('visibilitychange', onAway);
+    };
+  }, [canIdleHockey]);
   const [searchQuery, setSearchQuery] = useState('');
   const fileRef = useRef<HTMLInputElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
@@ -995,9 +1245,9 @@ export default function App() {
   const [atBottom, setAtBottom] = useState(true);
   /** 手动离线：不发心跳、别人看不到我在线 */
   const [presenceOffline, setPresenceOffline] = useState(false);
-  /** GitLab 通知：tick 变化时页面重新拉取；unread 用于侧栏红点 */
-  const [gitlabTick, setGitlabTick] = useState(0);
-  const [gitlabUnread, setGitlabUnread] = useState(0);
+  /** 消息中心（GitLab + 中心公告）：tick 变化时页面重新拉取；unread 用于侧栏红点 */
+  const [messageTick, setMessageTick] = useState(0);
+  const [messageUnread, setMessageUnread] = useState(0);
   /** 已经定位过底部的会话（消息加载完成后再定位，避免 activeId 早就设置好但消息晚到） */
   const positionedConv = useRef<string | null>(null);
   /** 屏幕够宽时，在左侧空白处显示对话目录 */
@@ -1282,9 +1532,11 @@ export default function App() {
           void fetchHumans().then(setHumans).catch(() => {});
         } else if (e.type === 'agents') {
           void fetchAgents().then(setAgents).catch(() => {});
-        } else if (e.type === 'gitlab') {
-          setGitlabTick((t) => t + 1);
-          void fetchGitlabStatus().then((s) => setGitlabUnread(s.unread)).catch(() => {});
+        } else if (e.type === 'gitlab' || e.type === 'messages') {
+          setMessageTick((t) => t + 1);
+          void fetchMessageStatus().then((s) => setMessageUnread(s.unread)).catch(() => {});
+        } else if (e.type === 'efficiency') {
+          window.dispatchEvent(new Event('sbot:efficiency-refresh'));
         } else if (e.type === 'workspace.changed') {
           // 智能体改完文件：自动打开代码面板并定位到刚刚改动的文件（拖入目录时不再默认打开面板）
           const cid = e.conversationId;
@@ -1363,6 +1615,8 @@ export default function App() {
     es.addEventListener('presence', onEvent);
     es.addEventListener('agents', onEvent);
     es.addEventListener('gitlab', onEvent);
+    es.addEventListener('messages', onEvent);
+    es.addEventListener('efficiency', onEvent);
     es.addEventListener('workspace.changed', onEvent);
     es.addEventListener('human.wait', onEvent);
     es.addEventListener('human.resume', onEvent);
@@ -1479,17 +1733,60 @@ export default function App() {
     return () => { alive = false; window.clearInterval(timer); };
   }, []);
 
-  // 启动时静默查一次新版本：有更新才在右上角出现入口
+  // 当前客户端版本号 + 升级后首次启动提示
+  useEffect(() => {
+    const sbot = (window as unknown as { sbot?: any }).sbot;
+    if (!sbot?.appInfo) return;
+    let alive = true;
+    void sbot.appInfo()
+      .then((info: { version?: string } | undefined) => {
+        if (!alive || !info?.version) return;
+        setAppVersion(info.version);
+        try {
+          const seen = localStorage.getItem('sbot.app.lastVersion');
+          if (seen && seen !== info.version) showToast(`已升级到 v${info.version}`);
+          if (seen !== info.version) localStorage.setItem('sbot.app.lastVersion', info.version);
+        } catch { /* ignore */ }
+      })
+      .catch(() => { /* 老版本没有这个接口 */ });
+    return () => { alive = false; };
+  }, []);
+
+  // 启动检查 + 每 30 分钟复查 + 窗口重新聚焦时复查；有新版自动弹窗（同一版本每天只自动弹一次）
   useEffect(() => {
     const sbot = (window as unknown as { sbot?: any }).sbot;
     if (!sbot?.checkUpdate) return;
     let cancelled = false;
-    void sbot.checkUpdate()
-      .then((r: UpdateInfo | undefined) => {
-        if (!cancelled && r && !r.error && r.hasUpdate) setUpdateInfo(r);
-      })
-      .catch(() => { /* 内网不通就静默 */ });
-    return () => { cancelled = true; };
+    const todayKey = () => {
+      const d = new Date();
+      return `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`;
+    };
+    const run = async (minIntervalMs = 0) => {
+      if (cancelled) return;
+      if (minIntervalMs && Date.now() - updateCheckAtRef.current < minIntervalMs) return;
+      updateCheckAtRef.current = Date.now();
+      try {
+        const r = (await sbot.checkUpdate()) as UpdateInfo | undefined;
+        if (cancelled || !r || r.error) return;
+        if (r.hasUpdate) {
+          setUpdateInfo(r);
+          let dismissed = '';
+          try { dismissed = localStorage.getItem('sbot.update.dismissed') ?? ''; } catch { /* ignore */ }
+          if (dismissed !== `${r.latest}@${todayKey()}`) setUpdateOpen(true);
+        } else {
+          setUpdateInfo((prev) => (prev?.hasUpdate ? prev : null));
+        }
+      } catch { /* 内网不通就静默 */ }
+    };
+    void run();
+    const timer = window.setInterval(() => { void run(); }, 30 * 60 * 1000);
+    const onFocus = () => { void run(5 * 60 * 1000); };
+    window.addEventListener('focus', onFocus);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+      window.removeEventListener('focus', onFocus);
+    };
   }, []);
 
   // 设置页手动检查到新版本时，直接打开右上角的更新弹窗
@@ -1589,9 +1886,9 @@ export default function App() {
       .catch(() => { /* ignore */ });
   }, []);
 
-  // GitLab 未读数：进页面/定时刷新（SSE 事件也会推）
+  // 消息中心未读数（GitLab + 中心公告）：进页面/定时刷新（SSE 事件也会推）
   useEffect(() => {
-    const tick = () => void fetchGitlabStatus().then((s) => setGitlabUnread(s.unread)).catch(() => {});
+    const tick = () => void fetchMessageStatus().then((s) => setMessageUnread(s.unread)).catch(() => {});
     tick();
     const timer = window.setInterval(tick, 30000);
     return () => window.clearInterval(timer);
@@ -2004,6 +2301,28 @@ export default function App() {
   /** 侧边栏「同事」来源：Mattermost 团队用户，默认折叠 */
   const [mmUsers, setMmUsers] = useState<MattermostDirectoryUser[]>([]);
   const [colleaguesOpen, setColleaguesOpen] = useState(false);
+  /** 消息列表「智能体 / 真人」分组折叠状态（默认展开，记住选择） */
+  const [agentsOpen, setAgentsOpen] = useState(() => {
+    try { return localStorage.getItem('sbot.side.agentsOpen') !== '0'; } catch { return true; }
+  });
+  const [humansOpen, setHumansOpen] = useState(() => {
+    try { return localStorage.getItem('sbot.side.humansOpen') !== '0'; } catch { return true; }
+  });
+  function toggleSideGroup(group: 'agents' | 'humans') {
+    if (group === 'agents') {
+      setAgentsOpen((v) => {
+        const next = !v;
+        try { localStorage.setItem('sbot.side.agentsOpen', next ? '1' : '0'); } catch { /* ignore */ }
+        return next;
+      });
+    } else {
+      setHumansOpen((v) => {
+        const next = !v;
+        try { localStorage.setItem('sbot.side.humansOpen', next ? '1' : '0'); } catch { /* ignore */ }
+        return next;
+      });
+    }
+  }
   useEffect(() => {
     let cancelled = false;
     const load = () => {
@@ -2180,10 +2499,57 @@ export default function App() {
     window.setTimeout(() => setToast((t) => (t === msg ? '' : t)), 2200);
   }
 
+  /** 关闭更新弹窗时记录「今天已提醒」，同一版本当天不再自动弹出 */
+  function closeUpdateDialog() {
+    if (updateInfo?.latest) {
+      const d = new Date();
+      try {
+        localStorage.setItem('sbot.update.dismissed', `${updateInfo.latest}@${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`);
+      } catch { /* ignore */ }
+    }
+    setUpdateOpen(false);
+  }
+
+  /** 点版本号/手动触发检查更新 */
+  async function checkUpdateNow() {
+    const sbot = (window as unknown as { sbot?: any }).sbot;
+    if (!sbot?.checkUpdate) {
+      showToast(appVersion ? `当前版本 v${appVersion}` : '只有桌面客户端支持检查更新');
+      return;
+    }
+    try {
+      const r = (await sbot.checkUpdate()) as UpdateInfo | undefined;
+      if (r?.error) {
+        showToast(r.error);
+      } else if (r?.hasUpdate) {
+        setUpdateInfo(r);
+        setUpdateOpen(true);
+      } else {
+        showToast(`当前已是最新版本 v${r?.current ?? appVersion}`.trim());
+      }
+    } catch (e) {
+      showToast(String((e as Error)?.message ?? e));
+    }
+  }
+
   function copyMessage(text: string) {
     navigator.clipboard.writeText(text)
       .then(() => showToast('已复制 Markdown 源码'))
       .catch(() => showToast('复制失败，请手动选中复制'));
+  }
+
+  function giveMessageFeedback(m: Message, rating: 'adopt' | 'reject') {
+    if (!m.authorId) return;
+    setMsgFeedback((prev) => ({ ...prev, [m.id]: rating }));
+    void submitAgentFeedback(m.authorId, {
+      rating,
+      source: 'user',
+      conversationId: m.conversationId,
+      messageId: m.id,
+      note: rating === 'adopt' ? '会话消息被采纳' : '会话消息未被采纳',
+    })
+      .then(() => showToast(rating === 'adopt' ? '已记录采纳反馈' : '已记录未采纳反馈'))
+      .catch((e) => showToast(String((e as Error)?.message ?? e)));
   }
 
   function confirmRewind(m: Message) {
@@ -2216,6 +2582,43 @@ export default function App() {
       color: next.color,
       initial: next.initial,
     }).catch(() => {});
+    // 把资料/头像同步到本机 humans 表，让其他会话、成员列表和局域网看到的头像一致
+    const uid = user?.id || localStorage.getItem('sbot.user') || '';
+    if (uid) {
+      void updateHumanProfile(uid, {
+        name: next.name,
+        role: next.role,
+        color: next.color,
+        initial: next.initial,
+        avatar: next.avatar ?? '',
+      }).then((h) => {
+        setHumans((prev) => prev.map((x) => (x.id === h.id ? { ...x, ...h } : x)));
+        try {
+          localStorage.setItem('sbot.userInfo', JSON.stringify({
+            id: h.id,
+            name: h.name,
+            role: h.role,
+            initial: h.initial,
+            color: h.color,
+            avatar: h.avatar ?? '',
+          }));
+        } catch { /* ignore */ }
+      }).catch(() => { /* 离线也保留本地资料 */ });
+    } else {
+      // 还没在服务端建立真人记录：登录时创建并带上头像
+      void loginHuman(next.name, next.role).then((h) => {
+        setUser(h);
+        try {
+          localStorage.setItem('sbot.user', h.id);
+          localStorage.setItem('sbot.userInfo', JSON.stringify({
+            id: h.id, name: h.name, role: h.role, initial: h.initial, color: h.color, avatar: next.avatar ?? '',
+          }));
+        } catch { /* ignore */ }
+        return updateHumanProfile(h.id, { color: next.color, initial: next.initial, avatar: next.avatar ?? '' });
+      }).then((h) => {
+        if (h) setHumans((prev) => (prev.some((x) => x.id === h.id) ? prev.map((x) => (x.id === h.id ? { ...x, ...h } : x)) : [...prev, h]));
+      }).catch(() => { /* ignore */ });
+    }
     showToast('个人资料已保存');
   }
 
@@ -3411,6 +3814,24 @@ export default function App() {
 
   const mentionParsed = useMemo(() => parseMentionToken(mention ?? ''), [mention]);
 
+  /** 在光标位置插入表情 */
+  function insertEmoji(emoji: string) {
+    const el = inputRef.current;
+    const start = el?.selectionStart ?? input.length;
+    const end = el?.selectionEnd ?? input.length;
+    const next = input.slice(0, start) + emoji + input.slice(end);
+    setInput(next);
+    if (activeId) draftsRef.current[activeId] = next;
+    setEmojiOpen(false);
+    requestAnimationFrame(() => {
+      const node = inputRef.current;
+      if (!node) return;
+      node.focus();
+      const pos = start + emoji.length;
+      node.setSelectionRange(pos, pos);
+    });
+  }
+
   function insertAtSign() {
     const el = inputRef.current;
     const pos = el?.selectionStart ?? input.length;
@@ -4318,6 +4739,15 @@ export default function App() {
           >
             {runtime || '本地'}
           </span>
+          {appVersion && (
+            <span
+              className="ver-chip"
+              title={`当前版本 v${appVersion}，点击检查更新`}
+              onClick={() => void checkUpdateNow()}
+            >
+              v{appVersion}
+            </span>
+          )}
           <button className="help-btn" title="使用手册" onClick={() => setManualOpen(true)}>?</button>
           <button className="help-btn tour-replay-btn" title="新手引导" onClick={() => setTourOpen(true)}>🧭</button>
           <button
@@ -4332,12 +4762,12 @@ export default function App() {
         <div className="title-actions" style={{ marginRight: isElectron ? 140 : 0 }}>
           {updateInfo?.hasUpdate && (
             <button
-              className="update-btn"
+              className={`update-btn ${updateInfo.belowMin ? 'urgent' : ''}`}
               title={`发现新版本 v${updateInfo.latest}，点击查看更新内容`}
               onClick={() => setUpdateOpen(true)}
             >
               <span className="update-dot" />
-              有新版本 v{updateInfo.latest}
+              ⬆ {updateInfo.belowMin ? '必须升级' : '新版本'} v{updateInfo.latest}
             </button>
           )}
           {!isElectron && <div className="winbtns"><i>–</i><i>□</i><i>×</i></div>}
@@ -4360,54 +4790,84 @@ export default function App() {
       <div className="body">
         <nav className="rail">
           <div className="rail-logo" title="工作台" onClick={() => setView('home')}><span>S</span></div>
-          <button className={`rail-btn ${view === 'chat' ? 'active' : ''}`} title="消息" onClick={() => setView('chat')}>
-            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><path d="M21 11.5a8.4 8.4 0 0 1-9 8.4 9 9 0 0 1-3.8-.8L3 20l1-4.3A8.4 8.4 0 0 1 12 3a8.4 8.4 0 0 1 9 8.5z" /></svg>
-          </button>
-          <button className={`rail-btn ${view === 'agents' ? 'active' : ''}`} title="智能体" onClick={() => setView('agents')}>
-            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><circle cx="9" cy="8" r="3.2" /><path d="M2.8 20a6.2 6.2 0 0 1 12.4 0" /><path d="M16.5 5.5a3 3 0 0 1 0 5.6" /><path d="M18 20a5.4 5.4 0 0 0-2.2-4.3" /></svg>
-          </button>
-          <button className={`rail-btn ${view === 'skills' ? 'active' : ''}`} title="技能" onClick={() => setView('skills')}>
-            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><path d="M13 2 4.5 13.5H11l-1 8.5 8.5-11.5H12z" /></svg>
-          </button>
-          <button className={`rail-btn ${view === 'models' ? 'active' : ''}`} title="连接拓扑" onClick={() => setView('models')}>
-            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
-              <circle cx="5" cy="6" r="2.2" /><circle cx="5" cy="18" r="2.2" /><circle cx="19" cy="12" r="2.4" />
-              <path d="M7.2 6h5.2a2 2 0 0 1 2 2v1.6M7.2 18h5.2a2 2 0 0 0 2-2v-1.6" />
-            </svg>
-          </button>
-          <button className={`rail-btn ${view === 'lab' ? 'active' : ''}`} title="实验室" onClick={() => setView('lab')}>
-            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><path d="M9.5 2.8h5" /><path d="M10.6 2.8v6.4L5.2 18.4A2 2 0 0 0 6.9 21.4h10.2a2 2 0 0 0 1.7-3L13.4 9.2V2.8" /><path d="M7.6 15.4h8.8" /></svg>
-          </button>
-          <button className={`rail-btn ${view === 'servers' ? 'active' : ''}`} title="服务器维护" onClick={() => setView('servers')}>
-            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><rect x="3" y="3.5" width="18" height="7" rx="1.6" /><rect x="3" y="13.5" width="18" height="7" rx="1.6" /><circle cx="7" cy="7" r="0.9" fill="currentColor" /><circle cx="7" cy="17" r="0.9" fill="currentColor" /></svg>
-          </button>
-          <button className={`rail-btn ${view === 'network' ? 'active' : ''}`} title="网络监控" onClick={() => setView('network')}>
-            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><path d="M3 12h4l2.6-6 4 12L16 9l2 3h3" /></svg>
-          </button>
-          <button className={`rail-btn ${view === 'cloud' ? 'active' : ''}`} title="云端终端" onClick={() => setView('cloud')}>
-            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><path d="M7 18h10a4 4 0 0 0 .6-7.96A6 6 0 0 0 6 9.5 4.5 4.5 0 0 0 7 18z" /><path d="M12 11v5M9.8 13.2 12 11l2.2 2.2" /></svg>
-          </button>
-          <button className={`rail-btn ${view === 'gitlab' ? 'active' : ''}`} title="GitLab 消息" onClick={() => setView('gitlab')}>
-            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><path d="M18 8a6 6 0 1 0-12 0c0 6-2 7-2 7h16s-2-1-2-7" /><path d="M10.3 20a2 2 0 0 0 3.4 0" /></svg>
-            {gitlabUnread > 0 && <span className="rail-badge">{gitlabUnread > 9 ? '9+' : gitlabUnread}</span>}
-          </button>
-          <button className={`rail-btn ${view === 'work' ? 'active' : ''}`} title="工作内容" onClick={() => setView('work')}>
-            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><rect x="4" y="3" width="16" height="18" rx="2" /><path d="M8 8h8M8 12h8M8 16h5" /></svg>
-          </button>
-          <button className={`rail-btn ${view === 'tasks' ? 'active' : ''}`} title="任务管理" onClick={() => setView('tasks')}>
-            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><rect x="3.5" y="4" width="17" height="16" rx="2" /><path d="M7.5 9.5l2 2 4-4M7.5 16h9" /></svg>
-          </button>
+          {railOrder.map((id) => {
+            const item = RAIL_ITEMS[id];
+            const active = view === id;
+            const dragging = railDragId === id;
+            const drop = railDrop?.id === id && !dragging ? (railDrop.after ? ' rail-drop-after' : ' rail-drop-before') : '';
+            return (
+              <button
+                key={id}
+                draggable
+                className={`rail-btn${active ? ' active' : ''}${dragging ? ' dragging' : ''}${drop}`}
+                title={`${item.title}（可拖动调整顺序）`}
+                onDragStart={(e) => {
+                  setRailDragId(id);
+                  setRailDrop(null);
+                  railDragMovedRef.current = false;
+                  e.dataTransfer.effectAllowed = 'move';
+                  e.dataTransfer.setData('text/plain', id);
+                }}
+                onDragOver={(e) => {
+                  if (!railDragId && !e.dataTransfer.types.includes('text/plain')) return;
+                  e.preventDefault();
+                  e.dataTransfer.dropEffect = 'move';
+                  const rect = e.currentTarget.getBoundingClientRect();
+                  const after = e.clientY > rect.top + rect.height / 2;
+                  setRailDrop((prev) => (prev && prev.id === id && prev.after === after ? prev : { id, after }));
+                }}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  const raw = railDragId ?? e.dataTransfer.getData('text/plain');
+                  const dragId = typeof raw === 'string' && Object.prototype.hasOwnProperty.call(RAIL_ITEMS, raw)
+                    ? (raw as RailItemId)
+                    : null;
+                  const rect = e.currentTarget.getBoundingClientRect();
+                  const after = railDrop?.id === id ? railDrop.after : e.clientY > rect.top + rect.height / 2;
+                  if (dragId && dragId !== id) {
+                    railDragMovedRef.current = true;
+                    setRailOrder((prev) => reorderRail(prev, dragId, id, after));
+                  }
+                  setRailDragId(null);
+                  setRailDrop(null);
+                }}
+                onDragEnd={() => {
+                  setRailDragId(null);
+                  setRailDrop(null);
+                }}
+                onClick={() => {
+                  if (railDragMovedRef.current) {
+                    railDragMovedRef.current = false;
+                    return;
+                  }
+                  setView(id);
+                }}
+              >
+                {item.icon}
+                {id === 'gitlab' && messageUnread > 0 && (
+                  <span className="rail-badge">{messageUnread > 9 ? '9+' : messageUnread}</span>
+                )}
+              </button>
+            );
+          })}
           <div className="spacer" />
           <button
             className={`rail-btn ${view === 'settings' ? 'active' : ''}`}
-            title={!profile.name || profile.name === '未知' ? '请先修改您的名称' : '设置'}
+            title={!profile.name || profile.name === '未知'
+              ? '请先修改您的名称'
+              : updateInfo?.hasUpdate
+                ? `设置（有新版本 v${updateInfo.latest}）`
+                : '设置'}
             data-tour="nav-settings"
             onClick={() => setView('settings')}
           >
             <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="3" /><path d="M19.4 15a1.6 1.6 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.6 1.6 0 0 0-1.8-.3 1.6 1.6 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1A1.6 1.6 0 0 0 9 19.4a1.6 1.6 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.6 1.6 0 0 0 .3-1.8 1.6 1.6 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1A1.6 1.6 0 0 0 4.6 9a1.6 1.6 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.6 1.6 0 0 0 1.8.3H9a1.6 1.6 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.6 1.6 0 0 0 1 1.5 1.6 1.6 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.6 1.6 0 0 0-.3 1.8V9a1.6 1.6 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.6 1.6 0 0 0-1.5 1z" /></svg>
+            {updateInfo?.hasUpdate && <span className="rail-badge upd">新</span>}
           </button>
           <div className="me" title={profile.sso ? `${profile.name} · Mattermost 单点登录 @${profile.sso} · 在线` : `${profile.name} · 个人资料 / 账号`} onClick={() => setLoginOpen(true)}>
-            {profile.initial || profile.name.slice(0, 1)}
+            {profile.avatar
+              ? <img className="me-avatar-img" src={profile.avatar} alt="" draggable={false} />
+              : (profile.initial || profile.name.slice(0, 1))}
             {profile.status === 'online'
               ? <span className="online-dot" />
               : <span className="badge">{profile.status === 'busy' ? '忙' : '离'}</span>}
@@ -4416,7 +4876,7 @@ export default function App() {
 
         <aside
           className="sidebar"
-          style={{ display: view === 'agents' || view === 'skills' || view === 'models' || view === 'gitlab' || view === 'work' || view === 'tasks' || view === 'lab' || view === 'servers' || view === 'network' || view === 'cloud' || view === 'settings' ? 'none' : 'flex' }}
+          style={{ display: view === 'agents' || view === 'skills' || view === 'models' || view === 'gitlab' || view === 'work' || view === 'tasks' || view === 'efficiency' || view === 'lab' || view === 'servers' || view === 'network' || view === 'cloud' || view === 'settings' ? 'none' : 'flex' }}
         >
           <div className="side-head">
             <h1>消息</h1>
@@ -4466,7 +4926,7 @@ export default function App() {
               >
                 <div className={`stack ${runningIds.includes(c.id) ? 'running' : ''}`}>
                   {c.members.slice(0, 3).map((m) => (
-                    <Avatar key={m.memberId} name={m.name} initial={m.initial} color={m.color} size={22} />
+                    <Avatar key={m.memberId} name={m.name} initial={m.initial} color={m.color} avatar={m.avatar} size={22} />
                   ))}
                 </div>
                 <div className="conv-main">
@@ -4488,8 +4948,21 @@ export default function App() {
               </div>
             ))}
 
-            <div className="sec">智能体 <span>{dms.length}</span></div>
-            {dms.map((c) => {
+            <button
+              type="button"
+              className={`sec sec-toggle ${agentsOpen || searchQuery.trim() ? 'open' : ''}`}
+              aria-expanded={agentsOpen || !!searchQuery.trim()}
+              title={agentsOpen || searchQuery.trim() ? '收起智能体' : '展开智能体'}
+              onClick={() => toggleSideGroup('agents')}
+            >
+              <span className="sec-left">
+                <i className="sec-caret">▸</i>智能体
+                <span>{dms.length}</span>
+              </span>
+            </button>
+            <div className={`side-group-body ${agentsOpen || searchQuery.trim() ? 'open' : ''}`}>
+              <div className="side-group-inner">
+                {dms.map((c) => {
               const m = c.members[0];
               return (
                 <div
@@ -4509,7 +4982,7 @@ export default function App() {
                 >
                   {m && (
                     <span className={`av-wrap ${runningIds.includes(c.id) ? 'running' : ''}`}>
-                      <Avatar name={m.name} initial={m.initial} color={m.color} />
+                      <Avatar name={m.name} initial={m.initial} color={m.color} avatar={m.avatar} />
                     </span>
                   )}
                   <div className="conv-main">
@@ -4528,7 +5001,9 @@ export default function App() {
                   </div>
                 </div>
               );
-            })}
+                })}
+              </div>
+            </div>
 
             {(() => {
               const q = searchQuery.trim().toLowerCase();
@@ -4539,16 +5014,19 @@ export default function App() {
                 <>
                   <button
                     type="button"
-                    className="sec sec-toggle"
+                    className={`sec sec-toggle ${expanded ? 'open' : ''}`}
+                    aria-expanded={expanded}
                     title={expanded ? '收起同事' : '展开 Mattermost 同事'}
                     onClick={() => setColleaguesOpen((v) => !v)}
                   >
                     <span className="sec-left">
-                      <i className="sec-caret">{expanded ? '▾' : '▸'}</i>同事
+                      <i className="sec-caret">▸</i>同事
                       <span>{mmUsers.filter((u) => u.online).length} 在线</span>
                     </span>
                   </button>
-                  {expanded && shown.map((u) => {
+                  <div className={`side-group-body ${expanded ? 'open' : ''}`}>
+                    <div className="side-group-inner">
+                      {shown.map((u) => {
                     const conv = u.humanId
                       ? conversations.find((c) => c.type === 'dm' && c.members.some((m) => m.memberId === u.humanId))
                       : undefined;
@@ -4560,7 +5038,7 @@ export default function App() {
                         onClick={() => void openMattermostColleague(u)}
                       >
                         <span className={`av-online-wrap ${conv && runningIds.includes(conv.id) ? 'running' : ''}`}>
-                          <Avatar name={u.name} initial={u.initial} color="#5B8CFF" />
+                          <Avatar name={u.name} initial={u.initial} color="#5B8CFF" avatar={u.humanId ? humans.find((h) => h.id === u.humanId)?.avatar : undefined} />
                           {u.online && <span className="human-online" />}
                         </span>
                         <div className="conv-main">
@@ -4579,14 +5057,29 @@ export default function App() {
                         </div>
                       </div>
                     );
-                  })}
+                      })}
+                    </div>
+                  </div>
                 </>
               );
             })()}
 
             {(lanPeerRows.length > 0 || offlineP2pDms.length > 0) && (
               <>
-                <div className="sec">真人 <span>{lanPeerRows.length} 在线</span></div>
+                <button
+                  type="button"
+                  className={`sec sec-toggle ${humansOpen || searchQuery.trim() ? 'open' : ''}`}
+                  aria-expanded={humansOpen || !!searchQuery.trim()}
+                  title={humansOpen || searchQuery.trim() ? '收起真人' : '展开真人'}
+                  onClick={() => toggleSideGroup('humans')}
+                >
+                  <span className="sec-left">
+                    <i className="sec-caret">▸</i>真人
+                    <span>{lanPeerRows.length} 在线</span>
+                  </span>
+                </button>
+                <div className={`side-group-body ${humansOpen || searchQuery.trim() ? 'open' : ''}`}>
+                  <div className="side-group-inner">
                 {lanPeerRows.map(({ peer: p, conv }) => (
                   <div
                     key={p.id}
@@ -4607,7 +5100,7 @@ export default function App() {
                     onClick={() => (conv ? (setActiveId(conv.id), setView('chat'), setDrawerOpen(false), setSearchOpen(false)) : openLanPeerDm(p))}
                   >
                     <span className={`av-online-wrap ${conv && runningIds.includes(conv.id) ? 'running' : ''}`}>
-                      <Avatar name={p.name} initial={p.initial || p.name.slice(0, 1)} color={p.color} />
+                      <Avatar name={p.name} initial={p.initial || p.name.slice(0, 1)} color={p.color} avatar={humans.find((h) => h.id === p.id)?.avatar} />
                       <span className="human-online" />
                     </span>
                     <div className="conv-main">
@@ -4643,7 +5136,7 @@ export default function App() {
                       onClick={() => { setActiveId(c.id); setView('chat'); setDrawerOpen(false); setSearchOpen(false); }}
                     >
                       <span className={`av-online-wrap ${runningIds.includes(c.id) ? 'running' : ''}`}>
-                        <Avatar name={m?.name ?? c.title} initial={m?.initial ?? ''} color={m?.color ?? '#6B7385'} />
+                        <Avatar name={m?.name ?? c.title} initial={m?.initial ?? ''} color={m?.color ?? '#6B7385'} avatar={m?.avatar || (m ? humans.find((h) => h.id === m.memberId)?.avatar : undefined)} />
                       </span>
                       <div className="conv-main">
                         <div className="conv-top">
@@ -4660,6 +5153,8 @@ export default function App() {
                     </div>
                   );
                 })}
+                  </div>
+                </div>
               </>
             )}
 
@@ -4839,8 +5334,12 @@ export default function App() {
                 })}
               />
             </Suspense>
+          ) : view === 'efficiency' ? (
+            <Suspense fallback={<div className="page eff-page"><div className="eff-empty">正在加载效能中心…</div></div>}>
+              <EfficiencyCenterPage onToast={showToast} />
+            </Suspense>
           ) : view === 'gitlab' ? (
-            <Suspense fallback={<div className="page gl-page"><div className="mt-empty">正在加载 GitLab…</div></div>}>
+            <Suspense fallback={<div className="page gl-page"><div className="mt-empty">正在加载消息中心…</div></div>}>
               <GitLabPage
                 onToast={showToast}
                 conversation={active ? { id: active.id, title: active.title } : null}
@@ -4855,8 +5354,8 @@ export default function App() {
                     workspaceDir: wsConv?.workspaceDir ?? '',
                   });
                 }}
-                tick={gitlabTick}
-                onUnread={(n) => setGitlabUnread(n)}
+                tick={messageTick}
+                onUnread={(n) => setMessageUnread(n)}
                 onOpenConversation={(cid) => {
                   setActiveId(cid);
                   setView('chat');
@@ -5070,7 +5569,6 @@ export default function App() {
                   </p>
                 </div>
                 <div className="spacer" />
-                <div className="chip">{runtime || '本地'}</div>
                 <select
                   className={`perm-mode-select ${(active.permissionMode ?? 'supervised') === 'full' ? 'danger' : ''}`}
                   title="执行权限模式：严格审批 / 自动编辑 / 全自动"
@@ -5273,7 +5771,7 @@ export default function App() {
                     return (
                       <div key={m.id} id={`m-${m.id}`} className={`msg ${m.authorType === 'human' ? 'human' : ''} ${same ? '' : 'gap'}`}>
                         {!same && person ? (
-                          <Avatar name={person.name} initial={person.initial} color={person.color} />
+                          <Avatar name={person.name} initial={person.initial} color={person.color} avatar={(person as { avatar?: string }).avatar} />
                         ) : (
                           <div style={{ width: 36, flex: '0 0 36px' }} />
                         )}
@@ -5303,6 +5801,24 @@ export default function App() {
                               回退
                             </button>
                           </div>
+                          {m.authorType === 'agent' && m.authorId && (
+                            <div className="msg-feedback">
+                              <button
+                                className={`fb-btn ${msgFeedback[m.id] === 'adopt' ? 'on adopt' : ''}`}
+                                title="采纳这条回复（计入智能体效能诊断）"
+                                onClick={() => giveMessageFeedback(m, 'adopt')}
+                              >
+                                👍 采纳
+                              </button>
+                              <button
+                                className={`fb-btn ${msgFeedback[m.id] === 'reject' ? 'on reject' : ''}`}
+                                title="未采纳这条回复（计入智能体效能诊断）"
+                                onClick={() => giveMessageFeedback(m, 'reject')}
+                              >
+                                👎 未采纳
+                              </button>
+                            </div>
+                          )}
                           {renderParts(m, (id, status) => void handleTaskStatus(id, status), decidedTasks, (c) => setSelectedCitation(c), (p) => void saveMessageFile(p), handoffCtl)}
                           {active.type === 'dm' && m.id === lastAgentMsgId && !isRunning && dismissedQuick !== m.id && (
                             <div className="quick-replies">
@@ -5587,7 +6103,7 @@ export default function App() {
                 )}
 
                 <div
-                  className={`composer-box ${dragOver ? 'drag' : ''}`}
+                  className={`composer-box ${dragOver ? 'drag' : ''}${idlePhase === 'freezing' || idlePhase === 'playing' ? ' idle-icy' : ''}${idlePhase === 'playing' ? ' idle-playing' : ''}`}
                   onDragOver={(e) => {
                     if (hasMemberDrag(e)) return;
                     if (isDirectoryDrag(e)) { setDragOver(false); return; }
@@ -5631,6 +6147,7 @@ export default function App() {
                     void handleFiles(files);
                   }}
                 >
+                  {idlePhase !== 'awake' && <IdleHockey phase={idlePhase} />}
                   {attachments.length > 0 && (
                     <div className="attach-row">
                       {attachments.map((f, i) => (
@@ -5698,6 +6215,10 @@ export default function App() {
                     }}
                     onKeyDown={(e) => {
                       if (e.key === 'Escape') {
+                        if (emojiOpen) {
+                          setEmojiOpen(false);
+                          return;
+                        }
                         if (mention !== null || slash !== null) {
                           setMention(null);
                           setSlash(null);
@@ -5761,6 +6282,16 @@ export default function App() {
                   />
 
                   <div className="composer-bar">
+                    <div className="emoji-anchor" ref={emojiWrapRef}>
+                      <button
+                        className={`tool emoji-btn${emojiOpen ? ' on' : ''}`}
+                        title="表情 / 颜文字"
+                        onClick={() => setEmojiOpen((v) => !v)}
+                      >
+                        😀
+                      </button>
+                      {emojiOpen && <EmojiPicker onPick={insertEmoji} />}
+                    </div>
                     <button className="tool" title="附件" onClick={() => fileRef.current?.click()}>📎</button>
                     <button className="tool at" title="提及智能体 / 引用工作区文件" onClick={insertAtSign}>@</button>
                     <button className="tool at" title="命令（/stop /flush /clear /code /help）" onClick={insertSlash}>/</button>
@@ -5798,7 +6329,7 @@ export default function App() {
         />
       )}
       {updateOpen && updateInfo && (
-        <UpdateDialog info={updateInfo} onClose={() => setUpdateOpen(false)} />
+        <UpdateDialog info={updateInfo} onClose={closeUpdateDialog} />
       )}
       {humanMenu && (
         <ContextMenu

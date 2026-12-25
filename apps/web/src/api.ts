@@ -149,6 +149,8 @@ export interface HumanInfo {
   role: string;
   color: string;
   initial: string;
+  /** 自定义头像（data URL） */
+  avatar?: string;
   simulated?: boolean;
   online?: boolean;
   /** 本机备注（别名） */
@@ -165,6 +167,21 @@ export async function updateHumanRemark(id: string, remark: string, name?: strin
   });
   const body = (await res.json().catch(() => ({}))) as { data?: HumanInfo; error?: string };
   if (!res.ok || !body.data) throw new Error(body.error || `设置备注失败 ${res.status}`);
+  return body.data;
+}
+
+/** 更新真人的头像 / 名字 / 职位 / 颜色等资料 */
+export async function updateHumanProfile(
+  id: string,
+  patch: { name?: string; role?: string; color?: string; initial?: string; avatar?: string },
+): Promise<HumanInfo> {
+  const res = await apiFetch(`/api/humans/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(patch),
+  });
+  const body = (await res.json().catch(() => ({}))) as { data?: HumanInfo; error?: string };
+  if (!res.ok || !body.data) throw new Error(body.error || `保存资料失败 ${res.status}`);
   return body.data;
 }
 
@@ -910,11 +927,155 @@ export async function createGitlabMessageTask(id: string, input: {
   return body.data;
 }
 
+/* ---------- 消息中心：统一消息列表 + 技术组件中心公告 ---------- */
+
+export type MessageSource = 'gitlab' | 'center-notice';
+
+export interface UnifiedMessage {
+  id: string;
+  source: MessageSource;
+  kind: string;
+  title: string;
+  body: string;
+  summary: string;
+  author: string;
+  url: string;
+  projectId: string;
+  projectName: string;
+  mrIid: number | null;
+  unread: boolean;
+  createdAt: number;
+  pinned: boolean;
+  externalId?: string;
+  result?: string;
+  meta?: Record<string, unknown>;
+}
+
+export interface MessageCenterStatus {
+  unread: number;
+  bySource: { gitlab: number; 'center-notice': number };
+  gitlab: { configured: boolean; baseUrl: string; unread: number };
+  center: { url: string; lastSyncAt: number; lastError: string; syncing: boolean; unread: number };
+}
+
+export interface NoticeSyncResult {
+  added: number;
+  updated: number;
+  removed: number;
+  total: number;
+  unread: number;
+  errors: string[];
+  at: number;
+}
+
+/** 智能体共享公告里携带的结构化智能体详情 */
+export interface SharedAgentNoticeAgent {
+  id?: string;
+  name?: string;
+  role?: string;
+  color?: string;
+  initial?: string;
+  description?: string;
+  owner?: string;
+  model?: string;
+  group?: string;
+  version?: string;
+  skills?: string[];
+  kbIds?: string[];
+  tags?: string[];
+  tools?: string[];
+  systemPrompt?: string;
+}
+
+export interface SharedAgentNoticePayload {
+  kind?: string;
+  schemaVersion?: number;
+  version?: string;
+  event?: 'share' | 'version' | string;
+  fromVersion?: string;
+  actor?: string;
+  note?: string;
+  instanceId?: string;
+  terminalName?: string;
+  sharer?: string;
+  agentId?: string;
+  sharedAt?: number;
+  agent?: SharedAgentNoticeAgent;
+}
+
+const SHARED_AGENT_BLOCK_RE = /<!--\s*sbot:shared-agent:start\s*-->([\s\S]*?)<!--\s*sbot:shared-agent:end\s*-->/;
+
+/** 解析公告正文里的智能体共享结构化数据；普通公告返回 null */
+export function parseSharedAgentNotice(body: string): SharedAgentNoticePayload | null {
+  const m = String(body ?? '').match(SHARED_AGENT_BLOCK_RE);
+  if (!m) return null;
+  try {
+    const obj = JSON.parse(m[1].trim());
+    if (!obj || typeof obj !== 'object') return null;
+    if (!obj.agent || typeof obj.agent !== 'object') return null;
+    return obj as SharedAgentNoticePayload;
+  } catch {
+    return null;
+  }
+}
+
+/** 去掉结构化数据块，只保留可见公告正文 */
+export function stripSharedAgentMarker(body: string): string {
+  return String(body ?? '').replace(/\n?<!--\s*sbot:shared-agent:start\s*-->[\s\S]*?<!--\s*sbot:shared-agent:end\s*-->\n?/g, '').trim();
+}
+
+export async function fetchMessageCenter(source?: MessageSource): Promise<UnifiedMessage[]> {
+  const q = source ? `?source=${encodeURIComponent(source)}` : '';
+  const r = await getJson<{ data: UnifiedMessage[] }>(`/api/messages${q}`);
+  return r.data;
+}
+
+export async function fetchMessageStatus(): Promise<MessageCenterStatus> {
+  const r = await getJson<{ data: MessageCenterStatus }>('/api/messages/status');
+  return r.data;
+}
+
+export async function readMessages(input: { id?: string; all?: boolean; source?: MessageSource }): Promise<{ unread: number }> {
+  const res = await apiFetch('/api/messages/read', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(input),
+  });
+  const body = (await res.json().catch(() => ({}))) as { data?: { unread: number } };
+  return body.data ?? { unread: 0 };
+}
+
+export async function syncNotices(): Promise<NoticeSyncResult> {
+  const res = await apiFetch('/api/notices/sync', { method: 'POST' });
+  const body = (await res.json().catch(() => ({}))) as { data?: NoticeSyncResult; error?: string };
+  if (!res.ok || !body.data) throw new Error(body.error || '同步公告失败');
+  return body.data;
+}
+
+export async function createNoticeTask(id: string, input: {
+  mode?: 'interpret' | 'task';
+  title?: string;
+  description?: string;
+  priority?: 'high' | 'mid' | 'low';
+  assigneeId?: string | null;
+  conversationId?: string | null;
+}): Promise<{ task: Task; conversationId: string | null; assigneeId: string | null }> {
+  const res = await apiFetch(`/api/notices/${encodeURIComponent(id)}/task`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(input),
+  });
+  const body = (await res.json().catch(() => ({}))) as { data?: any; error?: string };
+  if (!res.ok || !body.data) throw new Error(body.error || '生成任务失败');
+  return body.data;
+}
+
 /* ---------- 智能体结构化定义 ---------- */
 
 export interface AgentManifestData {
   manifest: Record<string, unknown>;
   yaml: string;
+  configHash?: string;
 }
 
 export interface AgentVersionInfo {
@@ -922,6 +1083,11 @@ export interface AgentVersionInfo {
   agentId: string;
   version: string;
   manifest: Record<string, unknown>;
+  configHash?: string;
+  config?: Record<string, unknown>;
+  parentVersionId?: string;
+  status?: string;
+  source?: string;
   note: string;
   author: string;
   createdAt: number;
@@ -929,8 +1095,19 @@ export interface AgentVersionInfo {
   yaml?: string;
 }
 
-export async function fetchAgentManifest(id: string): Promise<{ manifest: Record<string, unknown>; yaml: string; versions: AgentVersionInfo[] }> {
-  const r = await getJson<{ data: { manifest: Record<string, unknown>; yaml: string; versions: AgentVersionInfo[] } }>(`/api/agents/${id}/manifest`);
+export interface AgentReleaseInfo {
+  id: string;
+  agentId: string;
+  versionId: string;
+  fromVersionId?: string;
+  action: string;
+  actor: string;
+  reason: string;
+  createdAt: number;
+}
+
+export async function fetchAgentManifest(id: string): Promise<{ manifest: Record<string, unknown>; yaml: string; configHash?: string; versions: AgentVersionInfo[]; releases: AgentReleaseInfo[] }> {
+  const r = await getJson<{ data: { manifest: Record<string, unknown>; yaml: string; configHash?: string; versions: AgentVersionInfo[]; releases: AgentReleaseInfo[] } }>(`/api/agents/${id}/manifest`);
   return r.data;
 }
 
@@ -952,6 +1129,24 @@ export async function rollbackAgentVersion(id: string, versionId: string): Promi
   return body.data.agent;
 }
 
+export async function releaseAgentVersion(id: string, versionId: string, reason = ''): Promise<{ agent: Agent; version: AgentVersionInfo }> {
+  const res = await apiFetch(`/api/agents/${id}/versions/${versionId}/release`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ reason }),
+  });
+  const body = (await res.json().catch(() => ({}))) as { data?: { agent: Agent; version: AgentVersionInfo }; error?: string };
+  if (!res.ok || !body.data) throw new Error(body.error || '发布失败');
+  return body.data;
+}
+
+export async function rejectAgentVersion(id: string, versionId: string): Promise<AgentVersionInfo> {
+  const res = await apiFetch(`/api/agents/${id}/versions/${versionId}/reject`, { method: 'POST' });
+  const body = (await res.json().catch(() => ({}))) as { data?: AgentVersionInfo; error?: string };
+  if (!res.ok || !body.data) throw new Error(body.error || '拒绝候选版本失败');
+  return body.data;
+}
+
 export async function importAgentManifest(yaml: string, overwrite = false): Promise<Agent> {
   const res = await apiFetch('/api/agents/import', {
     method: 'POST',
@@ -960,6 +1155,182 @@ export async function importAgentManifest(yaml: string, overwrite = false): Prom
   });
   const body = (await res.json().catch(() => ({}))) as { data?: Agent; error?: string };
   if (!res.ok || !body.data) throw new Error(body.error || '导入失败');
+  return body.data;
+}
+
+/* ---------- 智能体效能诊断 / 反馈 / AI 优化 ---------- */
+
+export interface AgentDiagnosisIssue {
+  key: string;
+  title: string;
+  dimension: string;
+  severity: 'high' | 'mid' | 'low';
+  count: number;
+  total: number;
+  detail: string;
+  evidence: string[];
+  suggestions: string[];
+}
+
+export interface AgentDiagnosisReport {
+  agentId: string;
+  agentName: string;
+  rangeDays: number;
+  since: number;
+  generatedAt: number;
+  currentVersion: { id: string; version: string; configHash: string; createdAt: number } | null;
+  totals: {
+    messages: number;
+    errorMessages: number;
+    toolCalls: number;
+    toolErrors: number;
+    toolErrorRate: number | null;
+    tokensIn: number;
+    tokensOut: number;
+    cost: number;
+    tasksTotal: number;
+    tasksDone: number;
+    tasksCanceled: number;
+    tasksOpen: number;
+    tasksOverdue: number;
+    taskCompletionRate: number | null;
+    workflowSteps: number;
+    workflowErrors: number;
+    verdictPass: number;
+    verdictChanges: number;
+    verdictChangeRate: number | null;
+    feedbackAdopt: number;
+    feedbackReject: number;
+    feedbackRework: number;
+    adoptionRate: number | null;
+    reworkRate: number | null;
+  };
+  issues: AgentDiagnosisIssue[];
+  evidence: {
+    failedTasks: Array<{ id: string; title: string; status: string; note: string; at: number }>;
+    changeVerdicts: Array<{ stepId: string; runId: string; nodeId: string; snippet: string; at: number }>;
+    negativeFeedback: Array<{ id: string; rating: string; note: string; source: string; taskId: string; at: number }>;
+    toolErrorSamples: Array<{ messageId: string; toolName: string; detail: string; at: number }>;
+  };
+  recentFeedback: AgentFeedbackInfo[];
+  versions: Array<{ id: string; version: string; status: string; note: string; createdAt: number }>;
+}
+
+export interface AgentFeedbackInfo {
+  id: string;
+  agentId: string;
+  rating: 'adopt' | 'reject' | 'rework';
+  note: string;
+  source: string;
+  conversationId: string;
+  messageId: string;
+  taskId: string;
+  createdAt: number;
+}
+
+export async function fetchAgentDiagnosis(id: string, days = 30): Promise<AgentDiagnosisReport> {
+  const r = await getJson<{ data: AgentDiagnosisReport }>(`/api/agents/${id}/diagnosis?days=${days}`);
+  return r.data;
+}
+
+export async function submitAgentFeedback(agentId: string, input: {
+  rating: 'adopt' | 'reject' | 'rework';
+  note?: string;
+  source?: string;
+  conversationId?: string;
+  messageId?: string;
+  taskId?: string;
+}): Promise<AgentFeedbackInfo> {
+  const res = await apiFetch(`/api/agents/${agentId}/feedback`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(input),
+  });
+  const body = (await res.json().catch(() => ({}))) as { data?: AgentFeedbackInfo; error?: string };
+  if (!res.ok || !body.data) throw new Error(body.error || '提交反馈失败');
+  return body.data;
+}
+
+export interface OptimizationChange {
+  component?: string;
+  operation?: string;
+  target?: string;
+  before?: string;
+  after?: string;
+  reason?: string;
+  evidenceRef?: string;
+}
+
+export interface OptimizationProposalInfo {
+  id: string;
+  taskId: string;
+  agentId: string;
+  candidateVersionId: string;
+  summary: string;
+  diagnosis: {
+    problem?: string;
+    evidence?: string[];
+    rootCauses?: string[];
+  };
+  changes: OptimizationChange[];
+  reasoning: string;
+  expectedEffect: Record<string, unknown>;
+  riskAssessment: { risks?: string[] };
+  testCases: string[];
+  status: 'pending' | 'applied' | 'ignored' | string;
+  createdAt: number;
+  candidateVersion?: string;
+  candidateYaml?: string;
+}
+
+export interface OptimizationTaskInfo {
+  id: string;
+  agentId: string;
+  baseVersionId: string;
+  diagnosis: Record<string, unknown>;
+  objective: Record<string, unknown>;
+  status: 'running' | 'done' | 'error' | string;
+  error: string;
+  createdAt: number;
+  finishedAt: number | null;
+}
+
+export async function startAgentOptimization(agentId: string, input: { days?: number; goal?: string; focus?: string[] } = {}): Promise<OptimizationTaskInfo> {
+  const res = await apiFetch(`/api/agents/${agentId}/optimizations`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(input),
+  });
+  const body = (await res.json().catch(() => ({}))) as { data?: OptimizationTaskInfo; error?: string };
+  if (!res.ok || !body.data) throw new Error(body.error || '发起优化失败');
+  return body.data;
+}
+
+export async function fetchAgentOptimizations(agentId: string): Promise<{ tasks: OptimizationTaskInfo[]; proposals: OptimizationProposalInfo[] }> {
+  const r = await getJson<{ data: { tasks: OptimizationTaskInfo[]; proposals: OptimizationProposalInfo[] } }>(`/api/agents/${agentId}/optimizations`);
+  return r.data;
+}
+
+export async function fetchOptimizationTask(taskId: string): Promise<{ task: OptimizationTaskInfo; proposals: OptimizationProposalInfo[] }> {
+  const r = await getJson<{ data: { task: OptimizationTaskInfo; proposals: OptimizationProposalInfo[] } }>(`/api/optimizations/${taskId}`);
+  return r.data;
+}
+
+export async function applyOptimizationProposal(pid: string, reason = ''): Promise<{ proposal: OptimizationProposalInfo; agent: Agent; version: AgentVersionInfo }> {
+  const res = await apiFetch(`/api/optimizations/proposals/${pid}/apply`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ reason }),
+  });
+  const body = (await res.json().catch(() => ({}))) as { data?: { proposal: OptimizationProposalInfo; agent: Agent; version: AgentVersionInfo }; error?: string };
+  if (!res.ok || !body.data) throw new Error(body.error || '应用优化方案失败');
+  return body.data;
+}
+
+export async function ignoreOptimizationProposal(pid: string): Promise<OptimizationProposalInfo> {
+  const res = await apiFetch(`/api/optimizations/proposals/${pid}/ignore`, { method: 'POST' });
+  const body = (await res.json().catch(() => ({}))) as { data?: OptimizationProposalInfo; error?: string };
+  if (!res.ok || !body.data) throw new Error(body.error || '忽略方案失败');
   return body.data;
 }
 
@@ -1585,6 +1956,173 @@ export async function syncModelsToOpencode(): Promise<{ count: number; path: str
   return { count: body.count ?? 0, path: body.path ?? '' };
 }
 
+export interface ModelSchedulerActiveTask {
+  id: string;
+  modelId: string;
+  modelName: string;
+  kind: string;
+  label: string;
+  conversationId: string;
+  agentId: string;
+  queuedAt: number;
+  startedAt: number;
+  waitMs: number;
+}
+
+export interface ModelSchedulerWaitingTask {
+  id: string;
+  modelId: string;
+  modelName: string;
+  kind: string;
+  label: string;
+  queuedAt: number;
+  waitedMs: number;
+}
+
+export interface ModelRouteRecord {
+  at: number;
+  kind: 'pick' | 'fallback';
+  agentId: string;
+  agentName: string;
+  conversationId: string;
+  modelId: string;
+  modelName: string;
+  reason: string;
+  candidates: string[];
+}
+
+export interface ModelCoolingInfo {
+  modelId: string;
+  modelName: string;
+  until: number;
+  remainingMs: number;
+}
+
+export interface ModelServiceStatus {
+  limits: { maxConcurrency: number; perModelConcurrency: number };
+  running: number;
+  queued: number;
+  completed: number;
+  timedOut: number;
+  active: ModelSchedulerActiveTask[];
+  waiting: ModelSchedulerWaitingTask[];
+  byModel: Array<{ modelId: string; modelName: string; running: number; queued: number; limit: number }>;
+  cooling: ModelCoolingInfo[];
+  routes: ModelRouteRecord[];
+  lastRoute: ModelRouteRecord | null;
+  generatedAt: number;
+}
+
+export async function fetchModelServiceStatus(): Promise<ModelServiceStatus> {
+  const r = await getJson<{ data: ModelServiceStatus }>('/api/models/status');
+  return r.data;
+}
+
+/* ---------- 效能中心 ---------- */
+
+export type EfficiencyScores = Record<'understanding' | 'coding' | 'context' | 'exception' | 'testing' | 'tools', number>;
+
+export interface EfficiencyProcessStep {
+  name: string;
+  time: string;
+  dur: string;
+  status: string;
+  detail: string;
+  tool?: string[];
+}
+
+export interface EfficiencyAgentSummary {
+  id: string;
+  name: string;
+  role: string;
+  color: string;
+  initial: string;
+  owner: string;
+  desc: string;
+  tasks: number;
+  avgDurationMs: number;
+  avgDurationText: string;
+  savedHours: number;
+  scores: EfficiencyScores;
+  composite: number;
+  status: string;
+  statusKey: 'excellent' | 'good' | 'optimize';
+  analyzed: boolean;
+  analyzer: string;
+  suggestionCount: number;
+  appliedCount: number;
+}
+
+export interface EfficiencySuggestion {
+  id: string;
+  dimension: string;
+  title: string;
+  detail: string;
+  delta: Record<string, number>;
+  applied?: boolean;
+}
+
+export interface EfficiencyAgentDetail extends EfficiencyAgentSummary {
+  range: { key: string; from: number; to: number; label: string };
+  version?: string;
+  process: { title: string; type: string; total: string; id: string; steps: EfficiencyProcessStep[] };
+  suggestions: EfficiencySuggestion[];
+  analyzedAt: number;
+}
+
+export interface EfficiencyOverview {
+  generatedAt: number;
+  range: { key: string; from: number; to: number; label: string };
+  kpis: {
+    agents: { value: number; active: number; shared: number };
+    skills: { value: number; enabled: number; shared: number };
+    knowledgeBases: { value: number; docs: number; boundAgents: number };
+    tasks: { value: number; completed: number; doing: number; todo: number; completionRate: number; avgDurationMs: number; avgDurationText: string };
+  };
+  pie: Array<{ label: string; count: number }>;
+  ranking: EfficiencyAgentSummary[];
+  insight: { savedTotalHours: number; needOptimize: number; worstAgentId: string | null; worstAgentName: string };
+}
+
+export async function fetchEfficiencyOverview(range = '30d'): Promise<EfficiencyOverview> {
+  const r = await getJson<{ data: EfficiencyOverview }>(`/api/efficiency/overview?range=${encodeURIComponent(range)}`);
+  return r.data;
+}
+
+export async function fetchEfficiencyAgent(id: string, range = '30d'): Promise<EfficiencyAgentDetail> {
+  const r = await getJson<{ data: EfficiencyAgentDetail }>(`/api/efficiency/agents/${encodeURIComponent(id)}?range=${encodeURIComponent(range)}`);
+  return r.data;
+}
+
+export async function analyzeEfficiencyAgent(id: string, range = '30d'): Promise<EfficiencyAgentDetail> {
+  const res = await apiFetch(`/api/efficiency/agents/${encodeURIComponent(id)}/analyze?range=${encodeURIComponent(range)}`, { method: 'POST' });
+  const body = (await res.json().catch(() => ({}))) as { data?: EfficiencyAgentDetail; error?: string };
+  if (!res.ok || !body.data) throw new Error(body.error || 'AI 检测失败');
+  return body.data;
+}
+
+export async function applyEfficiencySuggestion(id: string, suggestionId: string, range = '30d'): Promise<EfficiencyAgentDetail> {
+  const res = await apiFetch(`/api/efficiency/agents/${encodeURIComponent(id)}/apply`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ suggestionId, range }),
+  });
+  const body = (await res.json().catch(() => ({}))) as { data?: EfficiencyAgentDetail; error?: string };
+  if (!res.ok || !body.data) throw new Error(body.error || '应用优化失败');
+  return body.data;
+}
+
+export async function applyAllEfficiencySuggestions(id: string, range = '30d'): Promise<EfficiencyAgentDetail> {
+  const res = await apiFetch(`/api/efficiency/agents/${encodeURIComponent(id)}/apply`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ all: true, range }),
+  });
+  const body = (await res.json().catch(() => ({}))) as { data?: EfficiencyAgentDetail; error?: string };
+  if (!res.ok || !body.data) throw new Error(body.error || '应用优化失败');
+  return body.data;
+}
+
 export async function fetchHumans(): Promise<HumanInfo[]> {
   const r = await getJson<{ data: HumanInfo[] }>('/api/humans');
   return r.data;
@@ -2036,6 +2574,10 @@ export interface AppSettingsData {
   jmeterEnabled: boolean;
   jmeterPath: string;
   jmeterJavaHome: string;
+  /** 模型服务全局最大并发数 */
+  modelMaxConcurrency: number;
+  /** 单模型最大并发数 */
+  modelPerModelConcurrency: number;
   presenceOffline: boolean;
 }
 
