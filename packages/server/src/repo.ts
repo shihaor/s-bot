@@ -1519,6 +1519,12 @@ export interface AppSettings {
   gitlabToken: string;
   /** 手动离线：为 true 时不发心跳、不广播在线状态 */
   presenceOffline: boolean;
+  /** 是否启用 JMeter 压测 MCP 工具 */
+  jmeterEnabled: boolean;
+  /** JMeter 地址：jmeter.bat 完整路径或 JMETER_HOME 目录（也支持 PATH 里的 jmeter 命令） */
+  jmeterPath: string;
+  /** 可选 JAVA_HOME（JMeter 找不到 Java 时使用） */
+  jmeterJavaHome: string;
 }
 
 export const DEFAULT_OPENCODE_URL = 'http://10.201.1.19:80/artifactory/installer/opencode/OpenCode.zip';
@@ -1635,6 +1641,9 @@ export function getSettings(): AppSettings {
     officeEnabled: map.office_enabled === '1' || map.office_enabled === 'true',
     gitlabBaseUrl: map.gitlab_base_url ?? '',
     gitlabToken: map.gitlab_token ?? '',
+    jmeterEnabled: map.jmeter_enabled === '1' || map.jmeter_enabled === 'true',
+    jmeterPath: map.jmeter_path ?? '',
+    jmeterJavaHome: map.jmeter_java_home ?? '',
     presenceOffline: map.presence_offline === '1',
   };
 }
@@ -1682,6 +1691,9 @@ export function saveSettings(next: Partial<AppSettings>): void {
   if (next.officeEnabled !== undefined) stmt.run('office_enabled', next.officeEnabled ? '1' : '0');
   if (next.gitlabBaseUrl !== undefined) stmt.run('gitlab_base_url', next.gitlabBaseUrl);
   if (next.gitlabToken !== undefined) stmt.run('gitlab_token', next.gitlabToken);
+  if (next.jmeterEnabled !== undefined) stmt.run('jmeter_enabled', next.jmeterEnabled ? '1' : '0');
+  if (next.jmeterPath !== undefined) stmt.run('jmeter_path', next.jmeterPath);
+  if (next.jmeterJavaHome !== undefined) stmt.run('jmeter_java_home', next.jmeterJavaHome);
   if (next.presenceOffline !== undefined) stmt.run('presence_offline', next.presenceOffline ? '1' : '0');
 }
 

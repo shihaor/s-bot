@@ -2,6 +2,14 @@
 
 > 打包时会自动取 **当前版本对应的这一节** 写成最新版本说明，客户端「设置 → 软件更新」里展示。
 
+## 0.2.66 — 2026-12-25
+
+- **JMeter 压测 MCP（不内置 JMeter）**：设置新增「压测（JMeter MCP）」卡片，填写本机 JMeter 地址（`jmeter.bat` 完整路径或 `JMETER_HOME` 目录）和可选 `JAVA_HOME`，支持「检测 JMeter」与保存启用；保存后自动重启执行引擎并注册 `sbot-jmeter` MCP 工具。
+- **完整压测闭环**：内置 `jmeter-load-test` 技能，规范智能体流程为「读代码梳理接口与调用顺序 → 给出接口清单/测试方案/SLA 阈值 → 等用户确认 → 生成 .jmx → 后台压测 → 输出分析报告」，禁止在用户确认前开压。
+- **MCP 工具**：`jmeter_status`、`jmeter_build_plan`（按结构化方案生成 .jmx，支持接口顺序、JSONPath/正则提取变量传递、响应码/包含/JSONPath 断言、CSV 多用户参数化、每线程一次步骤、延迟，以及运行时 `-J` 覆盖 threads/rampUp/duration/loops/targetHost 等）、`jmeter_run_test`（**后台异步执行**，立即返回任务 ID）、`jmeter_run_status`（查询已采样数/成功失败/平均耗时/TPS/日志，完成后返回完整报告）、`jmeter_stop_test`（终止进程树并输出已采样本临时报告）、`jmeter_analyze_jtl`（支持 SLA 阈值判定与写出报告文件）、`jmeter_list_results` / `jmeter_list_jobs`。
+- **压测报告**：默认生成 Markdown 报告（总览、TPS 与峰值、平均/最小/最大、P50/P90/P95/P99、SLA 达标判定、按平均耗时排序的接口明细、错误汇总），可选生成 JMeter HTML 仪表盘报告；需要 Word 版可用 Office 工具转换。
+- 使用手册新增「接口压测（JMeter MCP）」章节。
+
 ## 0.2.65 — 2026-12-25
 
 - **智能体记忆查看与检索**：智能体卡片底部新增「🧠 记忆」按钮，弹窗展示私聊里保存的对话记忆、跨会话发言时会参考的最近 6 条记忆（标记「跨会话」）及参与发言的群聊；支持关键词检索（空格分隔多个关键词需全部命中）、命中词高亮和匹配数量统计；服务端新增 `/api/agents/:id/memory`（支持 `?q=` 检索）。

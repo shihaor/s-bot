@@ -12,6 +12,7 @@ import { officePluginDir } from './office.js';
 import { ensureMcpShim, kitChromium } from './browserKit.js';
 import { kbMcpConfig } from './kbMcp.js';
 import { mattermostMcpConfig } from './mattermostMcp.js';
+import { jmeterMcpConfig } from './jmeterMcp.js';
 import { ensureGitBaseline } from './workspace.js';
 
 const isWin = process.platform === 'win32';
@@ -646,6 +647,9 @@ function writeConfig(preferred?: ModelInfo | null) {
     const mm = mattermostMcpConfig();
     if (mm) servers['sbot-mattermost'] = mm;
     else delete servers['sbot-mattermost'];
+    const jmeter = jmeterMcpConfig();
+    if (jmeter) servers['sbot-jmeter'] = jmeter;
+    else delete servers['sbot-jmeter'];
     if (Object.keys(servers).length) {
       config.mcp = { ...current, servers };
       delete (config.mcp as Record<string, unknown>).browser;

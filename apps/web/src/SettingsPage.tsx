@@ -44,6 +44,8 @@ import {
   installOpencodeRuntime,
   openOpencodeDataDir,
   patchSettings,
+  checkJmeterConfig,
+  type JmeterCheckResult,
   reportToCenterNow,
   saveEnabledKbs,
   setDefaultModel,
@@ -219,6 +221,12 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
   const [office, setOffice] = useState<OfficeStatus | null>(null);
   const [officeBusy, setOfficeBusy] = useState(false);
   const [officeInstall, setOfficeInstall] = useState<OfficeInstallState | null>(null);
+  /* ---- JMeter 压测 MCP ---- */
+  const [jmeterEnabled, setJmeterEnabled] = useState(false);
+  const [jmeterPath, setJmeterPath] = useState('');
+  const [jmeterJavaHome, setJmeterJavaHome] = useState('');
+  const [jmeterBusy, setJmeterBusy] = useState(false);
+  const [jmeterCheck, setJmeterCheck] = useState<JmeterCheckResult | null>(null);
   /* ---- 配置项搜索 ---- */
   const [settingQuery, setSettingQuery] = useState('');
   const settingsPaneRef = useRef<HTMLDivElement>(null);
@@ -373,10 +381,54 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
       setBrowserCmd(s.browserMcpCommand ?? '');
       setBrowserDir(s.browserMcpDir ?? '');
       setBrowserPath(s.browserPath ?? '');
+      setJmeterEnabled(s.jmeterEnabled === true);
+      setJmeterPath(s.jmeterPath ?? '');
+      setJmeterJavaHome(s.jmeterJavaHome ?? '');
       setOcStatus(oc);
       void fetchSbotReportStatus().then(setSbotStatus).catch(() => { /* ignore */ });
     } catch (e) {
       onToast(String(e));
+    }
+  }
+
+  async function checkJmeterNow() {
+    if (jmeterBusy) return;
+    setJmeterBusy(true);
+    try {
+      const r = await checkJmeterConfig(jmeterPath.trim(), jmeterJavaHome.trim());
+      setJmeterCheck(r);
+      onToast(r.ok ? `JMeter 可用：${r.version ?? ''}` : `JMeter 检测失败：${r.error ?? ''}`);
+    } catch (e) {
+      const msg = String((e as Error)?.message ?? e);
+      setJmeterCheck({ ok: false, error: msg });
+      onToast(msg);
+    } finally {
+      setJmeterBusy(false);
+    }
+  }
+
+  async function saveJmeter() {
+    if (jmeterBusy) return;
+    setJmeterBusy(true);
+    try {
+      await patchSettings({
+        jmeterEnabled,
+        jmeterPath: jmeterPath.trim(),
+        jmeterJavaHome: jmeterJavaHome.trim(),
+      });
+      onToast(
+        jmeterEnabled
+          ? (jmeterPath.trim() ? '已保存 JMeter MCP 配置，执行引擎正在重启' : '已保存，但还没有填写 JMeter 地址')
+          : '已关闭 JMeter MCP',
+      );
+      if (jmeterEnabled && jmeterPath.trim()) {
+        const r = await checkJmeterConfig(jmeterPath.trim(), jmeterJavaHome.trim()).catch(() => null);
+        if (r) setJmeterCheck(r);
+      }
+    } catch (e) {
+      onToast(String(e));
+    } finally {
+      setJmeterBusy(false);
     }
   }
 
@@ -1908,6 +1960,60 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
         {sbotStatus?.lastError && (
           <p className="sub" style={{ margin: '8px 0 0', color: 'var(--warn)' }}>{sbotStatus.lastError}</p>
         )}
+      </div>
+
+      <div className="set-card" data-tour="settings-jmeter">
+        <div className="card-head">
+          <div>
+            <h3>压测（JMeter MCP）</h3>
+            <p className="sub" style={{ marginBottom: 0 }}>
+              不内置 JMeter。配置本机 JMeter 地址后，执行引擎自动获得 <code>jmeter_build_plan</code> / <code>jmeter_run_test</code> / <code>jmeter_run_status</code> / <code>jmeter_stop_test</code> / <code>jmeter_analyze_jtl</code> 工具：智能体可按确认后的接口顺序生成 .jmx、后台异步压测、查询进度或停止，并生成含 SLA 判定、TPS、P95/P99、接口明细和错误汇总的压测报告。
+            </p>
+          </div>
+          <b className={jmeterEnabled && jmeterPath.trim() ? 'ok-text' : 'warn-text'}>
+            {jmeterEnabled && jmeterPath.trim() ? '● 已启用' : jmeterEnabled ? '● 待配置地址' : '● 未启用'}
+          </b>
+        </div>
+        <div className="field" style={{ marginTop: 12 }}>
+          <span>JMeter 地址（jmeter.bat 完整路径或 JMETER_HOME 目录）</span>
+          <input
+            className="input"
+            value={jmeterPath}
+            onChange={(e) => setJmeterPath(e.target.value)}
+            placeholder="例如 J:\apache-jmeter-5.6.3\bin\jmeter.bat 或 J:\apache-jmeter-5.6.3"
+          />
+        </div>
+        <div className="field">
+          <span>Java 路径（可选，JAVA_HOME；不填使用系统 Java）</span>
+          <input
+            className="input"
+            value={jmeterJavaHome}
+            onChange={(e) => setJmeterJavaHome(e.target.value)}
+            placeholder="例如 C:\Program Files\Java\jdk-17"
+          />
+        </div>
+        <div className="settings-actions" style={{ marginTop: 8, alignItems: 'center' }}>
+          <label style={{ display: 'inline-flex', alignItems: 'center', gap: 8, fontSize: 12, color: 'var(--text-dim)', marginRight: 'auto', cursor: 'pointer' }}>
+            <span className={`sw ${jmeterEnabled ? 'on' : ''}`} onClick={() => setJmeterEnabled((v) => !v)} />
+            启用 JMeter MCP 工具
+          </label>
+          <button className="btn" disabled={jmeterBusy} onClick={() => void checkJmeterNow()}>
+            {jmeterBusy ? '处理中…' : '检测 JMeter'}
+          </button>
+          <button className="btn primary" disabled={jmeterBusy} onClick={() => void saveJmeter()}>
+            保存
+          </button>
+        </div>
+        {jmeterCheck && (
+          <p className="sub" style={{ margin: '8px 0 0', color: jmeterCheck.ok ? 'var(--success, #3ddc97)' : 'var(--warn)' }}>
+            {jmeterCheck.ok
+              ? `检测通过：${jmeterCheck.version || 'JMeter 可用'}${jmeterCheck.bin ? ` · ${jmeterCheck.bin}` : ''}`
+              : `检测失败：${jmeterCheck.error || '未知错误'}`}
+          </p>
+        )}
+        <p className="sub" style={{ margin: '8px 0 0' }}>
+          保存后会重启执行引擎，正在跑的任务会中断。压测结果默认保存在数据目录的 jmeter-results 目录。
+        </p>
       </div>
 
       <div className="set-card" data-tour="settings-browser">

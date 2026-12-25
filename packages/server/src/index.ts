@@ -143,6 +143,7 @@ import { ensureCenterSession, getCenterStatus, getCenterTaskDetail, listCenterMy
 import { browserToolkitInfo, ensureBrowserMcpStarted, openBrowserDir } from './browserMcp.js';
 import { browserKitInstallState, browserKitStatus, installBrowserKit } from './browserKit.js';
 import { ensureGitBaseline, hasReadyBaseline, listDir, listTree, originalFile, readWorkspaceFile, refreshGitBaseline, safeRel, searchFiles, workspaceChanges } from './workspace.js';
+import { checkJmeter } from './jmeterMcp.js';
 import {
   cancelGitNetwork, gitBranches, gitCachedDiff, gitCommit, gitCommitDetail, gitConflictFile, gitCreateBranch, gitDiscardFile, gitFetch,
   gitFileDiff, gitLog, gitMarkResolved, gitMergeAbort, gitMergeContinue, gitPull, gitPush, gitResolveConflict,
@@ -740,10 +741,17 @@ app.patch('/api/settings', async (c) => {
     browserPath: typeof b?.browserPath === 'string' ? b.browserPath.trim() : undefined,
     gitlabBaseUrl: typeof b?.gitlabBaseUrl === 'string' ? b.gitlabBaseUrl.trim() : undefined,
     gitlabToken: typeof b?.gitlabToken === 'string' ? b.gitlabToken.trim() : undefined,
+    jmeterEnabled: typeof b?.jmeterEnabled === 'boolean' ? b.jmeterEnabled : undefined,
+    jmeterPath: typeof b?.jmeterPath === 'string' ? b.jmeterPath.trim() : undefined,
+    jmeterJavaHome: typeof b?.jmeterJavaHome === 'string' ? b.jmeterJavaHome.trim() : undefined,
   });
   if (b?.browserEnabled !== undefined || b?.browserMcpCommand !== undefined || b?.browserMcpDir !== undefined || b?.browserPath !== undefined) {
     restartSidecar();
     ensureBrowserMcpStarted();
+  }
+  if (b?.jmeterEnabled !== undefined || b?.jmeterPath !== undefined || b?.jmeterJavaHome !== undefined) {
+    // JMeter 配置变化后重启执行引擎，让智能体拿到最新的 JMeter MCP 工具与路径
+    restartSidecar();
   }
   // RAGFlow 配置变了：重写引擎配置，让 kb_search 工具按新地址/密钥生效
   if (b?.ragflowBaseUrl !== undefined || b?.ragflowApiKey !== undefined || b?.ragflowEnabledKbs !== undefined) {
@@ -790,6 +798,16 @@ app.get('/api/browser/info', (c) => c.json({ data: browserToolkitInfo() }));
 
 /** 在资源管理器里打开离线包目录 */
 app.post('/api/browser/open-dir', (c) => c.json({ data: { ok: openBrowserDir() } }));
+
+/** 设置页「检测 JMeter」：传入当前表单里的路径/Java 路径，调用 jmeter --version 验证 */
+app.post('/api/jmeter/check', async (c) => {
+  const b = await c.req.json().catch(() => ({} as any));
+  const s = getSettings();
+  const path = String(b?.path ?? s.jmeterPath ?? '').trim();
+  const javaHome = String(b?.javaHome ?? s.jmeterJavaHome ?? '').trim();
+  const result = await checkJmeter(path, javaHome);
+  return c.json({ data: result });
+});
 
 /* ---------- 浏览器离线包（按需解压） ---------- */
 

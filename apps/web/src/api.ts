@@ -2033,7 +2033,29 @@ export interface AppSettingsData {
   browserPath: string;
   gitlabBaseUrl: string;
   gitlabToken: string;
+  jmeterEnabled: boolean;
+  jmeterPath: string;
+  jmeterJavaHome: string;
   presenceOffline: boolean;
+}
+
+export interface JmeterCheckResult {
+  ok: boolean;
+  bin?: string;
+  version?: string;
+  error?: string;
+}
+
+/** 检测 JMeter 地址是否可用（调用 jmeter --version） */
+export async function checkJmeterConfig(path: string, javaHome = ''): Promise<JmeterCheckResult> {
+  const res = await apiFetch('/api/jmeter/check', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ path, javaHome }),
+  });
+  const body = (await res.json().catch(() => ({}))) as { data?: JmeterCheckResult; error?: string };
+  if (!res.ok || !body.data) throw new Error(body.error || `检测 JMeter 失败（${res.status}）`);
+  return body.data;
 }
 
 export async function fetchSettings(): Promise<AppSettingsData> {
