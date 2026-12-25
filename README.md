@@ -17,7 +17,13 @@
 [![Local First](https://img.shields.io/badge/Local--First-Private%20%26%20Offline-3ddc97.svg)](#-核心亮点)
 [![Free](https://img.shields.io/badge/Open%20Source-Free%20Forever-orange.svg)](https://github.com/shihaor/s-bot/releases)
 
-[✨ 核心亮点](#-核心亮点) · [🚀 快速开始](#-快速开始) · [🧩 功能全景](#-功能全景) · [🔑 搜索关键词](#-搜索关键词keywords)
+[![GitHub stars](https://img.shields.io/github/stars/shihaor/s-bot?style=social)](https://github.com/shihaor/s-bot/stargazers)
+[![GitHub forks](https://img.shields.io/github/forks/shihaor/s-bot?style=social)](https://github.com/shihaor/s-bot/forks)
+[![GitHub issues](https://img.shields.io/github/issues/shihaor/s-bot)](https://github.com/shihaor/s-bot/issues)
+[![Last commit](https://img.shields.io/github/last-commit/shihaor/s-bot)](https://github.com/shihaor/s-bot/commits/main)
+[![Contributors](https://img.shields.io/github/contributors/shihaor/s-bot)](https://github.com/shihaor/s-bot/graphs/contributors)
+
+[✨ 核心亮点](#-核心亮点) · [🚀 快速开始](#-快速开始) · [🧩 功能全景](#-功能全景) · [📈 项目趋势](#-项目趋势) · [🤝 欢迎一起开发](#-欢迎一起开发) · [🔑 搜索关键词](#-搜索关键词keywords)
 
 </div>
 
@@ -249,6 +255,60 @@ s-bot/
 **中文**：AI 同事、AI 团队、AI 工作台、多智能体、多 Agent 协作、智能体、AI 编程助手、AI 写代码、代码智能体、Coding Agent、自主智能体、Agent 编排、Agent 工作流、真人在环、Human-in-the-Loop、本地优先、本地部署 AI、内网 AI、私有化 AI、离线 AI、开源 AI、免费 AI、Electron 桌面应用、AI 群聊、机器人协作、代码评审、Git 提交、GitLab MR、Worktree、任务管理、看板、知识库问答、RAG、RAGFlow、Mattermost、Seafile、MCP、模型网关、DeepSeek、Ollama、OpenAI 兼容接口、大模型应用、内网协作、局域网 P2P、文件同步、AI 办公。
 
 **English**: AI Agent Team, Multi-Agent Collaboration, Multi-Agent System, AI Coworker, AI Colleague, AI Coding Agent, Coding Assistant, Autonomous Agent, Agent Orchestration, Agent Workflow, Human-in-the-Loop, Local-First AI, Private AI Deployment, Self-Hosted AI, Intranet AI, Offline AI, Open Source AI, Free AI, Desktop AI App, Electron App, TypeScript, React, Node.js, SQLite, opencode, MCP, Model Context Protocol, Code Review, Git Worktree, GitLab MR, Task Management, Kanban, Knowledge Base, RAG, RAGFlow, Mattermost, Seafile, DeepSeek, Ollama, OpenAI-compatible API, LLM, AI Workspace, LAN P2P, Privacy, AGPL-3.0.
+
+---
+
+## 📈 项目趋势
+
+<div align="center">
+
+[![Star History Chart](https://api.star-history.com/svg?repos=shihaor/s-bot&type=Date)](https://star-history.com/#shihaor/s-bot&Date)
+
+</div>
+
+- ⭐ **Stars 趋势**：上方为 Star 历史曲线，欢迎点 Star 让趋势持续上升
+- 🍴 **Forks / Watchers / Issues / PRs**：可点击顶部徽章实时查看项目活跃度
+- 🚀 **持续迭代**：版本更新记录见 [CHANGELOG.md](./CHANGELOG.md)，最新安装包见 [Releases](https://github.com/shihaor/s-bot/releases)
+
+---
+
+## 🤝 欢迎一起开发
+
+S-BOT 还在快速迭代，非常欢迎任何形式的参与：无论是提一个 Bug、补一段文档，还是实现一个新功能，都能帮项目变得更好。
+
+### 如何参与
+
+- ⭐ **Star / Watch**：给项目点个 Star，关注版本更新
+- 🐛 **提 Issue**：反馈 Bug、提出新功能或使用体验建议（最好附上复现步骤、截图或系统环境）
+- 🔧 **提交 PR**：修复 Bug、实现新功能、优化 UI/性能
+- 📝 **完善文档**：修正错别字、补充使用示例、翻译文档（目前已有中英文 README）
+- 💬 **分享经验**：把 S-BOT 介绍给同事或团队，分享你的使用场景与配置经验
+- 🧩 **扩展集成**：欢迎扩展 MCP 工具、模型适配、内网系统集成（Mattermost / Seafile / RAGFlow / GitLab 等）
+
+### 本地开发与提交流程
+
+1. Fork 本仓库并 clone 到本地
+2. 安装依赖并启动：`npm install` → `npm run dev`
+3. 从 `main` 新建分支：`git checkout -b feat/your-feature`
+4. 完成修改后执行检查：`npm run typecheck` 和 `npm run build`
+5. 提交 PR，说明改动内容、关联 Issue（如有）和验证方式
+
+> 欢迎先开 Issue 讨论方案再动手；带 `good first issue` / `help wanted` 标签的任务适合第一次参与。
+> 贡献代码即表示同意以 [AGPL-3.0](./LICENSE) 协议发布。
+
+### 贡献者
+
+感谢每一位参与 S-BOT 的贡献者，期待你的头像出现在这里！
+
+[![Contributors](https://contrib.rocks/image?repo=shihaor/s-bot)](https://github.com/shihaor/s-bot/graphs/contributors)
+
+---
+
+## 🙏 致谢
+
+感谢以下开源项目与社区（排名不分先后）：
+
+[opencode](https://github.com/sst/opencode) · [Electron](https://www.electronjs.org/) · [React](https://react.dev/) · [Vite](https://vitejs.dev/) · [Monaco Editor](https://microsoft.github.io/monaco-editor/) · [Hono](https://hono.dev/) · [SQLite](https://www.sqlite.org/) · [Mattermost](https://mattermost.com/) · [RAGFlow](https://ragflow.io/) · [Seafile](https://www.seafile.com/) · [GitLab](https://about.gitlab.com/) · 以及所有贡献 Issue、PR 和 Star 的朋友。
 
 ---
 

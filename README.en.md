@@ -17,7 +17,13 @@
 [![Local First](https://img.shields.io/badge/Local--First-Private%20%26%20Offline-3ddc97.svg)](#-highlights)
 [![Free](https://img.shields.io/badge/Open%20Source-Free%20Forever-orange.svg)](https://github.com/shihaor/s-bot/releases)
 
-[✨ Highlights](#-highlights) · [🚀 Quick Start](#-quick-start) · [🧩 Features](#-features) · [🔑 Keywords](#-keywords)
+[![GitHub stars](https://img.shields.io/github/stars/shihaor/s-bot?style=social)](https://github.com/shihaor/s-bot/stargazers)
+[![GitHub forks](https://img.shields.io/github/forks/shihaor/s-bot?style=social)](https://github.com/shihaor/s-bot/forks)
+[![GitHub issues](https://img.shields.io/github/issues/shihaor/s-bot)](https://github.com/shihaor/s-bot/issues)
+[![Last commit](https://img.shields.io/github/last-commit/shihaor/s-bot)](https://github.com/shihaor/s-bot/commits/main)
+[![Contributors](https://img.shields.io/github/contributors/shihaor/s-bot)](https://github.com/shihaor/s-bot/graphs/contributors)
+
+[✨ Highlights](#-highlights) · [🚀 Quick Start](#-quick-start) · [🧩 Features](#-features) · [📈 Project Trends](#-project-trends) · [🤝 Contributing](#-contributing) · [🔑 Keywords](#-keywords)
 
 </div>
 
@@ -249,6 +255,60 @@ Data is stored by default in `sbot.db` inside the data directory (configurable v
 **English**: AI Agent Team, Multi-Agent Collaboration, Multi-Agent System, AI Coworker, AI Colleague, AI Coding Agent, Coding Assistant, Autonomous Agent, Agent Orchestration, Agent Workflow, Human-in-the-Loop, Local-First AI, Private AI Deployment, Self-Hosted AI, Intranet AI, Offline AI, Open Source AI, Free AI, Desktop AI App, Electron App, TypeScript, React, Node.js, SQLite, opencode, MCP, Model Context Protocol, Code Review, Git Worktree, GitLab MR, Task Management, Kanban, Knowledge Base, RAG, RAGFlow, Mattermost, Seafile, DeepSeek, Ollama, OpenAI-compatible API, LLM, AI Workspace, LAN P2P, Privacy, AGPL-3.0.
 
 **中文**: AI 同事、AI 团队、AI 工作台、多智能体、多 Agent 协作、智能体、AI 编程助手、AI 写代码、代码智能体、Coding Agent、自主智能体、Agent 编排、Agent 工作流、真人在环、Human-in-the-Loop、本地优先、本地部署 AI、内网 AI、私有化 AI、离线 AI、开源 AI、免费 AI、Electron 桌面应用、AI 群聊、机器人协作、代码评审、Git 提交、GitLab MR、Worktree、任务管理、看板、知识库问答、RAG、RAGFlow、Mattermost、Seafile、MCP、模型网关、DeepSeek、Ollama、OpenAI 兼容接口、大模型应用、内网协作、局域网 P2P、文件同步、AI 办公。
+
+---
+
+## 📈 Project Trends
+
+<div align="center">
+
+[![Star History Chart](https://api.star-history.com/svg?repos=shihaor/s-bot&type=Date)](https://star-history.com/#shihaor/s-bot&Date)
+
+</div>
+
+- ⭐ **Star history**: the chart above shows how the project grows; a Star helps keep the trend going
+- 🍴 **Forks / Watchers / Issues / PRs**: click the badges at the top to see live project activity
+- 🚀 **Continuous delivery**: see [CHANGELOG.md](./CHANGELOG.md) for release notes and [Releases](https://github.com/shihaor/s-bot/releases) for the latest installer
+
+---
+
+## 🤝 Contributing
+
+S-BOT is evolving quickly, and contributions of any kind are welcome — reporting a bug, improving docs or implementing a new feature all make the project better.
+
+### Ways to contribute
+
+- ⭐ **Star / Watch**: give the repo a Star and follow releases
+- 🐛 **Open an Issue**: report bugs, request features or share UX feedback (include repro steps, screenshots or environment info if possible)
+- 🔧 **Submit a PR**: fix bugs, implement features, improve UI/performance
+- 📝 **Improve docs**: fix typos, add examples, translate docs (Chinese and English READMEs are available)
+- 💬 **Share your experience**: introduce S-BOT to your team and share your use cases or configuration tips
+- 🧩 **Build integrations**: extend MCP tools, model adapters or intranet integrations (Mattermost / Seafile / RAGFlow / GitLab, etc.)
+
+### Local development & PR workflow
+
+1. Fork this repository and clone it locally
+2. Install and run: `npm install` → `npm run dev`
+3. Create a branch from `main`: `git checkout -b feat/your-feature`
+4. Run checks after changes: `npm run typecheck` and `npm run build`
+5. Open a PR describing the change, related issues (if any) and how you verified it
+
+> Feel free to open an Issue first to discuss your idea; issues labeled `good first issue` / `help wanted` are great for first-time contributors.
+> By contributing code, you agree to release it under the [AGPL-3.0](./LICENSE) license.
+
+### Contributors
+
+Thanks to everyone who contributes to S-BOT — we look forward to seeing your avatar here!
+
+[![Contributors](https://contrib.rocks/image?repo=shihaor/s-bot)](https://github.com/shihaor/s-bot/graphs/contributors)
+
+---
+
+## 🙏 Acknowledgements
+
+Thanks to these open-source projects and communities (in no particular order):
+
+[opencode](https://github.com/sst/opencode) · [Electron](https://www.electronjs.org/) · [React](https://react.dev/) · [Vite](https://vitejs.dev/) · [Monaco Editor](https://microsoft.github.io/monaco-editor/) · [Hono](https://hono.dev/) · [SQLite](https://www.sqlite.org/) · [Mattermost](https://mattermost.com/) · [RAGFlow](https://ragflow.io/) · [Seafile](https://www.seafile.com/) · [GitLab](https://about.gitlab.com/) · and everyone who filed issues, sent PRs or starred the project.
 
 ---
 
