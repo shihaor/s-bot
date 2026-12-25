@@ -501,13 +501,13 @@ export async function updateMember(
   return r.data;
 }
 
-export async function importAgentPack(base64: string): Promise<{ agent: Agent; conversationId: string; messages: number }> {
+export async function importAgentPack(base64: string): Promise<{ agent: Agent; conversationId: string; messages: number; duplicate?: boolean }> {
   const res = await apiFetch('/api/agents/import-pack', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ base64 }),
   });
-  const body = (await res.json().catch(() => ({}))) as { data?: { agent: Agent; conversationId: string; messages: number }; error?: string };
+  const body = (await res.json().catch(() => ({}))) as { data?: { agent: Agent; conversationId: string; messages: number; duplicate?: boolean }; error?: string };
   if (!res.ok || !body.data) throw new Error(body.error || '导入失败');
   return body.data;
 }
@@ -1565,6 +1565,47 @@ export async function fetchWorkReports(input: {
   return body.data ?? [];
 }
 
+/** 根据本地任务自动生成的工作内容（日报 / 周报 / 月报 / 年报素材） */
+export interface AutoWorkReport {
+  id: string;
+  type: 'DAY' | 'WEEK' | 'MONTH' | 'YEAR';
+  bucketKey: string;
+  label: string;
+  createTime: number;
+  workContent: string;
+  nextWorkContent: string;
+  issue: string;
+  taskCount: number;
+  completedCount: number;
+  openCount: number;
+  canceledCount: number;
+}
+
+export interface AutoWorkReports {
+  day: AutoWorkReport[];
+  week: AutoWorkReport[];
+  month: AutoWorkReport[];
+  year: AutoWorkReport[];
+}
+
+export async function fetchAutoWorkReports(input: {
+  dimension: 'personal' | 'project';
+  projectId?: string;
+  projectTitle?: string;
+  start: number;
+  end: number;
+}): Promise<AutoWorkReports> {
+  const params = new URLSearchParams({ dimension: input.dimension });
+  if (input.projectId) params.set('projectId', input.projectId);
+  if (input.projectTitle) params.set('projectTitle', input.projectTitle);
+  params.set('start', String(input.start));
+  params.set('end', String(input.end));
+  const res = await apiFetch(`/api/work/reports/auto?${params.toString()}`);
+  const body = (await res.json().catch(() => ({}))) as { data?: AutoWorkReports; error?: string };
+  if (!res.ok || !body.data) throw new Error(body.error || `生成工作内容失败（${res.status}）`);
+  return body.data;
+}
+
 export async function updateTask(
   id: string,
   patch: {
@@ -1869,13 +1910,13 @@ export interface OpencodeSkill {
   content: string;
 }
 
-export async function importSkillFile(input: { id?: string; content: string; overwrite?: boolean }): Promise<{ id: string; path: string }> {
+export async function importSkillFile(input: { id?: string; content: string; overwrite?: boolean }): Promise<{ id: string; path: string; duplicate?: boolean }> {
   const res = await apiFetch('/api/skills/import', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(input),
   });
-  const body = (await res.json().catch(() => ({}))) as { data?: { id: string; path: string }; error?: string };
+  const body = (await res.json().catch(() => ({}))) as { data?: { id: string; path: string; duplicate?: boolean }; error?: string };
   if (!res.ok || !body.data) throw new Error(body.error || '导入失败');
   return body.data;
 }
@@ -3453,24 +3494,24 @@ export async function fetchCloudTerminal(id: number): Promise<CloudTerminalView>
   return r.data;
 }
 
-export async function syncCloudSkill(terminalId: number, skillId: string, overwrite = false): Promise<{ id: string; path: string }> {
+export async function syncCloudSkill(terminalId: number, skillId: string, overwrite = false): Promise<{ id: string; path: string; duplicate?: boolean }> {
   const res = await apiFetch('/api/cloud/sync/skill', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ terminalId, skillId, overwrite }),
   });
-  const body = (await res.json().catch(() => ({}))) as { data?: { id: string; path: string }; error?: string };
+  const body = (await res.json().catch(() => ({}))) as { data?: { id: string; path: string; duplicate?: boolean }; error?: string };
   if (!res.ok || !body.data) throw new Error(body.error || '同步技能失败');
   return body.data;
 }
 
-export async function syncCloudAgent(terminalId: number, agentId: string, withMemory = true): Promise<{ messages: number; warning?: string }> {
+export async function syncCloudAgent(terminalId: number, agentId: string, withMemory = true): Promise<{ messages: number; warning?: string; duplicate?: boolean }> {
   const res = await apiFetch('/api/cloud/sync/agent', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ terminalId, agentId, withMemory }),
   });
-  const body = (await res.json().catch(() => ({}))) as { data?: { messages: number; warning?: string }; error?: string };
+  const body = (await res.json().catch(() => ({}))) as { data?: { messages: number; warning?: string; duplicate?: boolean }; error?: string };
   if (!res.ok || !body.data) throw new Error(body.error || '同步智能体失败');
   return body.data;
 }

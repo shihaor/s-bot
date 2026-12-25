@@ -83,8 +83,8 @@ export default function CloudPage({ onToast, onSynced }: Props) {
     const key = `skill:${s.id}`;
     setSyncKey(key);
     try {
-      await syncCloudSkill(selectedId, s.id, false);
-      onToast(`已同步技能「${s.name}」`);
+      const r = await syncCloudSkill(selectedId, s.id, false);
+      onToast(r.duplicate ? `技能「${s.name}」已存在于本地，已跳过重复同步` : `已同步技能「${s.name}」`);
       onSynced();
     } catch (e) {
       onToast(String((e as Error)?.message ?? e));
@@ -99,7 +99,9 @@ export default function CloudPage({ onToast, onSynced }: Props) {
     setSyncKey(key);
     try {
       const r = await syncCloudAgent(selectedId, a.id, withMemory);
-      onToast(r.warning ? `已同步「${a.name}」，但${r.warning}` : `已同步智能体「${a.name}」${r.messages ? `（含 ${r.messages} 条记忆）` : ''}`);
+      onToast(r.duplicate
+        ? `智能体「${a.name}」已存在于本地，已跳过重复同步`
+        : (r.warning ? `已同步「${a.name}」，但${r.warning}` : `已同步智能体「${a.name}」${r.messages ? `（含 ${r.messages} 条记忆）` : ''}`));
       onSynced();
     } catch (e) {
       onToast(String((e as Error)?.message ?? e));

@@ -1,14 +1,19 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  fetchAutoWorkReports,
   fetchCenterProjects,
   fetchCenterStatus,
   fetchWorkReports,
+  type AutoWorkReport,
+  type AutoWorkReports,
   type CenterProject,
   type CenterStatusData,
   type CenterWorkReport,
 } from './api';
 
 type Period = 'DAY' | 'WEEK' | 'MONTH' | 'YEAR';
+const EMPTY_AUTO: AutoWorkReports = { day: [], week: [], month: [], year: [] };
+const PERIOD_NAME: Record<Period, string> = { DAY: '日报', WEEK: '周报', MONTH: '月报', YEAR: '年报' };
 const PERIOD_TABS: Array<[Period, string]> = [
   ['DAY', '日报'],
   ['WEEK', '周报'],
@@ -155,6 +160,8 @@ export function WorkReportPage({ onToast }: { onToast: (msg: string) => void }) 
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [reloadTick, setReloadTick] = useState(0);
+  const [autoReports, setAutoReports] = useState<AutoWorkReports>(EMPTY_AUTO);
+  const [autoLoading, setAutoLoading] = useState(false);
 
   const loadInit = useCallback(async () => {
     setInitLoading(true);
@@ -223,6 +230,31 @@ export function WorkReportPage({ onToast }: { onToast: (msg: string) => void }) 
   const projectMap = useMemo(() => new Map(projects.map((p) => [p.id, p.title])), [projects]);
   const projectName = useCallback((id: string) => projectMap.get(id) ?? (id ? `项目 #${id}` : ''), [projectMap]);
 
+  // 根据本地任务自动生成工作内容（不依赖技术组件中心登录）
+  useEffect(() => {
+    let cancelled = false;
+    const effDimension: 'personal' | 'project' = status?.loggedIn && dimension === 'project' ? 'project' : 'personal';
+    const effProjectId = effDimension === 'project' ? projectId : '';
+    if (effDimension === 'project' && !effProjectId) {
+      setAutoReports(EMPTY_AUTO);
+      setAutoLoading(false);
+      return;
+    }
+    const title = effProjectId ? (projectMap.get(effProjectId) ?? '') : '';
+    setAutoLoading(true);
+    void fetchAutoWorkReports({
+      dimension: effDimension,
+      projectId: effProjectId || undefined,
+      projectTitle: title || undefined,
+      start: range.start,
+      end: range.end,
+    })
+      .then((r) => { if (!cancelled) setAutoReports(r); })
+      .catch(() => { if (!cancelled) setAutoReports(EMPTY_AUTO); })
+      .finally(() => { if (!cancelled) setAutoLoading(false); });
+    return () => { cancelled = true; };
+  }, [status?.loggedIn, dimension, projectId, projectMap, range.start, range.end, reloadTick]);
+
   const dayReports = useMemo(
     () => reports.filter((r) => r.type === 'DAY').sort((a, b) => b.createTime - a.createTime),
     [reports],
@@ -241,10 +273,10 @@ export function WorkReportPage({ onToast }: { onToast: (msg: string) => void }) 
   }, [reports, year, now]);
 
   const counts: Record<Period, number> = {
-    DAY: dayReports.length,
-    WEEK: weekReports.length,
-    MONTH: monthBlocks.length,
-    YEAR: yearBlocks.length,
+    DAY: dayReports.length + autoReports.day.length,
+    WEEK: weekReports.length + autoReports.week.length,
+    MONTH: monthBlocks.length + autoReports.month.length,
+    YEAR: yearBlocks.length + autoReports.year.length,
   };
 
   function refresh() {
@@ -317,6 +349,40 @@ export function WorkReportPage({ onToast }: { onToast: (msg: string) => void }) 
     );
   }
 
+  function renderAutoCard(r: AutoWorkReport) {
+    const work = splitLines(r.workContent);
+    const next = splitLines(r.nextWorkContent);
+    const issues = splitLines(r.issue);
+    return (
+      <div key={r.id} className="work-card work-auto-card">
+        <div className="work-card-head">
+          <b>{r.label} {PERIOD_NAME[r.type]}</b>
+          <span className="work-auto-tag">根据任务自动生成</span>
+          <div className="work-meta">
+            <span>任务 {r.taskCount} 个</span>
+            <span>完成 {r.completedCount}</span>
+            <span>进行中/待处理 {r.openCount}</span>
+          </div>
+        </div>
+        <LinesBlock title="本期完成" lines={work} />
+        <LinesBlock title="下一步 / 进行中" lines={next} />
+        <LinesBlock title="问题与风险" lines={issues} />
+        {!work.length && !next.length && !issues.length && <div className="sub">所选范围内没有任务</div>}
+      </div>
+    );
+  }
+
+  function renderAutoOnly(period: Period) {
+    const list = period === 'DAY' ? autoReports.day
+      : period === 'WEEK' ? autoReports.week
+        : period === 'MONTH' ? autoReports.month
+          : autoReports.year;
+    if (autoLoading) return <div className="work-empty"><p>正在根据任务生成工作内容…</p></div>;
+    return list.length
+      ? list.map(renderAutoCard)
+      : <div className="work-empty"><p>所选时间范围内没有任务，暂无自动生成的{PERIOD_NAME[period]}</p></div>;
+  }
+
   function renderSummaryBlock(b: SummaryBlock, mode: 'MONTH' | 'YEAR') {
     const label = mode === 'MONTH' ? '月度总结' : '年度总结';
     const planLabel = mode === 'MONTH' ? '下月计划' : '下年计划';
@@ -367,19 +433,53 @@ export function WorkReportPage({ onToast }: { onToast: (msg: string) => void }) 
         <div>
           <h2>工作内容</h2>
           <p>
-            从技术组件中心拉取个人和参与项目的日报、周报、月报、年报。
+            根据任务自动生成日报、周报、月报、年报素材，并从技术组件中心拉取个人和参与项目的已填写报告。
             {status?.loggedIn && status.user?.realName ? ` 当前中心用户：${status.user.realName}` : ''}
           </p>
         </div>
-        <button className="btn" disabled={initLoading || loading} onClick={refresh}>刷新</button>
+        <button className="btn" disabled={initLoading || loading || autoLoading} onClick={refresh}>刷新</button>
       </div>
 
       {notLogged ? (
-        <div className="work-empty">
-          <b>还没有登录技术组件中心</b>
-          <p>{status?.error || '请先在设置里完成 Mattermost 单点登录，S-BOT 会用你的 Mattermost 身份登录技术组件中心。'}</p>
-          <button className="btn" onClick={() => void loadInit()}>重新检测</button>
-        </div>
+        <>
+          <div className="work-toolbar">
+            <div className="work-tool-row">
+              <span className="work-label">维度</span>
+              <div className="seg work-seg"><button className="on" type="button">个人（本地任务）</button></div>
+              <span className="work-label">时间</span>
+              <select className="input work-year" value={year} onChange={(e) => setYear(Number(e.target.value))}>
+                {years.map((y) => <option key={y} value={y}>{y} 年</option>)}
+              </select>
+              <select className="input work-month" value={month} onChange={(e) => setMonth(Number(e.target.value))}>
+                <option value={0}>全年</option>
+                {Array.from({ length: 12 }, (_, i) => i + 1).map((m) => (
+                  <option key={m} value={m}>{m} 月</option>
+                ))}
+              </select>
+            </div>
+            <div className="work-tool-row">
+              <div className="work-period-tabs">
+                {PERIOD_TABS.map(([key, label]) => (
+                  <button
+                    key={key}
+                    className={`work-period-tab ${period === key ? 'on' : ''}`}
+                    onClick={() => setPeriod(key)}
+                  >
+                    {label}
+                    <span>{counts[key]}</span>
+                  </button>
+                ))}
+              </div>
+              {autoLoading && <span className="sub" style={{ margin: 0 }}>正在根据任务生成…</span>}
+            </div>
+          </div>
+          <div className="work-auto-notice">
+            未登录技术组件中心：当前展示根据本地任务自动生成的工作内容；登录后可同时查看中心日报/周报并切换到参与项目维度。
+            <button className="btn" onClick={() => void loadInit()}>重新检测登录</button>
+          </div>
+          <div className="work-list">{renderAutoOnly(period)}</div>
+          {status?.error && <div className="work-error">{status.error}</div>}
+        </>
       ) : (
         <>
           <div className="work-toolbar">
@@ -423,7 +523,7 @@ export function WorkReportPage({ onToast }: { onToast: (msg: string) => void }) 
                   </button>
                 ))}
               </div>
-              {loading && <span className="sub" style={{ margin: 0 }}>正在拉取…</span>}
+              {(loading || autoLoading) && <span className="sub" style={{ margin: 0 }}>{autoLoading ? '正在根据任务生成工作内容…' : '正在拉取…'}</span>}
             </div>
           </div>
 
@@ -436,19 +536,27 @@ export function WorkReportPage({ onToast }: { onToast: (msg: string) => void }) 
             </div>
           )}
 
-          {!loading && !error && !(dimension === 'project' && projects.length === 0) && (
+          {!autoLoading && !loading && !error && !(dimension === 'project' && projects.length === 0) && (
             <div className="work-list">
               {period === 'DAY' && (
-                dayReports.length ? dayReports.map(renderDayCard) : <div className="work-empty"><p>该时间范围内没有日报。</p></div>
+                (dayReports.length + autoReports.day.length) > 0
+                  ? <>{autoReports.day.map(renderAutoCard)}{dayReports.map(renderDayCard)}</>
+                  : <div className="work-empty"><p>该时间范围内没有日报，也没有可用于自动生成的任务。</p></div>
               )}
               {period === 'WEEK' && (
-                weekReports.length ? weekReports.map(renderWeekCard) : <div className="work-empty"><p>该时间范围内没有周报。</p></div>
+                (weekReports.length + autoReports.week.length) > 0
+                  ? <>{autoReports.week.map(renderAutoCard)}{weekReports.map(renderWeekCard)}</>
+                  : <div className="work-empty"><p>该时间范围内没有周报，也没有可用于自动生成的任务。</p></div>
               )}
               {period === 'MONTH' && (
-                monthBlocks.length ? monthBlocks.map((b) => renderSummaryBlock(b, 'MONTH')) : <div className="work-empty"><p>该时间范围内没有月报数据。</p></div>
+                (monthBlocks.length + autoReports.month.length) > 0
+                  ? <>{autoReports.month.map(renderAutoCard)}{monthBlocks.map((b) => renderSummaryBlock(b, 'MONTH'))}</>
+                  : <div className="work-empty"><p>该时间范围内没有月报数据，也没有可用于自动生成的任务。</p></div>
               )}
               {period === 'YEAR' && (
-                yearBlocks.length ? yearBlocks.map((b) => renderSummaryBlock(b, 'YEAR')) : <div className="work-empty"><p>该时间范围内没有年报数据。</p></div>
+                (yearBlocks.length + autoReports.year.length) > 0
+                  ? <>{autoReports.year.map(renderAutoCard)}{yearBlocks.map((b) => renderSummaryBlock(b, 'YEAR'))}</>
+                  : <div className="work-empty"><p>该时间范围内没有年报数据，也没有可用于自动生成的任务。</p></div>
               )}
             </div>
           )}

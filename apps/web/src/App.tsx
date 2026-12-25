@@ -2753,20 +2753,24 @@ export default function App() {
     }
   }
 
-  /** 导入服务端下载的智能体包（zip，可带私聊记忆） */
-  async function handleImportPack(base64: string): Promise<boolean> {
+  /** 导入服务端下载的智能体包（zip，可带私聊记忆）；已存在则跳过并提示 */
+  async function handleImportPack(base64: string): Promise<{ ok: boolean; duplicate?: boolean; name?: string }> {
     try {
       const r = await importAgentPack(base64);
       const [a, c] = await Promise.all([fetchAgents(), fetchConversations()]);
       setAgents(a);
       setConversations(c);
+      if (r.duplicate) {
+        showToast(`智能体「${r.agent.name}」已存在于本地，已跳过重复导入`);
+        return { ok: true, duplicate: true, name: r.agent.name };
+      }
       setActiveId(r.conversationId);
       setView('chat');
       showToast(`已导入「${r.agent.name}」${r.messages ? `，恢复 ${r.messages} 条记忆` : ''}`);
-      return true;
+      return { ok: true, name: r.agent.name };
     } catch (e) {
       showToast('导入失败：' + String((e as Error).message ?? e));
-      return false;
+      return { ok: false };
     }
   }
 

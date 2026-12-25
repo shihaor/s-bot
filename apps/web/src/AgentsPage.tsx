@@ -59,7 +59,7 @@ interface Props {
   userId?: string;
   onOpen: (id: string) => void;
   onCreate: (input: AgentInput, opts?: { openChat?: boolean }) => Promise<boolean | void>;
-  onImportPack: (base64: string) => Promise<boolean>;
+  onImportPack: (base64: string) => Promise<{ ok: boolean; duplicate?: boolean; name?: string }>;
   onCreateBatch: (inputs: AgentInput[]) => Promise<void>;
   onUpdate: (id: string, input: AgentInput) => Promise<void>;
   onDelete: (id: string) => Promise<void>;
@@ -194,6 +194,10 @@ export default function AgentsPage({ agents, models, kbs, userId, onOpen, onCrea
       const role = String(a.role ?? '').trim();
       if (!name) throw new Error('缺少智能体名称');
       if (!role) throw new Error('缺少岗位');
+      if (agents.some((x) => x.name.trim() === name && x.role.trim() === role)) {
+        setImportMsg(`智能体「${name}」已存在于本地，已跳过重复导入`);
+        return;
+      }
       const tools = Array.isArray(a.tools) ? a.tools.map(String) : [];
       const modelId = typeof a.modelId === 'string' && models.some((m) => m.id === a.modelId) ? a.modelId : null;
       const color = typeof a.color === 'string' && COLORS.includes(a.color) ? a.color : COLORS[0]!;
@@ -236,9 +240,11 @@ export default function AgentsPage({ agents, models, kbs, userId, onOpen, onCrea
       for (let i = 0; i < bytes.length; i += 0x8000) {
         bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
       }
-      const ok = await onImportPack(btoa(bin));
-      if (!ok) throw new Error('请查看上方提示');
-      setImportMsg('已导入智能体包' + (file.name.includes('记忆') ? '（含记忆）' : ''));
+      const r = await onImportPack(btoa(bin));
+      if (!r.ok) throw new Error('请查看上方提示');
+      setImportMsg(r.duplicate
+        ? `智能体「${r.name || ''}」已存在于本地，已跳过重复导入`
+        : '已导入智能体包' + (file.name.includes('记忆') ? '（含记忆）' : ''));
     } catch (e) {
       setImportMsg('导入失败：' + String((e as Error).message ?? e));
     } finally {

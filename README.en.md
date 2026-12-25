@@ -50,7 +50,7 @@ It is not just another chat window. It gives you an **AI team** that can discuss
 
 | Capability | What you get |
 |---|---|
-| 🤖 **Role-based AI coworkers** | Each agent has its own responsibility, persona, skills, model, knowledge base and visibility; supports agent packs, skill packs and version management |
+| 🤖 **Role-based AI coworkers** | Each agent has its own responsibility, persona, skills, model, knowledge base and visibility; supports agent packs, skill packs (with duplicate detection) and version management |
 | 👥 **Multi-agent collaboration** | Ordered group discussions, peer review, `@` mentions and human sign-off; workflow graphs and free-discussion modes |
 | 🧑‍⚖️ **Human-in-the-Loop** | Agents pause for confirmation, human replies, forms or permission requests; you can continue, skip or reply as the human |
 | ⌨️ **AI coding & real execution** | opencode Coding Agent engine: read/write files, run commands, edit code and execute tasks; strict approval / auto-edit / full-auto modes |
@@ -154,7 +154,7 @@ You can also add models directly in **Settings → Model Services**. Once config
 - Set due dates when creating/editing tasks, and optionally register into the component center (choose an existing project or create one);
 - Editable task-suggestion floating cards with close and component-center registration;
 - **Component center tasks tab**: reads tasks assigned to you using the current Mattermost SSO identity; click a task to open its detail page;
-- **Work content**: read daily / weekly / monthly / yearly reports from the component center by person or project; monthly/yearly reports can be auto-summarized from daily/weekly reports.
+- **Work content**: read daily / weekly / monthly / yearly reports from the component center by person or project; monthly/yearly reports can be auto-summarized from daily/weekly reports; local tasks can also auto-generate daily / weekly / monthly / yearly work content (completed, in-progress / pending, issues & risks) even before logging in to the center.
 
 ### 💻 Code & Execution
 

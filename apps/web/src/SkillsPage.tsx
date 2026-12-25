@@ -120,7 +120,7 @@ export default function SkillsPage() {
       }
       try {
         const r = await importSkillFile({ id, content });
-        setNotice(`已导入技能：${r.id}`);
+        setNotice(r.duplicate ? `技能「${r.id}」已存在于本地，已跳过重复导入` : `已导入技能：${r.id}`);
       } catch (e) {
         const msg = String((e as Error).message ?? e);
         if (msg.includes('已存在') && window.confirm(`${msg}\n\n要覆盖吗？`)) {

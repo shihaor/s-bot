@@ -2766,6 +2766,9 @@ html { transition: background-color 0.16s ease, color 0.16s ease; }
 .work-period-tab:hover:not(.on) { color: var(--text); border-color: #34508f; }
 .work-list { display: flex; flex-direction: column; gap: 12px; }
 .work-card { padding: 12px 14px; border: 1px solid var(--border); border-radius: 12px; background: var(--bg-elev); }
+.work-auto-card { border-color: rgba(91, 140, 255, 0.38); background: linear-gradient(160deg, rgba(25, 39, 62, 0.72), var(--bg-elev)); }
+.work-auto-tag { font-size: 10px; padding: 2px 8px; border-radius: 999px; color: #9db9ff; background: rgba(91, 140, 255, 0.12); border: 1px solid rgba(91, 140, 255, 0.28); white-space: nowrap; }
+.work-auto-notice { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; padding: 9px 12px; border-radius: 10px; border: 1px dashed rgba(91, 140, 255, 0.35); background: rgba(91, 140, 255, 0.06); font-size: 12px; color: var(--text-dim); }
 .work-card-head { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin-bottom: 8px; }
 .work-card-head > b { font-size: 13px; color: var(--text); }
 .work-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; font-size: 11px; color: var(--text-faint); }

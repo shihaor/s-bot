@@ -138,6 +138,7 @@ import {
   listOpencodeModels,
   listEnginePlugins,
   listSkills,
+  readLocalSkills,
   openDataDir,
   resetBinaryCache,
   refreshConfig,
@@ -169,6 +170,7 @@ import {
 } from './efficiency.js';
 import type { AgentRunStep } from './repo.js';
 import { inferTaskCategory, normalizeTaskCategory } from './taskCategory.js';
+import { generateAutoWorkReports } from './workReportAuto.js';
 import { browserToolkitInfo, ensureBrowserMcpStarted, openBrowserDir } from './browserMcp.js';
 import { browserKitInstallState, browserKitStatus, installBrowserKit } from './browserKit.js';
 import { ensureGitBaseline, hasReadyBaseline, listDir, listTree, originalFile, readWorkspaceFile, refreshGitBaseline, safeRel, searchFiles, workspaceChanges } from './workspace.js';
@@ -524,14 +526,23 @@ app.post('/api/skills', async (c) => {
   }
 });
 
-/** 导入外部 SKILL.md（从服务端下载的原始文件），按原样写回技能目录 */
+/** 导入外部 SKILL.md（从服务端下载的原始文件），按原样写回技能目录；本地已有同 ID/同名称/同内容技能时判重 */
 app.post('/api/skills/import', async (c) => {
   const b = await c.req.json().catch(() => ({} as any));
   try {
+    const content = String(b?.content ?? '');
+    const existing = findDuplicateLocalSkill({ id: typeof b?.id === 'string' ? b.id : undefined, content });
+    if (existing && b?.overwrite !== true) {
+      const same = existing.content.replace(/\r\n/g, '\n').trim() === content.replace(/\r\n/g, '\n').trim();
+      if (same) {
+        return c.json({ data: { id: existing.id, path: '', reloaded: false, duplicate: true } }, 200);
+      }
+      return c.json({ error: `技能「${existing.name}」已存在（ID: ${existing.id}），确认覆盖后再导入`, duplicate: true, existingId: existing.id }, 409);
+    }
     const data = importSkill({
-      id: typeof b?.id === 'string' ? b.id : undefined,
-      content: String(b?.content ?? ''),
-      overwrite: b?.overwrite === true,
+      id: existing?.id || (typeof b?.id === 'string' ? b.id : undefined),
+      content,
+      overwrite: b?.overwrite === true || !!existing,
     });
     resetSkillInventory();
     return c.json({ data }, 201);
@@ -4778,8 +4789,70 @@ app.get('/api/agents/:id/export', (c) => {
   });
 });
 
-/** 导入智能体包（zip）：新建智能体，并把包里的私聊记忆恢复成一条新的私聊 */
-function importAgentPackBuffer(buf: Buffer, fallbackOrigin?: { agentId?: string; instanceId?: string; owner?: string }): { agent: ReturnType<typeof createAgent>; conversationId: string; messages: number } {
+/** 导入/同步判重：按原始归属（origin）→ 原始 ID → 同名同岗位 依次匹配本地已有智能体 */
+function findExistingAgentForImport(input: {
+  originAgentId?: string;
+  originInstanceId?: string;
+  name?: string;
+  role?: string;
+  legacyId?: string;
+}): ReturnType<typeof getAgent> | null {
+  const agents = listAgents();
+  const originId = String(input.originAgentId ?? '').trim();
+  const originInst = String(input.originInstanceId ?? '').trim();
+  if (originId) {
+    const self = agents.find((a) => a.id === originId);
+    if (self) return self;
+    const strict = agents.find((a) => a.originAgentId === originId
+      && (!originInst || !a.originInstanceId || a.originInstanceId === originInst));
+    if (strict) return strict;
+    const loose = agents.find((a) => a.originAgentId === originId);
+    if (loose) return loose;
+  }
+  const legacyId = String(input.legacyId ?? '').trim();
+  if (legacyId) {
+    const direct = agents.find((a) => a.id === legacyId);
+    if (direct) return direct;
+  }
+  const name = String(input.name ?? '').trim().toLowerCase();
+  const role = String(input.role ?? '').trim().toLowerCase();
+  if (name) {
+    const byNameRole = agents.find((a) => a.name.trim().toLowerCase() === name
+      && (!role || a.role.trim().toLowerCase() === role));
+    if (byNameRole) return byNameRole;
+  }
+  return null;
+}
+
+function slugifySkillId(input: string): string {
+  return String(input ?? '').toLowerCase().trim().replace(/[^a-z0-9_-]+/g, '-').replace(/-+/g, '-').replace(/^-|-$/g, '');
+}
+
+/** 导入技能判重：同 ID、同名称或正文完全一致都视为本地已有技能 */
+function findDuplicateLocalSkill(input: { id?: string; content?: string }): ReturnType<typeof readLocalSkills>[number] | null {
+  const skills = readLocalSkills();
+  const content = String(input.content ?? '');
+  const fmName = (content.match(/^name:\s*(.+)$/m)?.[1] ?? '').replace(/^["']|["']$/g, '').trim();
+  const wantedId = slugifySkillId(input.id || fmName || '');
+  const wantedName = fmName.toLowerCase();
+  const normalized = content.replace(/\r\n/g, '\n').trim();
+  if (wantedId) {
+    const byId = skills.find((s) => s.id === wantedId);
+    if (byId) return byId;
+  }
+  if (wantedName) {
+    const byName = skills.find((s) => s.name.trim().toLowerCase() === wantedName);
+    if (byName) return byName;
+  }
+  if (normalized) {
+    const byContent = skills.find((s) => s.content.replace(/\r\n/g, '\n').trim() === normalized);
+    if (byContent) return byContent;
+  }
+  return null;
+}
+
+/** 导入智能体包（zip）：新建智能体，并把包里的私聊记忆恢复成一条新的私聊；本地已存在时直接返回已有智能体 */
+function importAgentPackBuffer(buf: Buffer, fallbackOrigin?: { agentId?: string; instanceId?: string; owner?: string }): { agent: ReturnType<typeof createAgent>; conversationId: string; messages: number; duplicate?: boolean } {
   let zip: AdmZip;
   let agentEntry: AdmZip.IZipEntry | null = null;
   try {
@@ -4808,6 +4881,18 @@ function importAgentPackBuffer(buf: Buffer, fallbackOrigin?: { agentId?: string;
   const originAgentId = String(parsedOrigin?.agentId ?? fallbackOrigin?.agentId ?? '');
   const originInstanceId = String(parsedOrigin?.instanceId ?? fallbackOrigin?.instanceId ?? '');
   const originOwner = String(parsedOrigin?.owner ?? fallbackOrigin?.owner ?? a?.owner ?? '');
+
+  const existing = findExistingAgentForImport({
+    originAgentId,
+    originInstanceId,
+    name,
+    role,
+    legacyId: typeof a?.id === 'string' ? a.id : '',
+  });
+  if (existing) {
+    const conv = ensureDm(existing.id);
+    return { agent: existing, conversationId: conv.id, messages: 0, duplicate: true };
+  }
 
   const agent = createAgent({
     name,
@@ -4869,7 +4954,7 @@ app.post('/api/agents/import-pack', async (c) => {
   if (!base64) return c.json({ error: '缺少文件内容' }, 400);
   try {
     const data = importAgentPackBuffer(Buffer.from(base64, 'base64'));
-    return c.json({ data }, 201);
+    return c.json({ data }, data.duplicate ? 200 : 201);
   } catch (e) {
     return c.json({ error: String((e as Error)?.message ?? e) }, 400);
   }
@@ -4877,13 +4962,24 @@ app.post('/api/agents/import-pack', async (c) => {
 
 /* ---------- 云端终端（技术组件中心） ---------- */
 
-function createAgentFromShared(a: any, origin?: { agentId?: string; instanceId?: string; owner?: string }): { agent: ReturnType<typeof createAgent>; conversationId: string } {
+function createAgentFromShared(a: any, origin?: { agentId?: string; instanceId?: string; owner?: string }): { agent: ReturnType<typeof createAgent>; conversationId: string; duplicate?: boolean } {
   const name = String(a?.name ?? '').trim();
   const role = String(a?.role ?? '').trim() || '智能体';
   if (!name) throw new Error('共享智能体缺少名称');
   const originAgentId = String(origin?.agentId ?? a?.originAgentId ?? a?.id ?? '');
   const originInstanceId = String(origin?.instanceId ?? a?.originInstanceId ?? '');
   const originOwner = String(origin?.owner ?? a?.originOwner ?? a?.owner ?? '');
+  const existing = findExistingAgentForImport({
+    originAgentId,
+    originInstanceId,
+    name,
+    role,
+    legacyId: typeof a?.id === 'string' ? a.id : '',
+  });
+  if (existing) {
+    const conv = ensureDm(existing.id);
+    return { agent: existing, conversationId: conv.id, duplicate: true };
+  }
   const agent = createAgent({
     name,
     role,
@@ -4934,7 +5030,16 @@ app.post('/api/cloud/sync/skill', async (c) => {
     const view = await viewCloudTerminal(terminalId);
     const skill = view.skills.find((s) => String(s.id) === skillId || s.name === skillId);
     if (!skill?.content) return c.json({ error: '这台终端没有共享该技能的正文' }, 404);
-    const r = importSkill({ id: skill.id, content: skill.content, overwrite: b?.overwrite === true });
+    const existing = findDuplicateLocalSkill({ id: skill.id, content: skill.content });
+    if (existing && b?.overwrite !== true) {
+      return c.json({ data: { id: existing.id, path: '', duplicate: true } });
+    }
+    const r = importSkill({
+      id: existing?.id || skill.id,
+      content: skill.content,
+      overwrite: b?.overwrite === true || !!existing,
+    });
+    resetSkillInventory();
     return c.json({ data: r });
   } catch (e) {
     return c.json({ error: `同步技能失败：${String((e as Error)?.message ?? e)}` }, 502);
@@ -4969,13 +5074,13 @@ app.post('/api/cloud/sync/agent', async (c) => {
     try {
       const buf = await downloadCloudAgent(terminalId, agentId, true);
       const data = importAgentPackBuffer(buf, origin);
-      return c.json({ data: { ...data, memory: data.messages > 0 } }, 201);
+      return c.json({ data: { ...data, memory: data.messages > 0 } }, data.duplicate ? 200 : 201);
     } catch (e) {
       // 终端离线/取不到记忆：回退成只同步智能体本体
       if (shared?.name) {
         try {
           const data = createAgentFromShared(shared, origin);
-          return c.json({ data: { ...data, messages: 0, memory: false, warning: `未取到记忆：${String((e as Error)?.message ?? e)}` } }, 201);
+          return c.json({ data: { ...data, messages: 0, memory: false, warning: `未取到记忆：${String((e as Error)?.message ?? e)}` } }, data.duplicate ? 200 : 201);
         } catch { /* 落到下面的错误 */ }
       }
       return c.json({ error: `同步智能体失败：${String((e as Error)?.message ?? e)}` }, 502);
@@ -4984,7 +5089,7 @@ app.post('/api/cloud/sync/agent', async (c) => {
 
   if (!shared) return c.json({ error: '这台终端没有共享该智能体' }, 404);
   const data = createAgentFromShared(shared, origin);
-  return c.json({ data: { ...data, messages: 0, memory: false } }, 201);
+  return c.json({ data: { ...data, messages: 0, memory: false } }, data.duplicate ? 200 : 201);
 });
 
 /* ---------- 智能体转交 ---------- */
@@ -5124,6 +5229,20 @@ app.post('/api/tasks', async (c) => {
 
 /* ---------- 技术组件中心：按当前 Mattermost 身份读取项目 / 登记任务 / 工作内容 ---------- */
 app.get('/api/center/status', async (c) => c.json({ data: await getCenterStatus() }));
+/** 根据本地任务自动生成工作内容（日报 / 周报 / 月报 / 年报素材），不依赖中心登录 */
+app.get('/api/work/reports/auto', (c) => {
+  try {
+    const dimension = String(c.req.query('dimension') ?? 'personal') === 'project' ? 'project' : 'personal';
+    const projectId = String(c.req.query('projectId') ?? '').trim();
+    const projectTitle = String(c.req.query('projectTitle') ?? '').trim();
+    const start = Number(c.req.query('start') ?? 0) || 0;
+    const end = Number(c.req.query('end') ?? 0) || Date.now();
+    return c.json({ data: generateAutoWorkReports({ dimension, projectId, projectTitle, start, end }) });
+  } catch (e) {
+    return c.json({ error: String((e as Error)?.message ?? e), data: { day: [], week: [], month: [], year: [] } }, 400);
+  }
+});
+
 app.get('/api/work/reports', async (c) => {
   try {
     const session = await ensureCenterSession();

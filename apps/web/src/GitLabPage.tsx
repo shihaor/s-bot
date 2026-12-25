@@ -278,9 +278,11 @@ export function GitLabPage({
       const terminal = terminals.find((t) => String(t.instanceId || '') === instanceId);
       if (!terminal) throw new Error('未找到分享该智能体的终端上报记录（对方终端可能已下线或被删除）');
       const r = await syncCloudAgent(Number(terminal.id), agentId, true);
-      onToast(r.warning
-        ? `已同步「${agent.name || agentId}」到本地（${r.warning}）`
-        : `已同步智能体「${agent.name || agentId}」到本地${r.messages ? `（含 ${r.messages} 条记忆）` : ''}`);
+      onToast(r.duplicate
+        ? `智能体「${agent.name || agentId}」已存在于本地，已跳过重复同步`
+        : (r.warning
+          ? `已同步「${agent.name || agentId}」到本地（${r.warning}）`
+          : `已同步智能体「${agent.name || agentId}」到本地${r.messages ? `（含 ${r.messages} 条记忆）` : ''}`));
     } catch (e) {
       onToast(String((e as Error)?.message ?? e));
     } finally {
