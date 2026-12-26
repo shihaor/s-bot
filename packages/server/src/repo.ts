@@ -2053,6 +2053,18 @@ export interface AppSettings {
 }
 
 export const DEFAULT_OPENCODE_URL = 'http://10.201.1.19:80/artifactory/installer/opencode/OpenCode.zip';
+/** Mattermost 默认配置（设置面板未填写时使用） */
+export const DEFAULT_MATTERMOST_URL = 'http://10.201.1.70:8065';
+export const DEFAULT_MATTERMOST_CLIENT_ID = 'u6xiq5wikjgcifsi9smbkoac6o';
+export const DEFAULT_MATTERMOST_CLIENT_SECRET = '9w6dx5bsn7fn9yb8xnnhiegdha';
+
+function pickNonEmpty(...vals: Array<string | undefined>): string {
+  for (const v of vals) {
+    const s = String(v ?? '').trim();
+    if (s) return s;
+  }
+  return '';
+}
 /** 官方源地址（仅在显式配置时使用，默认不对外发起请求） */
 export const DEFAULT_OPENCODE_EXTERNAL_URL = '';
 export const DEFAULT_RAGFLOW_URL = 'http://10.200.25.16:8080';
@@ -2127,10 +2139,10 @@ export function getSettings(): AppSettings {
     ragflowBaseUrl: map.ragflow_base_url ?? DEFAULT_RAGFLOW_URL,
     ragflowApiKey: map.ragflow_api_key ?? process.env.RAGFLOW_API_KEY ?? '',
     ragflowEnabledKbs: enabled,
-    mattermostUrl: map.mattermost_url ?? process.env.MATTERMOST_URL ?? '',
-    mattermostToken: map.mattermost_token ?? process.env.MATTERMOST_TOKEN ?? '',
-    mattermostClientId: map.mattermost_client_id ?? process.env.MATTERMOST_CLIENT_ID ?? '',
-    mattermostClientSecret: map.mattermost_client_secret ?? process.env.MATTERMOST_SECRET ?? '',
+    mattermostUrl: pickNonEmpty(map.mattermost_url, process.env.MATTERMOST_URL, DEFAULT_MATTERMOST_URL),
+    mattermostToken: (map.mattermost_token ?? process.env.MATTERMOST_TOKEN ?? '').trim(),
+    mattermostClientId: pickNonEmpty(map.mattermost_client_id, process.env.MATTERMOST_CLIENT_ID, DEFAULT_MATTERMOST_CLIENT_ID),
+    mattermostClientSecret: pickNonEmpty(map.mattermost_client_secret, process.env.MATTERMOST_SECRET, DEFAULT_MATTERMOST_CLIENT_SECRET),
     mattermostBridgeEnabled: map.mattermost_bridge_enabled === undefined
       ? true
       : (map.mattermost_bridge_enabled === '1' || map.mattermost_bridge_enabled === 'true'),

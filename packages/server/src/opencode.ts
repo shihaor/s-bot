@@ -1491,7 +1491,7 @@ export async function interruptSession(sessionId: string): Promise<void> {
 export type OpencodeEvent =
   | { type: 'delta'; text: string }
   | { type: 'tool'; id: string; name: string; detail?: string; file?: string | null }
-  | { type: 'tool-end'; id: string; ok: boolean }
+  | { type: 'tool-end'; id: string; ok: boolean; output?: string }
   | { type: 'permission'; requestID: string; action: string; resources: string[] }
   | { type: 'form'; formID: string; title: string; fields: any[] }
   /** 执行引擎在整理记忆（compaction），界面要提示一下 */
@@ -1638,12 +1638,16 @@ export async function* runAgent(input: RunInput): AsyncGenerator<OpencodeEvent> 
           }
           break;
         }
-        case 'session.tool.success':
-          yield { type: 'tool-end', id: String(raw.data.id), ok: true };
+        case 'session.tool.success': {
+          const output = toolOutputText(raw.data);
+          yield { type: 'tool-end', id: String(raw.data.id), ok: true, output: output || undefined };
           break;
-        case 'session.tool.failed':
-          yield { type: 'tool-end', id: String(raw.data.id), ok: false };
+        }
+        case 'session.tool.failed': {
+          const output = toolOutputText(raw.data) || toolErrorText(raw.data?.error);
+          yield { type: 'tool-end', id: String(raw.data.id), ok: false, output: output || undefined };
           break;
+        }
         case 'session.tool.input.delta': {
           // 工具入参的流式增量：只累积，等 input.ended / tool.called 再给摘要，
           // 避免把半截 JSON 当描述显示（之前界面上的 {"shellID":...} 就是这么来的）
@@ -1792,7 +1796,7 @@ function summarizeInput(input: any): string {
   if (typeof file === 'string' && file.trim() && !/^https?:\/\//i.test(file.trim())) {
     return clip(file, 160);
   }
-  if (typeof input.command === 'string' && input.command.trim()) return clip(input.command, 200);
+  if (typeof input.command === 'string' && input.command.trim()) return clipBlock(input.command, 4000);
   if (typeof input.pattern === 'string' && input.pattern.trim()) return clip(input.pattern, 80);
   if (typeof input.query === 'string' && input.query.trim()) return clip(input.query, 100);
   if (typeof input.url === 'string' && input.url.trim()) return clip(input.url, 140);
@@ -1801,6 +1805,48 @@ function summarizeInput(input: any): string {
   if (typeof input.description === 'string' && input.description.trim()) return clip(input.description, 120);
   if (typeof input.title === 'string' && input.title.trim()) return clip(input.title, 120);
   return '';
+}
+
+/** 去掉终端 ANSI 控制符，保留可读输出 */
+function stripAnsi(text: string): string {
+  return String(text ?? '').replace(/\u001b\[[0-?]*[ -/]*[@-~]/g, '');
+}
+
+function clipBlock(text: string, max: number): string {
+  const s = stripAnsi(String(text ?? '').replace(/\r\n/g, '\n')).trimEnd();
+  return s.length > max ? `${s.slice(0, max)}\n…（内容较长，已截断）` : s;
+}
+
+/** 工具执行完成/失败时的输出：优先 content.text，其次 metadata 的 stdout/output 等 */
+function toolOutputText(data: any): string {
+  const parts = Array.isArray(data?.content) ? data.content : [];
+  const texts: string[] = [];
+  for (const part of parts) {
+    if (!part || typeof part !== 'object') continue;
+    if (typeof part.text === 'string' && part.text.trim()) texts.push(part.text);
+    else if (part.type === 'file') texts.push(`[文件] ${part.name || part.uri || ''}`.trim());
+  }
+  if (texts.length) return clipBlock(texts.join('\n'), 16000);
+  const meta = data?.metadata;
+  if (meta && typeof meta === 'object') {
+    for (const key of ['output', 'stdout', 'stderr', 'result', 'message', 'error']) {
+      const v = meta[key];
+      if (typeof v === 'string' && v.trim()) return clipBlock(v, 16000);
+    }
+  }
+  return '';
+}
+
+function toolErrorText(err: any): string {
+  if (!err) return '';
+  if (typeof err === 'string') return clipBlock(err, 16000);
+  if (typeof err === 'object') {
+    for (const key of ['message', 'data', 'name']) {
+      if (typeof err[key] === 'string' && err[key].trim()) return clipBlock(err[key], 16000);
+    }
+    try { return clipBlock(JSON.stringify(err), 16000); } catch { return String(err); }
+  }
+  return String(err);
 }
 
 function describeInput(text: string): string {

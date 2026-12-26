@@ -52,6 +52,7 @@ It is not just another chat window. It gives you an **AI team** that can discuss
 |---|---|
 | 🤖 **Role-based AI coworkers** | Each agent has its own responsibility, persona, skills, model, knowledge base and visibility; supports agent packs, skill packs (with duplicate detection) and version management |
 | 👥 **Multi-agent collaboration** | Ordered group discussions, peer review, `@` mentions and human sign-off; workflow graphs and free-discussion modes |
+| 🏠 **Smart Home** | Default home page: one-line input lets AI decide between casual chat and tasks; tasks are split into a chain and matched to the best-fit agents, with parallel per-agent reply containers you can reply to inline or open as conversations; expandable to-do / in-progress / history pills, proactive companion care (mood/weather/breaks), Markdown preview and handoff tracking updates |
 | 🧑‍⚖️ **Human-in-the-Loop** | Agents pause for confirmation, human replies, forms or permission requests; you can continue, skip or reply as the human |
 | ⌨️ **AI coding & real execution** | opencode Coding Agent engine: read/write files, run commands, edit code and execute tasks; strict approval / auto-edit / full-auto modes |
 | 🧹 **Git / Worktree / MR** | Task-scoped Git worktrees and branches, diff review, selective file commit, AI-generated commit messages, branch push and one-click GitLab MR |

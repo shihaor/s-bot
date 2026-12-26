@@ -251,6 +251,33 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
       .catch(() => { /* 老版本没有这个接口 */ });
   }, []);
 
+  const [autoLaunch, setAutoLaunch] = useState<{ supported: boolean; enabled: boolean; dev?: boolean; error?: string } | null>(null);
+  const [autoLaunchBusy, setAutoLaunchBusy] = useState(false);
+  useEffect(() => {
+    const sbot = (window as unknown as { sbot?: any }).sbot;
+    if (!sbot?.getAutoLaunch) return;
+    void sbot.getAutoLaunch()
+      .then((st: { supported: boolean; enabled: boolean; dev?: boolean; error?: string }) => setAutoLaunch(st))
+      .catch(() => setAutoLaunch({ supported: true, enabled: false, error: '读取开机自启状态失败' }));
+  }, []);
+
+  async function toggleAutoLaunch() {
+    const sbot = (window as unknown as { sbot?: any }).sbot;
+    if (!sbot?.setAutoLaunch || !autoLaunch || autoLaunchBusy) return;
+    setAutoLaunchBusy(true);
+    try {
+      const next = !autoLaunch.enabled;
+      const r = await sbot.setAutoLaunch(next) as { ok: boolean; supported?: boolean; enabled?: boolean; dev?: boolean; error?: string };
+      setAutoLaunch({ supported: r.supported !== false, enabled: !!r.enabled, dev: r.dev, error: r.error });
+      if (r.ok) onToast(r.enabled ? '已开启开机自启（启动后最小化到托盘）' : '已关闭开机自启');
+      else onToast(r.error || '设置开机自启失败');
+    } catch (e) {
+      onToast(String(e));
+    } finally {
+      setAutoLaunchBusy(false);
+    }
+  }
+
   async function checkUpdate() {
     const sbot = (window as unknown as { sbot?: any }).sbot;
     if (!sbot?.checkUpdate) {
@@ -966,6 +993,32 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
       <div className="set-card">
         <div className="card-head">
           <div>
+            <h3>开机自启</h3>
+            <p className="sub" style={{ marginBottom: 0 }}>
+              登录系统后自动在后台启动 S-BOT，并最小化到系统托盘；关闭窗口不会退出程序。
+            </p>
+          </div>
+          <button
+            className={`btn ${autoLaunch?.enabled ? 'primary' : ''}`}
+            disabled={autoLaunchBusy || autoLaunch == null || autoLaunch.supported === false}
+            onClick={() => void toggleAutoLaunch()}
+          >
+            {autoLaunchBusy ? '设置中…' : autoLaunch == null ? '读取中…' : autoLaunch.enabled ? '已开启' : '已关闭'}
+          </button>
+        </div>
+        {autoLaunch && autoLaunch.supported === false && (
+          <p className="sub" style={{ margin: '8px 0 0' }}>
+            {autoLaunch.dev ? '当前为开发模式，开机自启需在安装版 S-BOT 中设置。' : (autoLaunch.error || '当前系统不支持开机自启。')}
+          </p>
+        )}
+        {autoLaunch?.error && autoLaunch.supported !== false && (
+          <p className="sub" style={{ margin: '8px 0 0', color: 'var(--warn)' }}>{autoLaunch.error}</p>
+        )}
+      </div>
+
+      <div className="set-card">
+        <div className="card-head">
+          <div>
             <h3>模型服务</h3>
             <p className="sub" style={{ marginBottom: 0 }}>只有这里添加的模型，才会出现在智能体和聊天的选择里。</p>
           </div>
@@ -1346,7 +1399,7 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
               className="input"
               value={mmUrl}
               onChange={(e) => setMmUrl(e.target.value)}
-              placeholder="https://mattermost.example.com"
+              placeholder="http://10.201.1.70:8065"
             />
           </label>
           <label className="field"><span>Bot / 系统 Token</span>
@@ -1355,7 +1408,7 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
               type="password"
               value={mmToken}
               onChange={(e) => setMmToken(e.target.value)}
-              placeholder="在 Mattermost 里生成"
+              placeholder="默认留空；需要机器人发消息时填写 Bot Token"
             />
           </label>
         </div>
@@ -1366,7 +1419,7 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
               className="input"
               value={mmClientId}
               onChange={(e) => setMmClientId(e.target.value)}
-              placeholder="Mattermost → 集成 → OAuth 2.0 应用"
+              placeholder="u6xiq5wikjgcifsi9smbkoac6o"
             />
           </label>
           <label className="field"><span>单点登录 OAuth Client Secret</span>
@@ -1375,10 +1428,13 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
               type="password"
               value={mmClientSecret}
               onChange={(e) => setMmClientSecret(e.target.value)}
-              placeholder="OAuth 应用的 Client Secret"
+              placeholder="默认已内置 OAuth Client Secret"
             />
           </label>
         </div>
+        <p className="sub" style={{ margin: '8px 0 0' }}>
+          默认使用内网 Mattermost（<code>http://10.201.1.70:8065</code>）与内置 OAuth 应用；设置面板未填写时自动使用默认值。
+        </p>
         <p className="sub" style={{ margin: '8px 0 0' }}>
           单点登录回调地址：<code>{window.location.origin}/api/auth/mattermost/callback</code>
           （在 Mattermost 的 OAuth 2.0 应用里登记这个地址）。保存后会自动打开浏览器用 Mattermost 登录，并把当前用户标记为在线。

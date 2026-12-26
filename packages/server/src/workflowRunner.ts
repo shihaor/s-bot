@@ -192,7 +192,8 @@ export async function runWorkflow(input: WorkflowRunInput): Promise<{ produced: 
     let failed = false;
     let usedOpencode = false;
     let usedModelId: string | null = picked?.id ?? null;
-    const tools: Array<{ type: 'tool'; toolId: string; name: string; detail: string; file?: string | null; status: string }> = [];
+    const tools: Array<{ type: 'tool'; toolId: string; name: string; detail: string; file?: string | null; status: string; output?: string; durationMs?: number }> = [];
+    const toolStartAt = new Map<string, number>();
 
     let opencodeFailedId = '';
     if (input.opencodeOn) {
@@ -233,12 +234,27 @@ export async function runWorkflow(input: WorkflowRunInput): Promise<{ produced: 
                   if (ev.file) existing.file = ev.file;
                 } else {
                   tools.push({ type: 'tool', toolId: ev.id, name: ev.name, detail: ev.detail ?? '', file: ev.file ?? null, status: 'running' });
+                  toolStartAt.set(ev.id, Date.now());
                 }
                 await stream.writeSSE({ event: 'tool', data: JSON.stringify({ id: messageId, toolId: ev.id, name: ev.name, detail: ev.detail ?? '', file: ev.file ?? null, status: 'running' }) });
               } else if (ev.type === 'tool-end') {
                 const existing = tools.find((t) => t.toolId === ev.id);
-                if (existing) existing.status = ev.ok ? 'ok' : 'failed';
-                await stream.writeSSE({ event: 'tool', data: JSON.stringify({ id: messageId, toolId: ev.id, status: ev.ok ? 'ok' : 'failed' }) });
+                if (existing) {
+                  existing.status = ev.ok ? 'ok' : 'failed';
+                  if (ev.output) existing.output = ev.output;
+                  const started = toolStartAt.get(ev.id);
+                  if (started) existing.durationMs = Math.max(0, Date.now() - started);
+                }
+                await stream.writeSSE({
+                  event: 'tool',
+                  data: JSON.stringify({
+                    id: messageId,
+                    toolId: ev.id,
+                    status: ev.ok ? 'ok' : 'failed',
+                    output: existing?.output ?? '',
+                    durationMs: existing?.durationMs,
+                  }),
+                });
               } else if (ev.type === 'permission') {
                 await stream.writeSSE({
                   event: 'permission.ask',

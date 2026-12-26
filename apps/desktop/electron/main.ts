@@ -156,12 +156,13 @@ function quitApp() {
   setTimeout(() => app.quit(), 300);
 }
 
-function createWindow(url: string) {
+function createWindow(url: string, hidden = false) {
   const win = new BrowserWindow({
     width: 1280,
     height: 820,
     minWidth: 1024,
     minHeight: 680,
+    show: !hidden,
     backgroundColor: '#0A0C10',
     icon: iconPath,
     titleBarStyle: 'hidden',
@@ -522,6 +523,44 @@ ipcMain.handle('sbot:update-install', async (_event, payload: { filePath?: strin
   return { ok: true };
 });
 
+/* ---------- 开机自启（Windows / macOS，安装版生效；启动时隐藏到托盘） ---------- */
+const AUTO_LAUNCH_ARGS = ['--hidden'];
+const startHidden = process.argv.includes('--hidden');
+
+function autoLaunchSupported(): boolean {
+  return process.platform === 'win32' || process.platform === 'darwin';
+}
+
+function autoLaunchStatus(): { supported: boolean; enabled: boolean; dev?: boolean; error?: string } {
+  if (!autoLaunchSupported()) return { supported: false, enabled: false };
+  if (!app.isPackaged) return { supported: false, enabled: false, dev: true };
+  try {
+    const st = app.getLoginItemSettings({ path: process.execPath, args: AUTO_LAUNCH_ARGS });
+    return { supported: true, enabled: !!st.openAtLogin };
+  } catch (e) {
+    return { supported: true, enabled: false, error: String((e as Error)?.message ?? e) };
+  }
+}
+
+ipcMain.handle('sbot:auto-launch-get', () => autoLaunchStatus());
+
+ipcMain.handle('sbot:auto-launch-set', (_event, enabled: boolean) => {
+  if (!autoLaunchSupported()) return { ok: false, supported: false, enabled: false, error: '当前系统不支持开机自启' };
+  if (!app.isPackaged) return { ok: false, supported: false, enabled: false, dev: true, error: '开发模式不支持开机自启，请使用安装版 S-BOT' };
+  try {
+    app.setLoginItemSettings({
+      openAtLogin: !!enabled,
+      path: process.execPath,
+      args: enabled ? AUTO_LAUNCH_ARGS : [],
+    });
+    const st = autoLaunchStatus();
+    const ok = st.enabled === !!enabled;
+    return { ok, ...st, error: ok ? undefined : '设置未生效，请检查系统启动项权限' };
+  } catch (e) {
+    return { ok: false, supported: true, enabled: false, error: String((e as Error)?.message ?? e) };
+  }
+});
+
 if (gotSingleInstanceLock) {
   app.whenReady().then(async () => {
     let url = 'http://localhost:5173';
@@ -531,7 +570,7 @@ if (gotSingleInstanceLock) {
     }
     appBaseUrl = url;
     createTray();
-    createWindow(url);
+    createWindow(url, startHidden);
 
     app.on('activate', () => {
       if (BrowserWindow.getAllWindows().length === 0) createWindow(url);

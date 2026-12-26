@@ -15,6 +15,7 @@ import {
   importAgentPack,
   createGroup as createGroupApi,
   createTask as createTaskApi,
+  createTaskChain,
   deleteAgent as deleteAgentApi,
   deleteConversation as deleteConversationApi,
   deleteTask as deleteTaskApi,
@@ -99,7 +100,7 @@ import {
 } from './api';
 import { droppedPath, hasFileDrag, hasMemberDrag, isDirectoryDrag, readFileDrag, readMemberDrag, setFileDrag, setMemberDrag, type MemberPayload } from './drag';
 import { matchCopied } from './clip';
-import Home from './Home';
+import Home, { type HomeChainStepView, type HomeChainView, type HomeCompanionMessage, type HomeSession } from './Home';
 import Intro from './Intro';
 import AgentsPage from './AgentsPage';
 import SkillsPage from './SkillsPage';
@@ -122,6 +123,7 @@ const EfficiencyCenterPage = lazy(() => import('./EfficiencyCenterPage'));
 
 type RailItemId = 'chat' | 'agents' | 'skills' | 'models' | 'servers' | 'network' | 'cloud' | 'gitlab' | 'work' | 'tasks' | 'efficiency' | 'lab';
 const RAIL_ORDER_KEY = 'sbot.rail.order.v2';
+const HOME_SESSIONS_KEY = 'sbot.home.sessions.v1';
 const DEFAULT_RAIL_ORDER: RailItemId[] = ['chat', 'agents', 'skills', 'models', 'servers', 'network', 'cloud', 'gitlab', 'work', 'tasks', 'efficiency', 'lab'];
 
 const RAIL_ITEMS: Record<RailItemId, { title: string; icon: ReactNode }> = {
@@ -253,7 +255,7 @@ interface Streaming {
   color: string;
   initial: string;
   text: string;
-  tools: Array<{ toolId: string; name: string; detail: string; status: 'running' | 'ok' | 'failed' }>;
+  tools: Array<{ toolId: string; name: string; detail: string; status: 'running' | 'ok' | 'failed'; output?: string; durationMs?: number }>;
 }
 
 type QueuedMessage = { id: string; text: string; parts: unknown[]; createdAt: number };
@@ -347,7 +349,15 @@ function toolLabel(name: string, detail?: string) {
   return detail ? `${label} ${detail}` : label;
 }
 
-type ToolChip = { toolId: string; name: string; detail?: string; file?: string | null; status: 'running' | 'ok' | 'failed' };
+type ToolChip = { toolId: string; name: string; detail?: string; file?: string | null; status: 'running' | 'ok' | 'failed'; output?: string; durationMs?: number };
+
+function fmtToolDuration(ms?: number): string {
+  if (!ms || ms < 0) return '';
+  if (ms < 1000) return `${Math.round(ms)}ms`;
+  if (ms < 60_000) return `${(ms / 1000).toFixed(1)}s`;
+  const total = Math.round(ms / 1000);
+  return `${Math.floor(total / 60)}m ${total % 60}s`;
+}
 
 function FileToolChip({ tool }: { tool: ToolChip }) {
   const [preview, setPreview] = useState<{ name: string; path: string; content?: string; truncated?: boolean; binary?: boolean } | null>(null);
@@ -417,16 +427,22 @@ function ToolRow({ tools, collapsible = true }: { tools: ToolChip[]; collapsible
   const open = expanded && openId ? tools.find((t) => t.toolId === openId) : null;
   const failed = tools.some((t) => t.status === 'failed');
   const running = tools.some((t) => t.status === 'running');
+  const runningTool = [...tools].reverse().find((t) => t.status === 'running');
+  const lastShell = [...tools].reverse().find((t) => /^(shell|bash|execute|terminal)$/i.test(t.name));
+  const shellHint = runningTool || lastShell;
+  const toggleHint = shellHint
+    ? ` · ${toolLabel(shellHint.name, shellHint.detail).replace(/\s+/g, ' ').slice(0, 68)}`
+    : '';
   return (
     <>
       {collapsible && (
         <button
           className={`tool-toggle ${expanded ? 'open' : ''}`}
           onClick={() => { setExpanded((v) => !v); if (expanded) setOpenId(null); }}
-          title={expanded ? '收起执行过程' : '展开执行过程'}
+          title={expanded ? '收起执行过程' : '展开执行过程（点击工具可查看执行命令与输出）'}
         >
           <span className="chev">▸</span>
-          <span>执行过程 · {tools.length} 步</span>
+          <span>执行过程 · {tools.length} 步{toggleHint}</span>
           <span className="tool-dots">
             {tools.slice(0, 12).map((t) => (
               <i key={t.toolId} className={`${t.status === 'failed' ? 'failed' : t.status === 'running' ? 'running' : ''}`} />
@@ -445,9 +461,9 @@ function ToolRow({ tools, collapsible = true }: { tools: ToolChip[]; collapsible
                 <FileToolChip tool={t} />
               ) : (
                 <span
-                  className={`tool-chip ${t.status}${t.detail ? ' has-detail' : ''}`}
-                  title={t.detail ? `${t.name}\n${t.detail}` : t.name}
-                  onClick={() => { if (t.detail) setOpenId((cur) => (cur === t.toolId ? null : t.toolId)); }}
+                  className={`tool-chip ${t.status}${(t.detail || t.output) ? ' has-detail' : ''}`}
+                  title={[t.name, t.detail].filter(Boolean).join('\n')}
+                  onClick={() => { if (t.detail || t.output) setOpenId((cur) => (cur === t.toolId ? null : t.toolId)); }}
                 >
                   <span className="dot" />
                   <span className="tc-name">{toolLabel(t.name, t.detail)}</span>
@@ -457,15 +473,42 @@ function ToolRow({ tools, collapsible = true }: { tools: ToolChip[]; collapsible
           ))}
         </div>
       )}
-      {open?.detail && (
+      {open && (open.detail || open.output) && (
         <div className="tool-detail-wrap">
-          <pre className="tool-detail">{open.detail}</pre>
-          <button
-            className="btn tool-detail-copy"
-            onClick={() => { void navigator.clipboard?.writeText(open.detail ?? ''); }}
-          >
-            复制
-          </button>
+          <div className="tool-detail-head">
+            <span className={`tool-chip ${open.status}`}>
+              <span className="dot" />
+              <span className="tc-name">{toolLabel(open.name)}</span>
+            </span>
+            <span className="tool-detail-meta">
+              {open.status === 'running' ? '执行中…' : open.status === 'failed' ? '执行失败' : '执行完成'}
+              {open.durationMs ? ` · 用时 ${fmtToolDuration(open.durationMs)}` : ''}
+            </span>
+            <button
+              className="btn tool-detail-copy"
+              onClick={() => {
+                const text = [open.detail ? `$ ${open.detail}` : '', open.output ?? ''].filter(Boolean).join('\n\n');
+                void navigator.clipboard?.writeText(text);
+              }}
+            >
+              复制全部
+            </button>
+          </div>
+          {open.detail && (
+            <>
+              <div className="tool-detail-label">执行命令 / 参数</div>
+              <pre className="tool-detail">{open.detail}</pre>
+            </>
+          )}
+          {open.output && (
+            <>
+              <div className="tool-detail-label">执行输出 / 结果</div>
+              <pre className="tool-detail tool-detail-output">{open.output}</pre>
+            </>
+          )}
+          {!open.output && open.status !== 'running' && (
+            <div className="tool-detail-empty">该工具没有返回文本输出</div>
+          )}
         </div>
       )}
     </>
@@ -601,7 +644,7 @@ function renderParts(
   const cards: any[] = [];
   const refs: Array<{ name: string; path: string }> = [];
   const handoffs: Array<{ part: any; key: string }> = [];
-  const tools: Array<{ toolId: string; name: string; detail?: string; file?: string | null; status: 'running' | 'ok' | 'failed' }> = [];
+  const tools: Array<{ toolId: string; name: string; detail?: string; file?: string | null; status: 'running' | 'ok' | 'failed'; output?: string; durationMs?: number }> = [];
   const citations: Array<{ n: number; kb: string; doc: string; score: number; text: string }> = [];
 
   m.parts.forEach((p, i) => {
@@ -616,6 +659,8 @@ function renderParts(
       detail?: string;
       file?: string | null;
       status?: 'running' | 'ok' | 'failed';
+      output?: string;
+      durationMs?: number;
       url?: string;
       files?: Array<{ name: string; path: string; size: number; content?: string; truncated?: boolean }>;
       n?: number;
@@ -664,6 +709,8 @@ function renderParts(
         detail: part.detail,
         file: part.file,
         status: part.status ?? 'ok',
+        output: typeof part.output === 'string' ? part.output : undefined,
+        durationMs: typeof part.durationMs === 'number' ? part.durationMs : undefined,
       });
     } else if (part.type === 'citation' && part.n) {
       citations.push({
@@ -924,7 +971,59 @@ export default function App() {
   const [runtime, setRuntime] = useState('');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
-  const [view, setView] = useState<'chat' | 'home' | 'agents' | 'skills' | 'models' | 'gitlab' | 'work' | 'tasks' | 'efficiency' | 'lab' | 'servers' | 'network' | 'cloud' | 'settings'>('chat');
+  const [view, setView] = useState<'chat' | 'home' | 'agents' | 'skills' | 'models' | 'gitlab' | 'work' | 'tasks' | 'efficiency' | 'lab' | 'servers' | 'network' | 'cloud' | 'settings'>('home');
+  const [homeResetKey, setHomeResetKey] = useState(0);
+  /** 首页任务链：AI 拆解 → 拆成任务 → 派发给智能体 → 用户选择跟踪方式 */
+  const [homeChain, setHomeChain] = useState<HomeChainView | null>(null);
+  /** 首页陪伴对话：天气、心情等非任务闲聊的简短对话 */
+  const [homeCompanion, setHomeCompanion] = useState<HomeCompanionMessage[]>([]);
+  /** 首页历史会话：陪伴对话与任务链都留存，拆完任务后仍可回看 */
+  const [homeSessions, setHomeSessions] = useState<HomeSession[]>(() => {
+    try {
+      const raw = localStorage.getItem(HOME_SESSIONS_KEY);
+      const arr = raw ? JSON.parse(raw) : [];
+      return Array.isArray(arr)
+        ? arr.filter((s: any) => s && typeof s.id === 'string' && (s.kind === 'chat' || s.kind === 'chain')).slice(0, 30)
+        : [];
+    } catch {
+      return [];
+    }
+  });
+  const [homeCurrentSessionId, setHomeCurrentSessionId] = useState<string | null>(null);
+  /** 当前首页会话变化时同步到历史会话并本地持久化 */
+  useEffect(() => {
+    const sid = homeCurrentSessionId;
+    if (!sid) return;
+    setHomeSessions((prev) => {
+      const existing = prev.find((s) => s.id === sid);
+      let entry: HomeSession | null = null;
+      if (homeChain && homeChain.id === sid) {
+        entry = {
+          id: sid,
+          kind: 'chain',
+          title: homeChain.title || '任务链',
+          createdAt: existing?.createdAt ?? homeChain.createdAt,
+          updatedAt: Date.now(),
+          chain: homeChain,
+        };
+      } else if (homeCompanion.length > 0) {
+        const first = homeCompanion.find((m) => m.role === 'user') ?? homeCompanion[0]!;
+        entry = {
+          id: sid,
+          kind: 'chat',
+          title: first.text.replace(/\s+/g, ' ').trim().slice(0, 26) || '陪伴对话',
+          createdAt: existing?.createdAt ?? first.at,
+          updatedAt: Date.now(),
+          companion: homeCompanion,
+        };
+      }
+      if (!entry) return prev;
+      return [entry, ...prev.filter((s) => s.id !== sid)].slice(0, 30);
+    });
+  }, [homeChain, homeCompanion, homeCurrentSessionId]);
+  useEffect(() => {
+    try { localStorage.setItem(HOME_SESSIONS_KEY, JSON.stringify(homeSessions)); } catch { /* ignore */ }
+  }, [homeSessions]);
   /** 左侧菜单顺序（可拖拽调整，本地记忆） */
   const [railOrder, setRailOrder] = useState<RailItemId[]>(loadRailOrder);
   const [railDragId, setRailDragId] = useState<RailItemId | null>(null);
@@ -3067,8 +3166,8 @@ export default function App() {
     agentId: string,
     title: string,
     description: string,
-    opts: { open?: boolean; workspaceDir?: string } = {},
-  ) {
+    opts: { open?: boolean; workspaceDir?: string; taskId?: string; quiet?: boolean } = {},
+  ): Promise<string | null> {
     const openSession = opts.open !== false;
     try {
       let conv = await ensureDmApi(agentId);
@@ -3082,8 +3181,8 @@ export default function App() {
             conv = { ...conv, workspaceDir: bound.dir };
             showToast('已把代码目录同步到该智能体的执行会话');
           } catch (e) {
-            showToast(`任务代码目录绑定失败：${String((e as Error).message ?? e)}`);
-            return;
+            if (!opts.quiet) showToast(`任务代码目录绑定失败：${String((e as Error).message ?? e)}`);
+            return null;
           }
         }
       }
@@ -3092,8 +3191,13 @@ export default function App() {
         if (!exists) return [conv, ...prev];
         return prev.map((c) => (c.id === conv.id ? { ...c, workspaceDir: conv.workspaceDir } : c));
       });
+      if (opts.taskId) {
+        try {
+          await updateTaskApi(opts.taskId, { status: 'doing', conversationId: conv.id });
+        } catch { /* 任务状态更新失败不阻断派发 */ }
+      }
       const text = `【任务指派】${title}\n${description ? `${description}\n` : ''}请现在开始执行这个任务；遇到需要我授权或确认的步骤，先停下来等我。`;
-      showToast(`任务已派给智能体，正在执行会话中`);
+      if (!opts.quiet) showToast(`任务已派给智能体，正在执行会话中`);
       const runConv = conv.id;
       markRunning(runConv, true);
       // 先让服务端把消息存下来并启动 run，再切到智能体的私聊（执行会话），避免历史加载把刚发的消息冲掉
@@ -3136,9 +3240,11 @@ export default function App() {
                   name: e.name ?? tools[idx]!.name,
                   detail: e.detail ?? tools[idx]!.detail,
                   status: e.status,
+                  output: e.output !== undefined ? e.output : tools[idx]!.output,
+                  durationMs: e.durationMs !== undefined ? e.durationMs : tools[idx]!.durationMs,
                 };
               } else {
-                tools.push({ toolId: e.toolId, name: e.name ?? 'tool', detail: e.detail ?? '', status: e.status });
+                tools.push({ toolId: e.toolId, name: e.name ?? 'tool', detail: e.detail ?? '', status: e.status, output: e.output, durationMs: e.durationMs });
               }
               return { ...m, [runConv]: { ...cur, tools } };
             });
@@ -3243,8 +3349,49 @@ export default function App() {
         } as Message]);
       }
       void runPromise;
+      return conv.id;
     } catch (e) {
-      showToast(`任务已创建，但派发给智能体失败：${String(e)}`);
+      if (!opts.quiet) showToast(`任务已创建，但派发给智能体失败：${String(e)}`);
+      return null;
+    }
+  }
+
+  /** 首页多智能体容器：直接在容器里给某个智能体发消息（不跳转会话窗口） */
+  async function sendHomeAgentMessage(convId: string, text: string): Promise<void> {
+    const trimmed = String(text ?? '').trim();
+    if (!convId || !trimmed) return;
+    markRunning(convId, true);
+    try {
+      await sendMessage(convId, { text: trimmed }, (e) => {
+        if (e.type === 'permission.ask') {
+          setPermissionReq({ requestID: e.requestID, action: e.action, resources: e.resources, agentId: e.agentId });
+        } else if (e.type === 'form.ask') {
+          setFormReq({ formID: e.formID, title: e.title, fields: Array.isArray(e.fields) ? e.fields : [], agentId: e.agentId });
+        } else if (e.type === 'human.wait') {
+          setHumanWait({
+            runId: e.runId,
+            conversationId: e.conversationId,
+            humanId: e.humanId,
+            name: e.name,
+            role: e.role,
+            color: e.color,
+            seconds: e.seconds,
+            deadline: Date.now() + e.seconds * 1000,
+          });
+          setWaitReply('');
+        } else if (e.type === 'human.resume') {
+          setHumanWait((cur) => (cur?.runId === e.runId ? null : cur));
+        } else if (e.type === 'message.error') {
+          showToast(`执行失败：${String(e.error ?? '未知错误')}`);
+        }
+      });
+    } catch (e) {
+      showToast(`发送失败：${String((e as Error)?.message ?? e)}`);
+      throw e;
+    } finally {
+      markRunning(convId, false);
+      void refreshTasks();
+      void refreshConversations();
     }
   }
 
@@ -3253,8 +3400,10 @@ export default function App() {
     try {
       const files = new Set<string>();
       const fileIds = new Set<string>();
-      // 源消息 + 最近几条消息里引用过的文件和附件，一起带过去
-      const recent = messages.slice(-12);
+      // 源消息 + 最近几条消息里引用过的文件和附件，一起带过去（首页容器里转交时源会话不是当前聊天）
+      const recent = m.conversationId === activeIdRef.current
+        ? messages.slice(-12)
+        : await fetchMessages(m.conversationId, 12).catch(() => [m]);
       for (const msg of recent) {
         for (const p of (msg.parts || []) as Array<Record<string, unknown>>) {
           if (!p) continue;
@@ -3277,8 +3426,43 @@ export default function App() {
       });
       setHandoffDone((prev) => new Set(prev).add(key));
       await refreshConversations();
-      setActiveId(r.conversationId);
-      showToast(candidate ? `已创建智能体「${r.agent.name}」并转交` : `已转交给「${r.agent.name}」`);
+      if (candidate) void fetchAgents().then(setAgents).catch(() => { /* ignore */ });
+
+      // 如果转交来自首页任务链里的某个智能体：把对应步骤的跟踪会话切换到承接任务的智能体
+      const sourceConv = m.conversationId;
+      const summaryText = `${String(part?.summary ?? '')} ${String(m.text ?? '')}`;
+      const chainSteps = (homeChain?.steps ?? []).filter((s) => s.convId === sourceConv);
+      const step = chainSteps.find((s) => summaryText.includes(s.title)) ?? chainSteps[0];
+      if (step) {
+        try {
+          await updateTaskApi(step.taskId, {
+            assigneeId: r.agent.id,
+            conversationId: r.conversationId,
+            status: 'doing',
+          });
+        } catch { /* 任务更新失败不阻断跟踪切换 */ }
+        setHomeChain((prev) => (prev
+          ? {
+              ...prev,
+              steps: prev.steps.map((s) => (s.taskId === step.taskId
+                ? {
+                    ...s,
+                    agentId: r.agent.id,
+                    agentName: r.agent.name,
+                    convId: r.conversationId,
+                    dispatchState: 'dispatched',
+                    error: undefined,
+                  }
+                : s)),
+            }
+          : prev));
+        void refreshTasks();
+        setActiveId(r.conversationId);
+        showToast(`已转交给「${r.agent.name}」，跟踪会话已切换为「${r.agent.name}」`);
+      } else {
+        setActiveId(r.conversationId);
+        showToast(candidate ? `已创建智能体「${r.agent.name}」并转交` : `已转交给「${r.agent.name}」`);
+      }
     } catch (e) {
       showToast(String((e as Error).message ?? e));
     } finally {
@@ -4420,9 +4604,11 @@ export default function App() {
                   name: e.name ?? tools[idx]!.name,
                   detail: e.detail ?? tools[idx]!.detail,
                   status: e.status,
+                  output: e.output !== undefined ? e.output : tools[idx]!.output,
+                  durationMs: e.durationMs !== undefined ? e.durationMs : tools[idx]!.durationMs,
                 };
               } else {
-                tools.push({ toolId: e.toolId, name: e.name ?? 'tool', detail: e.detail ?? '', status: e.status });
+                tools.push({ toolId: e.toolId, name: e.name ?? 'tool', detail: e.detail ?? '', status: e.status, output: e.output, durationMs: e.durationMs });
               }
               return { ...m, [runConv]: { ...cur, tools } };
             });
@@ -4544,14 +4730,150 @@ export default function App() {
     }
   }
 
-  async function handleSend(override?: string) {
+  /** 首页一句话输入：AI 拆解任务链 → 创建任务 → 派发给智能体，不跳离首页，由用户决定是否进入智能体跟踪 */
+  async function handleHomeChainPrompt(text: string): Promise<void> {
+    const promptText = String(text ?? '').trim();
+    if (!promptText) return;
+    const creatorName = (profile.name && profile.name !== '未知') ? profile.name : (user?.name ?? '未知');
+    const planningId = `chain_planning_${Date.now()}`;
+    setHomeChain({
+      id: planningId,
+      title: '正在拆解任务链…',
+      summary: '',
+      prompt: promptText,
+      status: 'planning',
+      steps: [],
+      choiceOpen: false,
+      stayTracking: false,
+      createdAt: Date.now(),
+    });
+
+    let plan;
+    try {
+      plan = await createTaskChain({ prompt: promptText, creatorName });
+    } catch (e) {
+      setHomeChain(null);
+      throw e;
+    }
+
+    // 闲聊 / 心情 / 天气等：不走任务链，直接在首页陪伴对话里回复
+    if (plan.kind === 'chat') {
+      const nowAt = Date.now();
+      const continuing = !!homeCurrentSessionId && homeCompanion.length > 0 && !homeChain;
+      const sid = continuing && homeCurrentSessionId ? homeCurrentSessionId : `hchat_${nowAt.toString(36)}`;
+      const base = continuing ? homeCompanion : [];
+      setHomeCurrentSessionId(sid);
+      setHomeChain(null);
+      setHomeCompanion([
+        ...base.slice(-11),
+        { id: `cu_${nowAt}`, role: 'user', text: promptText, at: nowAt },
+        { id: `cb_${nowAt}`, role: 'bot', text: plan.reply, at: nowAt + 1, suggestions: plan.suggestions ?? [] },
+      ]);
+      return;
+    }
+
+    setHomeCurrentSessionId(plan.id);
+    setHomeCompanion([]);
+    const steps: HomeChainStepView[] = plan.steps.map((s, i) => ({
+      index: i + 1,
+      taskId: s.taskId,
+      title: s.title,
+      description: s.description,
+      priority: s.priority,
+      agentId: s.agentId || null,
+      agentName: s.agentName || (s.agentId ? (agents.find((a) => a.id === s.agentId)?.name ?? '智能体') : '未指派'),
+      dispatchState: s.agentId ? 'pending' : 'unassigned',
+      convId: null,
+    }));
+    setHomeChain({
+      id: plan.id,
+      title: plan.title,
+      summary: plan.summary,
+      prompt: promptText,
+      fallback: plan.fallback,
+      status: 'dispatching',
+      steps,
+      choiceOpen: false,
+      stayTracking: false,
+      createdAt: Date.now(),
+    });
+    void refreshTasks();
+
+    let dispatchedCount = 0;
+    const patchStep = (taskId: string, patch: Partial<HomeChainStepView>) => {
+      setHomeChain((prev) => (prev && prev.id === plan.id
+        ? { ...prev, steps: prev.steps.map((s) => (s.taskId === taskId ? { ...s, ...patch } : s)) }
+        : prev));
+    };
+
+    for (const step of steps) {
+      if (!step.agentId) continue;
+      patchStep(step.taskId, { dispatchState: 'dispatching' });
+      const convId = await dispatchTaskToAgent(step.agentId, step.title, step.description, {
+        open: false,
+        taskId: step.taskId,
+        quiet: true,
+      });
+      if (convId) dispatchedCount += 1;
+      patchStep(step.taskId, {
+        convId: convId ?? null,
+        dispatchState: convId ? 'dispatched' : 'failed',
+        error: convId ? undefined : '派发失败',
+      });
+      await new Promise((r) => window.setTimeout(r, 320));
+    }
+
+    setHomeChain((prev) => (prev && prev.id === plan.id
+      ? { ...prev, status: 'running', choiceOpen: dispatchedCount > 0, stayTracking: dispatchedCount === 0 ? true : prev.stayTracking }
+      : prev));
+    await refreshTasks();
+    if (plan.steps.some((s) => !s.agentId)) {
+      showToast('任务链已生成，有步骤未匹配到智能体，已保留为待办任务');
+    } else if (dispatchedCount === 0) {
+      showToast('任务链已生成，但派发失败，可稍后在任务管理中重试');
+    } else {
+      showToast(`AI 已拆成 ${plan.steps.length} 个任务并派发给智能体`);
+    }
+  }
+
+  /** 打开/切换首页历史会话（陪伴对话或任务链） */
+  function openHomeSession(id: string) {
+    const s = homeSessions.find((x) => x.id === id);
+    if (!s) return;
+    setHomeCurrentSessionId(s.id);
+    if (s.kind === 'chain' && s.chain) {
+      setHomeCompanion([]);
+      setHomeChain({ ...s.chain, choiceOpen: false });
+    } else {
+      setHomeChain(null);
+      setHomeCompanion(s.companion ?? []);
+    }
+  }
+
+  function deleteHomeSession(id: string) {
+    const target = homeSessions.find((x) => x.id === id);
+    setHomeSessions((prev) => prev.filter((s) => s.id !== id));
+    if (homeCurrentSessionId === id) {
+      setHomeCurrentSessionId(null);
+      if (target?.kind === 'chain') setHomeChain((c) => (c && c.id === id ? null : c));
+      else setHomeCompanion([]);
+    }
+  }
+
+  function startNewHomeSession() {
+    setHomeChain(null);
+    setHomeCompanion([]);
+    setHomeCurrentSessionId(null);
+  }
+
+  async function handleSend(override?: string, targetConvId?: string) {
     const text = (override ?? input).trim();
     const refParts = override ? [] : fileRefs.map((r) => ({ type: 'file-ref', name: r.name, path: r.path, size: r.size ?? 0, mime: '' }));
     const lineParts = override ? [] : lineRefs.map((r) => ({ type: 'file-lines', name: r.name, path: r.path, start: r.start, end: r.end, text: r.text }));
     const parts = override ? [] : [...attachments.map((a) => ({ ...a })), ...refParts, ...lineParts];
-    if ((!text && parts.length === 0) || !activeId) return;
+    const runConv = targetConvId ?? activeId;
+    if ((!text && parts.length === 0) || !runConv) return;
 
-    const runConv = activeId;
     if (!override) {
       setInput('');
       delete draftsRef.current[runConv];
@@ -4793,7 +5115,7 @@ export default function App() {
 
       <div className="body">
         <nav className="rail">
-          <div className="rail-logo" title="工作台" onClick={() => setView('home')}><span>S</span></div>
+          <div className={`rail-logo${view === 'home' ? ' active' : ''}`} title="首页（点击 LOGO 进入首页）" onClick={() => { setView('home'); setHomeResetKey((k) => k + 1); setHomeCompanion([]); }}><span>S</span></div>
           {railOrder.map((id) => {
             const item = RAIL_ITEMS[id];
             const active = view === id;
@@ -4880,7 +5202,7 @@ export default function App() {
 
         <aside
           className="sidebar"
-          style={{ display: view === 'agents' || view === 'skills' || view === 'models' || view === 'gitlab' || view === 'work' || view === 'tasks' || view === 'efficiency' || view === 'lab' || view === 'servers' || view === 'network' || view === 'cloud' || view === 'settings' ? 'none' : 'flex' }}
+          style={{ display: view === 'home' || view === 'agents' || view === 'skills' || view === 'models' || view === 'gitlab' || view === 'work' || view === 'tasks' || view === 'efficiency' || view === 'lab' || view === 'servers' || view === 'network' || view === 'cloud' || view === 'settings' ? 'none' : 'flex' }}
         >
           <div className="side-head">
             <h1>消息</h1>
@@ -5254,25 +5576,49 @@ export default function App() {
           {view === 'home' ? (
             <Home
               agents={agents}
-              humans={humans}
               conversations={conversations}
               tasks={tasks}
               userName={user?.name ?? null}
               localName={profile.name}
-              onOpenConv={openTaskConv}
-              onOpenAgent={openAgentDm}
+              resetKey={homeResetKey}
+              chain={homeChain}
+              companion={homeCompanion}
+              history={homeSessions}
+              activeSessionId={homeCurrentSessionId}
+              runningIds={runningIds}
+              onOpenSession={openHomeSession}
+              onDeleteSession={deleteHomeSession}
+              onNewSession={startNewHomeSession}
+              onDismissCompanion={() => {
+                setHomeCompanion([]);
+                if (homeCurrentSessionId) setHomeCurrentSessionId(null);
+              }}
+              onSubmitPrompt={handleHomeChainPrompt}
+              onEnterChainTracking={(convId) => {
+                setHomeChain((prev) => (prev ? { ...prev, choiceOpen: false, stayTracking: false } : prev));
+                if (convId) {
+                  setView('chat');
+                  setActiveId(convId);
+                }
+              }}
+              onStayHomeTracking={() => setHomeChain((prev) => (prev ? { ...prev, choiceOpen: false, stayTracking: true } : prev))}
+              onDismissChain={() => {
+                setHomeChain(null);
+                if (homeCurrentSessionId) setHomeCurrentSessionId(null);
+              }}
+              onOpenConversation={(convId) => { setView('chat'); setActiveId(convId); }}
+              onSendAgentMessage={sendHomeAgentMessage}
+              handoffDone={handoffDone}
+              handoffBusy={handoffBusy}
+              onAcceptHandoff={(m, part, candidate, key) => { void acceptHandoff(m, part, candidate, key); }}
+              onDismissHandoff={dismissHandoff}
               onGoAgents={() => setView('agents')}
-              onNewGroup={() => setNewGroupOpen(true)}
-              onNewAgent={() => setView('agents')}
-              onInvite={() => setLoginOpen(true)}
-              onFindColleagues={() => setFindColleaguesOpen(true)}
-              onInviteExternal={() => { setInviteExternalUser(''); setInviteExternalOpen(true); }}
-              onToast={showToast}
-              onNewTask={() => setTaskDialog({ task: null })}
-              onEditTask={(t) => setTaskDialog({ task: t })}
               onToggleTask={(t) => void toggleTaskDone(t)}
-              onDeleteTask={(id) => void handleDeleteTask(id)}
-              onDragMember={setDraggingMember}
+              onNewTask={() => setTaskDialog({ task: null })}
+              onGoTasks={() => setView('tasks')}
+              onGoMessages={() => setView('gitlab')}
+              onOpenAgent={openAgentDm}
+              onToast={showToast}
             />
           ) : view === 'agents' ? (
             <AgentsPage

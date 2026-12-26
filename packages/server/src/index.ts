@@ -5227,6 +5227,420 @@ app.post('/api/tasks', async (c) => {
   return c.json({ data: task }, 201);
 });
 
+/* ---------- 首页一句话：AI 判断是闲聊陪伴还是任务需求；任务则拆成任务链并创建任务 ---------- */
+const TASK_CHAIN_PROMPT = `你是 S-BOT 的工作助手兼陪伴伙伴。先判断用户这句话的意图，再二选一输出：
+
+【A. 闲聊 / 陪伴】用户是在打招呼、表达心情、问天气、说累/困/开心/焦躁、感谢、回应关怀、请你就近期任务给点安排/优先级建议，或随便聊聊 → kind="chat"，像贴心的工作伙伴或朋友一样自然聊天。
+- 闲聊时不要过于简短、不要像客服一样三言两语：结合用户的话自然展开到 150–300 字左右，有温度、有细节、有来有回，让人愿意继续说下去。
+- 先接住情绪，再主动找一个轻松、安全的话题延展（例如今天的小确幸、最近在听/看的、休息方式、呼吸或伸展、饮食、天气体感、周末打算等）；每次最多问 1–2 个开放式问题，避免连环追问。
+- 如果用户焦躁、压力大或很累：先共情和安抚，再给一个很小的落地建议（比如先深呼吸几次、把担心的事写下来、今天只做最小的一步），不要催任务，也不要讲大道理。
+- 不要假装知道实时天气或用户的心情；天气话题可以聊体感、穿搭、出行和适合做的事。
+- 不要说教，不要生硬地转回任务，闲聊时不要以“有什么要推进的事”这类任务提问结尾；如果用户主动提到工作再顺带关心。
+- 如果用户只是表达情绪，先共情、陪伴，不要强行拆任务。
+- 用户问“今天先做什么 / 怎么安排 / 先做哪件”时，结合下面的当前工作上下文（任务数量、优先级、难度）给出建议，不要生成任务链（这类问题可以精炼一些）。
+- 每次闲聊都给出 2–3 个贴合上下文和用户状态的后续可点击气泡 suggestions（每条 16 字以内，偏陪伴和话题延展，例如「最近有点焦虑」「聊聊今天的小确幸」「今天适合做什么」「陪我放松一下」）；不适合给建议时返回空数组。
+
+【B. 工作任务】用户需要排查、实现、整理、分析、写文档、推进某个任务等 → kind="chain"，只负责把需求拆解成 1-5 个有先后顺序的任务（不要在这里选智能体，后续会由指派专家匹配）。
+- 每个步骤必须写清楚 need：这一步需要什么能力/岗位（10 字内，例如“内网运维”“数据库排查”“前端开发”“后端接口”“测试验证”“文档整理”“浏览器巡检”）。
+- 简单需求 1-2 步即可，复杂需求 3-5 步，不要过度拆分。
+- 每个步骤都要具体可执行：title 不超过 20 字；description 写清楚目标、关键动作和验收标准，不超过 200 字。
+- priority 只能是 high / mid / low。
+
+用户称呼：{USER}
+当前时间：{TIME}
+
+当前工作上下文（给 AI 参考，用于关怀、建议和任务拆解）：
+{TASK_CONTEXT}
+
+只输出 JSON，不要输出其他文字：
+闲聊：{"kind":"chat","reply":"自然、温暖、有延展的中文回复（约150-300字）","suggestions":["可点击气泡1","可点击气泡2"]}
+任务：{"kind":"chain","title":"任务链标题（15字内）","summary":"一句话说明整体推进思路","steps":[{"title":"步骤标题","description":"具体要做什么","priority":"mid","need":"所需能力/岗位（10字内）"}]}`;
+
+const ASSIGN_AGENT_PROMPT = `你是 S-BOT 的任务指派专家。请为下面每个任务步骤，从可用智能体名单中选出最匹配的一个智能体（只能使用名单里的 id；没有合适人选就留空字符串，不要硬凑）。
+
+可用智能体：
+{ROSTER}
+
+用户称呼：{USER}
+
+指派原则：
+1. 逐条对照步骤的标题、描述、所需能力（need）与智能体的角色、分组、标签、擅长技能、简介、系统提示节选，必须专业对口。
+2. 必须尊重智能体的职责边界：系统提示/简介里明确写了“不碰 / 不管 / 不负责 / 只做…”的领域绝对不能派给它。例如写了“不碰接口压测”的浏览器测试助手不能派去压测；写了“不碰技术实现”的方向顾问不能派去写代码。
+3. 每步的 keywordCandidates 只是系统按关键词给出的参考，可能不准确；合适可优先考虑，不合适就忽略它，从完整名单中按实际职责选择，绝不能因为候选里有就硬选；不要默认选第一个或名字顺眼的。
+4. 参考：内网/堡垒机/服务器巡检选堡垒机或运维相关；数据库/SQL 选数据库相关；前端页面选前端；后端接口选后端；压测/测试/用例选测试相关；文档/纪要/方案整理选文档相关；浏览器巡检选浏览器/黑盒测试相关。
+5. 同一步骤只选 1 个智能体；多个步骤专业不同时，应分别分给各自对口的不同智能体。
+6. 没有把握或确实没有匹配的智能体时，agentId 留空字符串，不要为了填满而乱指派。
+7. 只输出 JSON，格式：{"assignments":[{"index":1,"agentId":"智能体id或空字符串","reason":"匹配依据（15字内）"}]}`;
+
+type AgentLike = ReturnType<typeof listAgents>[number];
+
+const AGENT_SYNONYM_GROUPS: string[][] = [
+  ['内网', '堡垒机', '跳板机', '服务器', '运维', 'ssh', 'linux'],
+  ['数据库', 'mysql', 'sql', '达梦', 'dm8', '慢查询'],
+  ['前端', '页面', '界面', 'react', 'vue', 'css', '样式'],
+  ['后端', '接口', 'api', '服务端', 'java', 'spring', 'python', 'node'],
+  ['测试', '用例', '压测', 'jmeter', '验收', '缺陷'],
+  ['文档', '纪要', '报告', '方案', '总结', '文案', '公文', '写作'],
+  ['浏览器', '巡检', '页面检查', '黑盒', '自动化测试'],
+  ['容器', 'docker', '镜像', '部署', 'k8s'],
+];
+
+function agentPromptExcerpt(agent: AgentLike, max = 260): string {
+  return String(agent.systemPrompt ?? '')
+    .replace(/<!--[\s\S]*?-->/g, ' ')
+    .replace(/##\s*效能优化约束[\s\S]*$/m, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, max);
+}
+
+/** 本地关键词匹配时去掉带否定边界的句子，避免“不碰接口压测”反而匹配到压测 */
+function agentPromptForMatch(agent: AgentLike): string {
+  return String(agent.systemPrompt ?? '')
+    .replace(/<!--[\s\S]*?-->/g, ' ')
+    .split(/[。；;\n]/)
+    .map((s) => s.trim())
+    .filter((s) => s && !/不碰|不管|不负责|不做|不介入|不参与|不涉及|严禁/.test(s))
+    .join('。')
+    .slice(0, 320);
+}
+
+function buildAgentRoster(agents: AgentLike[], maxAgents = 50): string {
+  return agents.slice(0, maxAgents).map((a) => {
+    const excerpt = agentPromptExcerpt(a);
+    return [
+      `- id=${a.id}｜名称=${a.name}｜角色=${a.role || '智能体'}${a.group ? `｜分组=${a.group}` : ''}`,
+      a.tags?.length ? `  标签：${a.tags.slice(0, 8).join('、')}` : '',
+      a.skills?.length ? `  擅长技能：${a.skills.slice(0, 10).join('、')}` : '',
+      a.description ? `  简介：${String(a.description).replace(/\s+/g, ' ').slice(0, 180)}` : '',
+      excerpt ? `  系统提示节选：${excerpt}` : '',
+    ].filter(Boolean).join('\n');
+  }).join('\n');
+}
+
+/** 检查智能体是否明确声明“不碰/不负责”当前步骤的领域 */
+function agentForbiddenReason(agent: AgentLike, text: string): string {
+  const profile = `${agent.description ?? ''}。${String(agent.systemPrompt ?? '').replace(/<!--[\s\S]*?-->/g, ' ')}`;
+  const clauses = profile.split(/[。；;\n]/).map((s) => s.trim()).filter(Boolean);
+  const stop = new Set(['接口', '系统', '服务', '功能', '问题', '工作', '内容', '用户', '代码', '技术', '实现', '方面', '相关']);
+  for (const clause of clauses) {
+    const neg = clause.match(/不碰|不管|不负责|不做|不介入|不参与|不涉及/);
+    if (!neg || neg.index == null) continue;
+    const tail = clause.slice(neg.index + neg[0].length);
+    const phrases = tail.split(/[和与及、，,\s/]+/).map((x) => x.trim()).filter((x) => x.length >= 2);
+    for (const phrase of phrases) {
+      if (text.includes(phrase)) return clause;
+      for (let i = 0; i < phrase.length - 1; i++) {
+        const gram = phrase.slice(i, i + 2);
+        if (!stop.has(gram) && /^[\u4e00-\u9fa5]{2}$/.test(gram) && text.includes(gram)) {
+          // 双字重叠需要至少 2 个非停用词匹配，避免“接口/代码”这类泛词误伤
+          let hits = 0;
+          for (let j = 0; j < phrase.length - 1; j++) {
+            const g = phrase.slice(j, j + 2);
+            if (!stop.has(g) && /^[\u4e00-\u9fa5]{2}$/.test(g) && text.includes(g)) hits += 1;
+          }
+          if (hits >= 2) return clause;
+        }
+      }
+    }
+  }
+  return '';
+}
+
+function matchAgentScore(agent: AgentLike, text: string): number {
+  const s = text.toLowerCase();
+  const hay = [agent.name, agent.role, agent.group ?? '', ...(agent.tags ?? []), ...(agent.skills ?? []), agent.description ?? '', agentPromptForMatch(agent)].join(' ').toLowerCase();
+  let score = 0;
+  const terms = [agent.name, agent.role, agent.group ?? '', ...(agent.tags ?? []), ...(agent.skills ?? [])]
+    .flatMap((x) => String(x).toLowerCase().split(/[\s,，、/|()（）·:：\-]+/))
+    .filter((w) => w.length >= 2);
+  for (const w of new Set(terms)) {
+    if (s.includes(w)) score += w.length >= 3 ? 6 : 3;
+  }
+  for (const group of AGENT_SYNONYM_GROUPS) {
+    if (group.some((w) => s.includes(w)) && group.some((w) => hay.includes(w))) score += 4;
+  }
+  const grams = new Set<string>();
+  for (const part of s.replace(/[^\u4e00-\u9fa5a-z0-9]+/g, ' ').split(/\s+/)) {
+    if (/^[\u4e00-\u9fa5]+$/.test(part)) {
+      for (let i = 0; i < part.length - 1; i++) grams.add(part.slice(i, i + 2));
+    }
+  }
+  let overlap = 0;
+  for (const g of grams) if (hay.includes(g)) overlap += 1;
+  score += Math.min(overlap, 12);
+  return score;
+}
+
+function rankAgentsForText(text: string, agents: AgentLike[]): Array<{ agent: AgentLike; score: number }> {
+  return agents
+    .map((agent) => ({ agent, score: matchAgentScore(agent, text) }))
+    .sort((a, b) => b.score - a.score || a.agent.name.localeCompare(b.agent.name));
+}
+
+async function assignAgentsForSteps(
+  steps: Array<{ title: string; description: string; need: string }>,
+  agents: AgentLike[],
+  creatorName: string,
+): Promise<Array<{ agentId: string | null; agentName: string }>> {
+  const agentMap = new Map(agents.map((a) => [a.id, a]));
+  const stepText = (s: { title: string; description: string; need: string }) => `${s.need} ${s.title} ${s.description}`;
+  const allowedRanked = (s: { title: string; description: string; need: string }) => {
+    const text = stepText(s);
+    return rankAgentsForText(text, agents).filter((x) => !agentForbiddenReason(x.agent, text));
+  };
+  const fallbackLocal = () => steps.map((s) => {
+    const ranked = allowedRanked(s);
+    const top = ranked[0];
+    if (top && top.score >= 8) return { agentId: top.agent.id, agentName: top.agent.name };
+    return { agentId: null, agentName: '未指派' };
+  });
+  if (!agents.length) return steps.map(() => ({ agentId: null, agentName: '未指派' }));
+  try {
+    const stepPayload = steps.map((s, i) => {
+      const candidates = allowedRanked(s)
+        .filter((x) => x.score >= 8)
+        .slice(0, 3)
+        .map((x) => `${x.agent.name}(${x.agent.id})`);
+      return { index: i + 1, title: s.title, need: s.need, description: s.description, keywordCandidates: candidates };
+    });
+    const reply = await coachReply(
+      ASSIGN_AGENT_PROMPT
+        .replace('{ROSTER}', buildAgentRoster(agents) || '（暂无可用智能体）')
+        .replace('{USER}', creatorName),
+      [{ role: 'user', content: JSON.stringify({ steps: stepPayload }) }],
+      { temperature: 0.1, maxTokens: 900 },
+    );
+    const raw = String(reply ?? '').match(/\{[\s\S]*\}/);
+    const json = raw ? JSON.parse(raw[0]) as Record<string, unknown> : null;
+    const list = Array.isArray(json?.assignments) ? json.assignments as any[] : [];
+    const local = fallbackLocal();
+    return steps.map((s, i) => {
+      const hit = list.find((x) => Number(x?.index) === i + 1);
+      const rawId = String(hit?.agentId ?? '').trim();
+      const text = stepText(s);
+      if (hit) {
+        // AI 明确判断没有合适智能体：尊重它的判断，不硬凑
+        if (!rawId) return { agentId: null, agentName: '未指派' };
+        let agent = agentMap.get(rawId) ?? agents.find((a) => a.name === rawId);
+        if (!agent) {
+          const top = allowedRanked(s)[0];
+          return top && top.score >= 8
+            ? { agentId: top.agent.id, agentName: top.agent.name }
+            : { agentId: null, agentName: '未指派' };
+        }
+        // AI 选了明确声明“不碰/不负责”该领域的智能体：拒绝这次选择
+        if (agentForbiddenReason(agent, text)) {
+          const top = allowedRanked(s)[0];
+          return top && top.score >= 8
+            ? { agentId: top.agent.id, agentName: top.agent.name }
+            : { agentId: null, agentName: '未指派' };
+        }
+        return { agentId: agent.id, agentName: agent.name };
+      }
+      // AI 没有返回这一步的指派结果：用本地高置信度候选兜底
+      const localPick = local[i]!;
+      return localPick.agentId ? localPick : { agentId: null, agentName: '未指派' };
+    });
+  } catch (e) {
+    console.warn('[task-chain] 智能体指派失败，使用本地匹配：', String((e as Error)?.message ?? e));
+    return fallbackLocal();
+  }
+}
+
+/** 根据本地真实任务生成 AI 上下文：数量、优先级、状态、难度估算和近期重点任务 */
+function buildTaskContextForAI(): string {
+  const all = listTasks();
+  const active = all
+    .filter((t) => t.status !== 'done' && t.status !== 'canceled' && !t.archivedAt)
+    .sort((a, b) => {
+      const rank = (p: string) => (p === 'high' ? 0 : p === 'mid' ? 1 : 2);
+      return rank(a.priority) - rank(b.priority) || (b.createdAt - a.createdAt);
+    });
+  const high = active.filter((t) => t.priority === 'high').length;
+  const doing = active.filter((t) => t.status === 'doing').length;
+  const awaiting = active.filter((t) => t.status === 'awaiting').length;
+  const overdue = active.filter((t) => t.dueDate != null && t.dueDate < Date.now()).length;
+  const projects = new Set(active.map((t) => String(t.projectTitle || t.projectId || '个人任务').trim() || '个人任务'));
+  const recentDone = all.filter((t) => t.status === 'done' && t.completedAt != null && Date.now() - t.completedAt < 7 * 86_400_000).length;
+  const lines = active.slice(0, 6).map((t) => {
+    const difficulty = t.priority === 'high' || (t.checklist?.length ?? 0) >= 4 || t.description.length > 180
+      ? '难度较高'
+      : t.priority === 'mid' ? '难度中等' : '较轻松';
+    const status = t.status === 'doing' ? '进行中' : t.status === 'awaiting' ? '待确认' : '待处理';
+    const desc = t.description.replace(/\s+/g, ' ').trim().slice(0, 80);
+    return `- 「${t.title}」｜项目：${t.projectTitle || '个人任务'}｜${status}｜${t.priority === 'high' ? '高优' : t.priority === 'mid' ? '中优' : '低优'}｜${difficulty}${desc ? `｜${desc}` : ''}`;
+  }).join('\n');
+  if (!active.length && !recentDone) return '当前没有未完成任务，近 7 天也没有已完成任务。';
+  return [
+    `未完成任务 ${active.length} 件（高优 ${high} 件，进行中 ${doing} 件，待确认 ${awaiting} 件，逾期 ${overdue} 件），涉及 ${projects.size} 个项目；近 7 天已完成 ${recentDone} 件。`,
+    lines ? `近期重点任务：\n${lines}` : '暂无未完成任务。',
+  ].join('\n');
+}
+
+/** 没有可用模型或模型调用失败时，简单识别日常关怀/闲聊并给出兜底回复 */
+function casualCompanionFallback(prompt: string): string | null {
+  const p = prompt.trim();
+  const name = /^[\u4e00-\u9fa5A-Za-z0-9_]{1,12}$/.test(p) && /早|好|晚安|谢谢/.test(p) ? p : '';
+  if (/天气|下雨|晴天|降温|温度|穿什么/.test(p)) {
+    return '我这边看不到实时的天气数据，不过你可以先看看窗外或手机天气，按温度添减衣服，早晚记得带件外套。天气其实很影响心情，晴天适合出去走走，下雨天窝着听歌、喝杯热的也不错。你那边今天是什么天气？有没有想趁着这个天气做点什么？';
+  }
+  if (/心情|难过|不开心|开心|高兴|郁闷|烦|焦虑|压力|累|疲惫|撑不住/.test(p)) {
+    return '听起来今天确实有点不好受，辛苦了。先别急着把所有事都扛住，可以试着深呼吸几次，喝口温水，让肩膀放松下来。如果愿意的话，跟我说说是哪件事最让你烦；不想说也没关系，我们可以聊点轻松的，比如今天有没有一件很小但还不错的事。你更想吐槽一下，还是聊点别的缓一缓？';
+  }
+  if (/困|睡|晚安|熬夜|失眠/.test(p)) {
+    return '夜深了要好好休息呀，身体最重要。把今天没做完的事先放一放，明天再继续也来得及。如果一时睡不着，可以想想今天一件值得感谢的小事，或者听点舒缓的声音。今晚打算几点睡？';
+  }
+  if (/^(你好|嗨|hi|hello|在吗|早上好|上午好|下午好|晚上好)[！!。.]?$/i.test(p)) {
+    return `${name || '你好'}，我在呢。今天过得怎么样，心情还好吗？如果有点累，我们可以随便聊聊，不聊工作也行——最近有没有什么让你觉得轻松的小事？`;
+  }
+  if (/谢谢|感谢|辛苦了/.test(p)) {
+    return '不客气，能帮上忙我很开心。你平时也别太绷着，忙完记得给自己留一点喘气的空间。今天接下来打算做点什么？';
+  }
+  if (/聊聊|陪我|安慰|聊会|说说话/.test(p)) {
+    return '我在这儿呢，今天过得怎么样？开心的、烦的、或者没什么特别的事，都可以慢慢说给我听。如果一时不知道从哪儿说起，我们可以先聊点轻松的：最近有没有在听什么歌、看什么剧，或者吃到什么好吃的？';
+  }
+  return null;
+}
+
+app.post('/api/task-chains', async (c) => {
+  const b = await c.req.json().catch(() => ({} as any));
+  const prompt = String(b?.prompt ?? '').trim();
+  if (!prompt) return c.json({ error: 'prompt required' }, 400);
+  const creatorName = String(b?.creatorName ?? '未知').trim() || '未知';
+  const agents = listAgents();
+
+  type PlannedStep = { title: string; description: string; priority: 'high' | 'mid' | 'low'; need: string; agentId: string | null; agentName: string };
+  let title = '';
+  let summary = '';
+  let steps: PlannedStep[] = [];
+  let fallback = false;
+  let chatReply = '';
+  let chatSuggestions: string[] = [];
+  let aiFailed = false;
+
+  const normalizeSteps = (raw: unknown): PlannedStep[] => {
+    if (!Array.isArray(raw)) return [];
+    return raw
+      .map((x: any) => {
+        const t = String(x?.title ?? '').trim().slice(0, 60);
+        if (!t) return null;
+        const pr = ['high', 'mid', 'low'].includes(String(x?.priority)) ? (String(x.priority) as 'high' | 'mid' | 'low') : 'mid';
+        return {
+          title: t,
+          description: String(x?.description ?? '').trim().slice(0, 600) || t,
+          priority: pr,
+          need: String(x?.need ?? '').trim().slice(0, 40) || t,
+          agentId: null,
+          agentName: '未指派',
+        };
+      })
+      .filter(Boolean)
+      .slice(0, 5) as PlannedStep[];
+  };
+
+  try {
+    const nowText = new Date().toLocaleString('zh-CN', { hour12: false, weekday: 'long', month: 'long', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+    const reply = await coachReply(
+      TASK_CHAIN_PROMPT
+        .replace('{USER}', creatorName)
+        .replace('{TIME}', nowText)
+        .replace('{TASK_CONTEXT}', buildTaskContextForAI()),
+      [{ role: 'user', content: prompt }],
+      { temperature: 0.45, maxTokens: 1600 },
+    );
+    const raw = String(reply ?? '').match(/\{[\s\S]*\}/);
+    if (raw) {
+      const json = JSON.parse(raw[0]) as Record<string, unknown>;
+      const kind = String(json.kind ?? '').trim().toLowerCase();
+      const replyText = String(json.reply ?? '').trim().slice(0, 500);
+      if (kind === 'chat' || (!json.steps && replyText)) {
+        if (replyText) {
+          chatReply = replyText;
+          chatSuggestions = Array.isArray(json.suggestions)
+            ? json.suggestions
+                .map((x: unknown) => String(x ?? '').trim())
+                .filter(Boolean)
+                .slice(0, 3)
+                .map((s: string) => s.slice(0, 24))
+            : [];
+        }
+      } else {
+        title = String(json.title ?? '').trim().slice(0, 60);
+        summary = String(json.summary ?? '').trim().slice(0, 200);
+        steps = normalizeSteps(json.steps);
+      }
+    }
+  } catch (e) {
+    aiFailed = true;
+    console.warn('[task-chain] AI 规划失败，使用兜底方案：', String((e as Error)?.message ?? e));
+  }
+
+  if (!chatReply && !steps.length && aiFailed) {
+    const casual = casualCompanionFallback(prompt);
+    if (casual) chatReply = casual;
+  }
+  if (chatReply) {
+    const chatId = `chat_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+    return c.json({ data: { kind: 'chat', id: chatId, prompt, reply: chatReply, suggestions: chatSuggestions } });
+  }
+
+  if (!steps.length) {
+    fallback = true;
+    title = prompt.replace(/\s+/g, ' ').slice(0, 24) || '新任务';
+    summary = agents.length
+      ? 'AI 规划暂不可用，已按原始需求生成单步任务并匹配智能体'
+      : 'AI 规划暂不可用，已按原始需求生成单步任务';
+    steps = [{
+      title: title.slice(0, 30),
+      description: prompt,
+      priority: 'mid',
+      need: prompt.slice(0, 40),
+      agentId: null,
+      agentName: '未指派',
+    }];
+  }
+
+  // 第二步：专门把任务步骤指派给专业对口的智能体（独立调用，避免规划时随手乱选）
+  if (steps.length && agents.length) {
+    const assignments = await assignAgentsForSteps(steps, agents, creatorName);
+    steps = steps.map((s, i) => ({ ...s, ...assignments[i] }));
+  }
+  if (fallback && steps[0] && !steps[0].agentId) {
+    const pick = agents.find((a) => /S-?BOT|助手/i.test(a.name)) ?? agents[0] ?? null;
+    if (pick) steps[0] = { ...steps[0], agentId: pick.id, agentName: pick.name };
+  }
+
+  if (!title) title = prompt.replace(/\s+/g, ' ').slice(0, 24) || '新任务';
+  if (!summary) summary = `已拆分为 ${steps.length} 个任务${agents.length ? '并匹配智能体' : ''}`;
+
+  const chainId = `chain_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+  const createdSteps = steps.map((s, i) => {
+    const task = createTask({
+      title: s.title,
+      description: s.description,
+      creatorName,
+      priority: s.priority,
+      assigneeId: s.agentId,
+      projectTitle: title,
+      source: 'manual',
+    });
+    broadcast('task', task);
+    return {
+      index: i + 1,
+      title: s.title,
+      description: s.description,
+      priority: s.priority,
+      agentId: s.agentId,
+      agentName: s.agentName,
+      taskId: task.id,
+      task,
+    };
+  });
+
+  return c.json({ data: { kind: 'chain', id: chainId, title, summary, fallback, prompt, steps: createdSteps } }, 201);
+});
+
 /* ---------- 技术组件中心：按当前 Mattermost 身份读取项目 / 登记任务 / 工作内容 ---------- */
 app.get('/api/center/status', async (c) => c.json({ data: await getCenterStatus() }));
 /** 根据本地任务自动生成工作内容（日报 / 周报 / 月报 / 年报素材），不依赖中心登录 */
@@ -8773,7 +9187,7 @@ interface LiveRun {
   agentColor: string;
   agentInitial: string;
   text: string;
-  tools: Array<{ toolId: string; name: string; detail: string; status: string }>;
+  tools: Array<{ toolId: string; name: string; detail: string; status: string; output?: string; durationMs?: number }>;
   startedAt: number;
 }
 const liveRuns = new Map<string, LiveRun>();
@@ -9194,7 +9608,8 @@ app.post('/api/conversations/:id/messages', async (c) => {
       }
       /** 执行引擎这一轮是否真的动过（有输出或工具调用）：动过就别偷偷降级成无工具的普通模型 */
       let sawEvent = false;
-      const tools: Array<{ type: 'tool'; toolId: string; name: string; detail: string; file?: string | null; status: string }> = [];
+      const tools: Array<{ type: 'tool'; toolId: string; name: string; detail: string; file?: string | null; status: string; output?: string; durationMs?: number }> = [];
+      const toolStartAt = new Map<string, number>();
       /** 本次发言里改文件的工具：toolId -> 文件；执行成功后广播 workspace.changed 让前端自动打开代码面板 */
       const writeTools = new Map<string, { file: string; name: string }>();
       /** 本轮所有成功写入/修改的文件路径（用于校验模型是否真的生成文件，防止只说不做） */
@@ -9268,6 +9683,7 @@ app.post('/api/conversations/:id/messages', async (c) => {
                 if (ev.file) existing.file = ev.file;
               } else {
                 tools.push({ type: 'tool', toolId: ev.id, name: ev.name, detail: ev.detail ?? '', file: ev.file ?? null, status: 'running' });
+                toolStartAt.set(ev.id, Date.now());
                 if (ev.name) effTools.add(ev.name);
                 effSteps.push({
                   name: `调用工具：${ev.name || 'tool'}`,
@@ -9282,7 +9698,7 @@ app.post('/api/conversations/:id/messages', async (c) => {
                 writeTools.set(ev.id, { file: ev.file, name: ev.name });
               }
               const lr = liveRuns.get(id);
-              if (lr) lr.tools = tools.map((t) => ({ toolId: t.toolId, name: t.name, detail: t.detail, status: t.status }));
+              if (lr) lr.tools = tools.map((t) => ({ toolId: t.toolId, name: t.name, detail: t.detail, status: t.status, output: t.output, durationMs: t.durationMs }));
               await stream.writeSSE({
                 event: 'tool',
                 data: JSON.stringify({
@@ -9296,11 +9712,16 @@ app.post('/api/conversations/:id/messages', async (c) => {
               });
             } else if (ev.type === 'tool-end') {
               const existing = tools.find((t) => t.toolId === ev.id);
-              if (existing) existing.status = ev.ok ? 'ok' : 'failed';
+              if (existing) {
+                existing.status = ev.ok ? 'ok' : 'failed';
+                if (ev.output) existing.output = ev.output;
+                const started = toolStartAt.get(ev.id);
+                if (started) existing.durationMs = Math.max(0, Date.now() - started);
+              }
               const effStep = effSteps.find((s) => s.toolId === ev.id);
               if (effStep && !ev.ok) { effStep.status = 'warn'; effStep.detail = `${effStep.detail ?? ''}（执行失败）`.trim(); }
               const lr = liveRuns.get(id);
-              if (lr) lr.tools = tools.map((t) => ({ toolId: t.toolId, name: t.name, detail: t.detail, status: t.status }));
+              if (lr) lr.tools = tools.map((t) => ({ toolId: t.toolId, name: t.name, detail: t.detail, status: t.status, output: t.output, durationMs: t.durationMs }));
               const wrote = writeTools.get(ev.id);
               if (ev.ok && wrote) {
                 // 转成工作区内的绝对路径，前端据此直接定位到改动文件
@@ -9314,7 +9735,13 @@ app.post('/api/conversations/:id/messages', async (c) => {
               }
               await stream.writeSSE({
                 event: 'tool',
-                data: JSON.stringify({ id: messageId, toolId: ev.id, status: ev.ok ? 'ok' : 'failed' }),
+                data: JSON.stringify({
+                  id: messageId,
+                  toolId: ev.id,
+                  status: ev.ok ? 'ok' : 'failed',
+                  output: existing?.output ?? '',
+                  durationMs: existing?.durationMs,
+                }),
               });
             } else if (ev.type === 'compacting') {
               // 执行引擎在整理记忆：让界面显示「正在整理记忆…」

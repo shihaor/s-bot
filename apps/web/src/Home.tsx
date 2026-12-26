@@ -1,341 +1,1579 @@
-import { useEffect, useState } from 'react';
-import type { Agent, Conversation, Task } from '@sbot/shared';
-import type { HumanInfo } from './api';
-import { setMemberDrag, type MemberPayload } from './drag';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { Agent, Conversation, Message, Task } from '@sbot/shared';
+import { fetchMessageCenter, fetchMessages, type UnifiedMessage } from './api';
+import { EmojiPicker } from './EmojiPicker';
+import { Markdown } from './markdown';
+
+export interface HomeChainStepView {
+  index: number;
+  taskId: string;
+  title: string;
+  description: string;
+  priority: 'high' | 'mid' | 'low';
+  agentId: string | null;
+  agentName: string;
+  convId?: string | null;
+  dispatchState: 'pending' | 'dispatching' | 'dispatched' | 'failed' | 'unassigned';
+  error?: string;
+}
+
+export interface HomeChainView {
+  id: string;
+  title: string;
+  summary: string;
+  prompt: string;
+  fallback?: boolean;
+  status: 'planning' | 'dispatching' | 'running';
+  steps: HomeChainStepView[];
+  choiceOpen: boolean;
+  stayTracking: boolean;
+  createdAt: number;
+}
+
+export interface HomeCompanionMessage {
+  id: string;
+  role: 'user' | 'bot';
+  text: string;
+  at: number;
+  suggestions?: string[];
+}
+
+export interface HomeSession {
+  id: string;
+  kind: 'chat' | 'chain';
+  title: string;
+  createdAt: number;
+  updatedAt: number;
+  companion?: HomeCompanionMessage[];
+  chain?: HomeChainView;
+}
 
 interface Props {
   agents: Agent[];
-  humans: HumanInfo[];
   conversations: Conversation[];
   tasks: Task[];
   userName: string | null;
   localName?: string;
-  onOpenConv: (id: string) => void;
-  onOpenAgent: (id: string) => void;
+  resetKey?: number;
+  chain: HomeChainView | null;
+  companion: HomeCompanionMessage[];
+  history: HomeSession[];
+  activeSessionId: string | null;
+  runningIds: string[];
+  onOpenSession: (id: string) => void;
+  onDeleteSession: (id: string) => void;
+  onNewSession: () => void;
+  onDismissCompanion: () => void;
+  onSubmitPrompt: (text: string) => Promise<void>;
+  onEnterChainTracking: (convId?: string | null) => void;
+  onStayHomeTracking: () => void;
+  onDismissChain: () => void;
+  onOpenConversation: (convId: string) => void;
+  onSendAgentMessage: (convId: string, text: string) => Promise<void>;
+  handoffDone: Set<string>;
+  handoffBusy: string | null;
+  onAcceptHandoff: (m: Message, part: any, candidate: any, key: string) => void;
+  onDismissHandoff: (key: string) => void;
   onGoAgents: () => void;
-  onNewGroup: () => void;
-  onNewAgent: () => void;
-  onInvite: () => void;
-  onFindColleagues: () => void;
-  onInviteExternal: () => void;
-  onToast: (msg: string) => void;
-  onNewTask: () => void;
-  onEditTask: (task: Task) => void;
   onToggleTask: (task: Task) => void;
-  onDeleteTask: (id: string) => void;
-  onDragMember?: (member: MemberPayload | null) => void;
+  onNewTask: () => void;
+  onGoTasks: () => void;
+  onGoMessages: () => void;
+  onOpenAgent: (id: string) => void;
+  onToast: (msg: string) => void;
 }
 
-function fmtTime(ts: number) {
+type AlertKind = 'ci' | 'timeout' | 'stuck';
+
+interface AlertItem {
+  id: string;
+  kind: AlertKind;
+  sev: string;
+  title: string;
+  desc: string;
+  time: string;
+  prompt: string;
+  cls: string;
+}
+
+interface ProjectCard {
+  id: string;
+  title: string;
+  tag: string;
+  tagClass: string;
+  progress: number;
+  latest: string;
+  next: string;
+  agentName: string;
+  agentColor: string;
+  agentInitial: string;
+  updated: string;
+  prompt: string;
+  stalled: boolean;
+}
+
+const IDLE_MS = 10_000;
+const STALL_MS = 30 * 60 * 1000;
+
+function greetingFor(hour: number): string {
+  if (hour >= 5 && hour < 12) return '上午好';
+  if (hour >= 12 && hour < 18) return '下午好';
+  if (hour >= 18 && hour < 23) return '晚上好';
+  return '夜深了';
+}
+
+function fmtClock(ts: number): string {
   const d = new Date(ts);
   return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
 }
 
-function taskDate(ts: number) {
+function fmtAgo(ts: number, now: number): string {
+  if (!ts) return '';
+  const diff = Math.max(0, now - ts);
+  if (diff < 60_000) return '刚刚';
+  if (diff < 3_600_000) return `${Math.floor(diff / 60_000)} 分钟前`;
+  if (diff < 86_400_000) return `${Math.floor(diff / 3_600_000)} 小时前`;
+  return `${Math.floor(diff / 86_400_000)} 天前`;
+}
+
+function fmtDue(ts: number | null | undefined, now: number): string {
+  if (!ts) return '';
   const d = new Date(ts);
-  const now = new Date();
-  if (d.toDateString() === now.toDateString()) return fmtTime(ts);
-  const y = new Date(now.getTime() - 86400000);
-  if (d.toDateString() === y.toDateString()) return '昨天';
-  return `${d.getMonth() + 1}/${d.getDate()}`;
+  const today = new Date(now);
+  const sameDay = d.getFullYear() === today.getFullYear() && d.getMonth() === today.getMonth() && d.getDate() === today.getDate();
+  if (sameDay) return `今天 ${fmtClock(ts)}`;
+  if (ts < now) return `已逾期 ${fmtAgo(ts, now)}`;
+  return `${d.getMonth() + 1}/${d.getDate()} ${fmtClock(ts)}`;
+}
+
+function statusLabel(status: string): string {
+  if (status === 'doing') return '进行中';
+  if (status === 'awaiting') return '待确认';
+  if (status === 'todo') return '待处理';
+  if (status === 'done') return '已完成';
+  if (status === 'canceled') return '已取消';
+  return status;
+}
+
+function priorityRank(p: string): number {
+  return p === 'high' ? 0 : p === 'mid' ? 1 : 2;
+}
+
+function compact(text: string, max = 88): string {
+  const one = String(text ?? '').replace(/\s+/g, ' ').trim();
+  return one.length > max ? `${one.slice(0, max)}…` : one;
+}
+
+interface CareContext {
+  name: string;
+  activeCount: number;
+  projectCount: number;
+  topProjectTitle: string;
+  topProjectNext: string;
+  topTaskTitle: string;
+  alertsCount: number;
+  firstAlertSeverity: string;
+  firstAlertPrompt: string;
+  taskPrompt: string;
+}
+
+interface CarePlan {
+  id: string;
+  kind: string;
+  tag: string;
+  text: string;
+  primaryLabel: string;
+  primaryMode: 'fill' | 'send' | 'dismiss';
+  primaryPrompt: string;
+  secondaryLabel?: string;
+  secondaryPrompt?: string;
+}
+
+function buildCarePlan(seq: number, hour: number, ctx: CareContext): CarePlan {
+  const moodPrompt = '今天心情有点复杂，想和你聊聊';
+  const weatherPrompt = '今天天气怎么样？帮我看看出门要注意什么';
+  const humane: CarePlan[] = [];
+
+  if (hour >= 5 && hour < 10) {
+    humane.push({
+      id: 'morning', kind: 'morning', tag: '早安问候',
+      text: `早上好，${ctx.name}。昨晚睡得好吗？先喝杯水、吃个早饭，再慢慢开始今天。`,
+      primaryLabel: '聊聊今天的安排', primaryMode: 'fill', primaryPrompt: '帮我安排一下今天，顺便陪我聊聊',
+      secondaryLabel: '聊聊天气', secondaryPrompt: weatherPrompt,
+    });
+  }
+  if (hour >= 10 && hour < 14) {
+    humane.push({
+      id: 'lunch', kind: 'meal', tag: '饭点关怀',
+      text: `${ctx.name}，到午饭时间啦。再忙也要好好吃饭，别随便对付；吃完可以散散步、歇一会儿。`,
+      primaryLabel: '聊聊上午过得怎样', primaryMode: 'fill', primaryPrompt: '上午过得怎么样？陪我聊聊吧',
+      secondaryLabel: '聊聊今天天气', secondaryPrompt: weatherPrompt,
+    });
+  }
+  if (hour >= 17 && hour < 20) {
+    humane.push({
+      id: 'dinner', kind: 'meal', tag: '傍晚关怀',
+      text: `忙了一天辛苦了，${ctx.name}。到饭点了，记得按时吃晚饭；今天有什么想分享或想吐槽的吗？`,
+      primaryLabel: '聊聊今天的心情', primaryMode: 'fill', primaryPrompt: '今天有点想聊聊，你先听我说',
+      secondaryLabel: '聊聊天气', secondaryPrompt: weatherPrompt,
+    });
+  }
+  if (hour >= 20 || hour < 5) {
+    humane.push({
+      id: 'night', kind: 'night', tag: '夜间陪伴',
+      text: hour >= 23 || hour < 5
+        ? `夜深了，${ctx.name}。今天辛苦了，如果还在忙，记得早点休息；睡不着的话，我也可以陪你聊两句。`
+        : `晚上好，${ctx.name}。今天过得怎么样？忙完可以跟我聊聊今天最想说的一件事，或者一起把明天的事理一理。`,
+      primaryLabel: '陪我聊聊', primaryMode: 'fill', primaryPrompt: '今天想跟你聊聊天',
+      secondaryLabel: '聊聊心情', secondaryPrompt: moodPrompt,
+    });
+  }
+
+  humane.push({
+    id: 'mood', kind: 'mood', tag: '心情问候',
+    text: `今天心情怎么样，${ctx.name}？有开心的事可以分享给我，有点烦也可以倒倒苦水，我会认真听。`,
+    primaryLabel: '聊聊今天的心情', primaryMode: 'fill', primaryPrompt: moodPrompt,
+    secondaryLabel: '聊聊天气', secondaryPrompt: weatherPrompt,
+  });
+  humane.push({
+    id: 'weather', kind: 'weather', tag: '天气关心',
+    text: '今天天气怎么样？如果要出门，记得先看看温度和风，早晚添件外套。也可以跟我说说你那边是晴天还是下雨。',
+    primaryLabel: '聊聊天气', primaryMode: 'fill', primaryPrompt: weatherPrompt,
+    secondaryLabel: '聊聊心情', secondaryPrompt: moodPrompt,
+  });
+  humane.push({
+    id: 'break', kind: 'break', tag: '休息提醒',
+    text: `已经专注一会儿啦，${ctx.name}。起来伸个懒腰、喝口水，让眼睛看看远处吧，回来我还在。`,
+    primaryLabel: '好，休息一下', primaryMode: 'dismiss', primaryPrompt: '',
+    secondaryLabel: '聊聊近况', secondaryPrompt: '最近有点累，想和你聊聊',
+  });
+  humane.push({
+    id: 'encourage', kind: 'encourage', tag: '陪伴鼓励',
+    text: `不用每一步都绷得很紧，先做好眼前最重要的一件小事，就已经很棒了。${ctx.name}，需要我陪你聊聊吗？`,
+    primaryLabel: '陪我聊聊', primaryMode: 'fill', primaryPrompt: '陪我聊聊吧，今天有点累',
+    secondaryLabel: '聊聊天气', secondaryPrompt: weatherPrompt,
+  });
+
+  let taskPlan: CarePlan | null = null;
+  if (ctx.alertsCount > 0) {
+    taskPlan = {
+      id: 'task-alert', kind: 'task', tag: '工作提醒',
+      text: `另外提醒一下，目前有 ${ctx.alertsCount} 条异常需要关注${ctx.firstAlertSeverity ? `（${ctx.firstAlertSeverity}）` : ''}。要不要我先帮你处理？不想处理也没关系，先照顾好自己。`,
+      primaryLabel: '让 AI 先处理', primaryMode: 'send', primaryPrompt: ctx.firstAlertPrompt || ctx.taskPrompt,
+      secondaryLabel: '先聊聊别的', secondaryPrompt: moodPrompt,
+    };
+  } else if (ctx.activeCount > 0) {
+    const next = ctx.topProjectTitle
+      ? `「${compact(ctx.topProjectTitle, 16)}」${ctx.topProjectNext ? `还停在：${compact(ctx.topProjectNext, 20)}` : '还在推进中'}`
+      : `「${compact(ctx.topTaskTitle, 18)}」还没完成`;
+    taskPlan = {
+      id: 'task-progress', kind: 'task', tag: '工作提醒',
+      text: `顺便提一句，今天还有 ${ctx.activeCount} 件待办、${ctx.projectCount} 个项目在推进，${next}。想先推进哪一件，还是先歇一会儿？`,
+      primaryLabel: '让 AI 推进最优先的', primaryMode: 'send', primaryPrompt: ctx.taskPrompt,
+      secondaryLabel: '先聊聊心情', secondaryPrompt: moodPrompt,
+    };
+  }
+
+  // 大部分时候是人性化关怀；有工作任务时每隔几次温和提醒一次
+  if (taskPlan && seq > 0 && seq % 3 === 0) return taskPlan;
+  return humane[(seq + Math.floor(hour / 3)) % humane.length] ?? humane[0]!;
+}
+
+function chainStepState(s: HomeChainStepView, task?: Task): { key: string; label: string; cls: string; no: string } {
+  if (s.dispatchState === 'dispatching') return { key: 'dispatching', label: '派发中', cls: 'blue', no: String(s.index) };
+  if (s.dispatchState === 'failed') return { key: 'failed', label: '派发失败', cls: 'high', no: '!' };
+  if (s.dispatchState === 'unassigned' || !s.agentId) return { key: 'unassigned', label: '未指派', cls: '', no: String(s.index) };
+  const st = task?.status ?? 'todo';
+  if (st === 'done') return { key: 'done', label: '已完成', cls: 'green', no: '✓' };
+  if (st === 'awaiting') return { key: 'awaiting', label: '待确认', cls: 'orange', no: String(s.index) };
+  if (st === 'doing' || s.dispatchState === 'dispatched') return { key: 'doing', label: '执行中', cls: 'blue', no: String(s.index) };
+  return { key: 'pending', label: '待执行', cls: '', no: String(s.index) };
 }
 
 export default function Home({
   agents,
-  humans,
   conversations,
   tasks,
   userName,
   localName,
-  onOpenConv,
-  onOpenAgent,
+  resetKey = 0,
+  chain,
+  companion,
+  history,
+  activeSessionId,
+  runningIds,
+  onOpenSession,
+  onDeleteSession,
+  onNewSession,
+  onDismissCompanion,
+  onSubmitPrompt,
+  onEnterChainTracking,
+  onStayHomeTracking,
+  onDismissChain,
+  onOpenConversation,
+  onSendAgentMessage,
+  handoffDone,
+  handoffBusy,
+  onAcceptHandoff,
+  onDismissHandoff,
   onGoAgents,
-  onNewGroup,
-  onNewAgent,
-  onInvite,
-  onFindColleagues,
-  onInviteExternal,
-  onToast,
-  onNewTask,
-  onEditTask,
   onToggleTask,
-  onDeleteTask,
-  onDragMember,
+  onNewTask,
+  onGoTasks,
+  onGoMessages,
+  onOpenAgent,
+  onToast,
 }: Props) {
-  const [taskTab, setTaskTab] = useState<'todo' | 'done'>('todo');
-  const [appVersion, setAppVersion] = useState('');
-  useEffect(() => {
-    const sbot = (window as unknown as { sbot?: any }).sbot;
-    void sbot?.appInfo?.().then((info: { version: string }) => setAppVersion(info.version)).catch(() => {});
-  }, []);
-  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
-  const toggle = (key: string) => setExpanded((prev) => ({ ...prev, [key]: !prev[key] }));
-  const switchTaskTab = (tab: 'todo' | 'done') => {
-    setTaskTab(tab);
-    setExpanded((prev) => ({ ...prev, tasks: false }));
-  };
-  const TASK_LIMIT = 5;
-  const AGENT_LIMIT = 6;
-  const HUMAN_LIMIT = 6;
-  const RECENT_LIMIT = 4;
-  const now = new Date();
-  const hh = now.getHours();
-  const greet = hh < 6 ? '凌晨好' : hh < 12 ? '早上好' : hh < 14 ? '中午好' : hh < 18 ? '下午好' : '晚上好';
-  const groups = conversations.filter((c) => c.type === 'group');
-  const dms = conversations.filter((c) => c.type === 'dm');
-  const recentAll = [...conversations].sort((a, b) => b.updatedAt - a.updatedAt);
-  const shownRecent = expanded.recent ? recentAll : recentAll.slice(0, RECENT_LIMIT);
-  const shownAgents = expanded.agents ? agents : agents.slice(0, AGENT_LIMIT);
-  const shownHumans = expanded.humans ? humans : humans.slice(0, HUMAN_LIMIT);
-  const date = now.toLocaleDateString('zh-CN', { month: 'long', day: 'numeric', weekday: 'long' });
+  const [now, setNow] = useState(() => new Date());
+  const [prompt, setPrompt] = useState('');
+  const [composerFocused, setComposerFocused] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [gitlabMessages, setGitlabMessages] = useState<UnifiedMessage[]>([]);
+  const [careVisible, setCareVisible] = useState(false);
+  const [carePlan, setCarePlan] = useState<CarePlan | null>(null);
+  const [dutyOpen, setDutyOpen] = useState(false);
+  const [openLeft, setOpenLeft] = useState<'todo' | 'projects' | 'history' | null>(null);
+  const [emojiOpen, setEmojiOpen] = useState(false);
+  const [agentThreads, setAgentThreads] = useState<Record<string, Message[]>>({});
+  const [agentDrafts, setAgentDrafts] = useState<Record<string, string>>({});
+  const [agentSending, setAgentSending] = useState<Record<string, boolean>>({});
 
-  const todoCount = tasks.filter((t) => t.status !== 'done').length;
-  const doneCount = tasks.filter((t) => t.status === 'done').length;
-  const shownTasks = tasks.filter((t) => (taskTab === 'done' ? t.status === 'done' : t.status !== 'done'));
-  const visibleTasks = expanded.tasks ? shownTasks : shownTasks.slice(0, TASK_LIMIT);
-  const convTitle = (id: string | null) => conversations.find((c) => c.id === id)?.title ?? null;
+  const inputRef = useRef<HTMLTextAreaElement | null>(null);
+  const emojiWrapRef = useRef<HTMLDivElement | null>(null);
+  const agentThreadRefs = useRef<Record<string, HTMLDivElement | null>>({});
+  const careVisibleRef = useRef(false);
+  const careDismissedRef = useRef(false);
+  const careSeqRef = useRef(0);
+  const careContextRef = useRef<CareContext>({
+    name: '同事', activeCount: 0, projectCount: 0, topProjectTitle: '', topProjectNext: '',
+    topTaskTitle: '', alertsCount: 0, firstAlertSeverity: '', firstAlertPrompt: '', taskPrompt: '帮我梳理今天的待办并给出推进建议',
+  });
+  const idleTimerRef = useRef<number | null>(null);
+
+  const name = userName || (localName && localName !== '未知' ? localName : '同事');
+  const hour = now.getHours();
+  const greet = greetingFor(hour);
+  const typing = composerFocused || prompt.trim().length > 0;
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(new Date()), 60_000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    void fetchMessageCenter('gitlab')
+      .then((list) => { if (!cancelled) setGitlabMessages(list); })
+      .catch(() => { /* 消息中心未配置时忽略 */ });
+    return () => { cancelled = true; };
+  }, [resetKey]);
+
+  // 输入框高度随内容自动增长（与聊天输入框一致的 textarea 体验）
+  useEffect(() => {
+    const el = inputRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${Math.min(el.scrollHeight, 176)}px`;
+  }, [prompt]);
+
+  useEffect(() => {
+    if (!emojiOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (!emojiWrapRef.current?.contains(e.target as Node)) setEmojiOpen(false);
+    };
+    window.addEventListener('mousedown', onDown);
+    return () => window.removeEventListener('mousedown', onDown);
+  }, [emojiOpen]);
+
+  const clearIdle = useCallback(() => {
+    if (idleTimerRef.current != null) {
+      window.clearTimeout(idleTimerRef.current);
+      idleTimerRef.current = null;
+    }
+  }, []);
+
+  const scheduleIdle = useCallback(() => {
+    clearIdle();
+    if (careVisibleRef.current || careDismissedRef.current) return;
+    idleTimerRef.current = window.setTimeout(() => {
+      clearIdle();
+      if (careDismissedRef.current || careVisibleRef.current) return;
+      const plan = buildCarePlan(careSeqRef.current++, new Date().getHours(), careContextRef.current);
+      setCarePlan(plan);
+      careVisibleRef.current = true;
+      setCareVisible(true);
+    }, IDLE_MS);
+  }, [clearIdle]);
+
+  const bumpActivity = useCallback(() => {
+    if (careVisibleRef.current) {
+      scheduleIdle();
+      return;
+    }
+    if (careDismissedRef.current) careDismissedRef.current = false;
+    scheduleIdle();
+  }, [scheduleIdle]);
+
+  useEffect(() => {
+    setPrompt('');
+    setComposerFocused(false);
+    setEmojiOpen(false);
+    setBusy(false);
+    setDutyOpen(false);
+    setOpenLeft(null);
+    careVisibleRef.current = false;
+    careDismissedRef.current = false;
+    careSeqRef.current = 0;
+    setCarePlan(null);
+    setCareVisible(false);
+    scheduleIdle();
+    return clearIdle;
+  }, [resetKey, scheduleIdle, clearIdle]);
+
+  useEffect(() => {
+    if (!dutyOpen && !chain?.choiceOpen && !openLeft) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (dutyOpen) setDutyOpen(false);
+      else if (chain?.choiceOpen) onStayHomeTracking();
+      else if (openLeft) setOpenLeft(null);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [dutyOpen, chain?.choiceOpen, openLeft, onStayHomeTracking]);
+
+  const convById = useMemo(() => new Map(conversations.map((c) => [c.id, c])), [conversations]);
+  const agentById = useMemo(() => new Map(agents.map((a) => [a.id, a])), [agents]);
+  const nowTs = now.getTime();
+
+  // 多智能体并行容器：按实际会话分组，一个智能体一个容器
+  const agentContainers = useMemo(() => {
+    if (!chain) return [];
+    const map = new Map<string, { convId: string; agentId: string; agentName: string; steps: HomeChainStepView[] }>();
+    for (const s of chain.steps) {
+      if (!s.convId) continue;
+      const cur = map.get(s.convId) ?? { convId: s.convId, agentId: s.agentId ?? '', agentName: s.agentName || '智能体', steps: [] };
+      cur.steps.push(s);
+      map.set(s.convId, cur);
+    }
+    return [...map.values()];
+  }, [chain]);
+  const agentConvKey = agentContainers.map((c) => c.convId).join(',');
+
+  // 轮询各智能体会话消息，首页直接展示回复（容器内也可继续发消息）
+  useEffect(() => {
+    if (!agentConvKey) {
+      setAgentThreads({});
+      return;
+    }
+    let cancelled = false;
+    const ids = agentConvKey.split(',');
+    const load = async () => {
+      const pairs = await Promise.all(ids.map(async (id) => {
+        try {
+          return [id, await fetchMessages(id, 40)] as const;
+        } catch {
+          return [id, [] as Message[]] as const;
+        }
+      }));
+      if (cancelled) return;
+      setAgentThreads((prev) => {
+        const next: Record<string, Message[]> = { ...prev };
+        for (const [id, msgs] of pairs) next[id] = msgs;
+        return next;
+      });
+    };
+    void load();
+    const timer = window.setInterval(() => { void load(); }, 2000);
+    return () => { cancelled = true; window.clearInterval(timer); };
+  }, [agentConvKey]);
+
+  useEffect(() => {
+    for (const el of Object.values(agentThreadRefs.current)) {
+      if (el) el.scrollTop = el.scrollHeight;
+    }
+  }, [agentThreads]);
+
+  const activeTasks = useMemo(
+    () => tasks
+      .filter((t) => t.status !== 'done' && t.status !== 'canceled' && !t.archivedAt)
+      .sort((a, b) => priorityRank(a.priority) - priorityRank(b.priority)
+        || (a.dueDate ?? Number.MAX_SAFE_INTEGER) - (b.dueDate ?? Number.MAX_SAFE_INTEGER)
+        || b.createdAt - a.createdAt),
+    [tasks],
+  );
+
+  const todoItems = useMemo(() => activeTasks.slice(0, 30), [activeTasks]);
+
+  const taskActivityAt = useCallback((t: Task): number => {
+    const conv = t.conversationId ? convById.get(t.conversationId) : null;
+    return Math.max(t.createdAt, conv?.lastMessage?.at ?? 0);
+  }, [convById]);
+
+  const isStalled = useCallback((t: Task): boolean => {
+    if (t.status !== 'doing' && t.status !== 'awaiting') return false;
+    return nowTs - taskActivityAt(t) > STALL_MS;
+  }, [nowTs, taskActivityAt]);
+
+  const alerts = useMemo<AlertItem[]>(() => {
+    const out: AlertItem[] = [];
+    const used = new Set<string>();
+    const fromMessage = (m: UnifiedMessage, kind: AlertKind, sev: string, cls: string): AlertItem => {
+      used.add(m.id);
+      const title = compact(m.title, 50);
+      const desc = compact(m.summary || m.body || '', 90);
+      return {
+        id: `msg_${m.id}`,
+        kind,
+        sev,
+        title,
+        desc: desc || `${m.projectName || 'GitLab'} 通知`,
+        time: fmtAgo(m.createdAt || Date.now(), nowTs),
+        cls,
+        prompt: kind === 'ci'
+          ? `帮我处理 CI 失败：${m.title}${desc ? `。${desc}` : ''}。先读取失败日志定位原因并修复，再重跑流水线`
+          : `帮我排查接口超时：${m.title}${desc ? `。${desc}` : ''}。定位慢查询或调用链并给出修复方案`,
+      };
+    };
+    const gitlab = gitlabMessages.filter((m) => m.source === 'gitlab');
+    const ci = gitlab.find((m) => !used.has(m.id) && (
+      /CI|流水线|pipeline|构建失败|build\s*failed/i.test(`${m.title} ${m.body}`)
+      || (m.kind === 'test' && /失败|fail|error/i.test(`${m.title} ${m.result ?? ''} ${m.body}`))
+    ));
+    if (ci) out.push(fromMessage(ci, 'ci', 'CI 失败', ''));
+    const timeout = gitlab.find((m) => !used.has(m.id) && /超时|timeout|504|502|gateway/i.test(`${m.title} ${m.body}`));
+    if (timeout) out.push(fromMessage(timeout, 'timeout', '接口超时', 'warn'));
+    const stalled = activeTasks
+      .filter(isStalled)
+      .sort((a, b) => taskActivityAt(a) - taskActivityAt(b))[0];
+    if (stalled) {
+      const agent = stalled.assigneeId ? agentById.get(stalled.assigneeId) : null;
+      const mins = Math.max(1, Math.round((nowTs - taskActivityAt(stalled)) / 60000));
+      out.push({
+        id: `stuck_${stalled.id}`,
+        kind: 'stuck',
+        sev: '依赖 Agent 任务卡死',
+        title: `「${compact(stalled.title, 34)}」无进展`,
+        desc: `${agent ? `${agent.name} · ` : ''}任务已 ${mins} 分钟无新进展，疑似卡在依赖步骤。`,
+        time: fmtAgo(taskActivityAt(stalled), nowTs),
+        cls: 'purple',
+        prompt: `检查依赖的 Agent 任务是否卡死：${agent?.name ?? '智能体'} 的任务「${stalled.title}」已 ${mins} 分钟无进展，帮我判断原因并决定是否重启任务、通知负责人`,
+      });
+    }
+    return out.slice(0, 3);
+  }, [gitlabMessages, activeTasks, isStalled, taskActivityAt, agentById, nowTs]);
+
+  const projectCards = useMemo<ProjectCard[]>(() => {
+    const groups = new Map<string, Task[]>();
+    for (const t of tasks) {
+      if (t.status === 'canceled' || t.archivedAt) continue;
+      const key = String(t.projectTitle || t.projectId || '个人任务').trim() || '个人任务';
+      const list = groups.get(key) ?? [];
+      list.push(t);
+      groups.set(key, list);
+    }
+    const cards: ProjectCard[] = [];
+    for (const [title, groupTasks] of groups.entries()) {
+      const active = groupTasks
+        .filter((t) => t.status !== 'done')
+        .sort((a, b) => priorityRank(a.priority) - priorityRank(b.priority)
+          || (a.dueDate ?? Number.MAX_SAFE_INTEGER) - (b.dueDate ?? Number.MAX_SAFE_INTEGER)
+          || b.createdAt - a.createdAt);
+      if (!active.length) continue;
+      const main = active[0]!;
+      const doneCount = groupTasks.filter((t) => t.status === 'done').length;
+      const progress = groupTasks.length ? Math.round(doneCount / groupTasks.length * 100) : 0;
+      const conv = main.conversationId ? convById.get(main.conversationId) : null;
+      const agent = main.assigneeId ? agentById.get(main.assigneeId) : null;
+      const stalled = active.some(isStalled);
+      const awaiting = active.some((t) => t.status === 'awaiting');
+      const latestText = compact(main.description || conv?.lastMessage?.text || `${statusLabel(main.status)} · 创建于 ${fmtAgo(main.createdAt, nowTs)}`, 76);
+      const next = main.status === 'doing'
+        ? `继续推进「${compact(main.title, 28)}」并确认结果`
+        : main.status === 'awaiting'
+          ? `等待确认「${compact(main.title, 28)}」后继续`
+          : `开始处理「${compact(main.title, 28)}」`;
+      const agentName = agent?.name ?? '未指派';
+      cards.push({
+        id: `project_${main.id}`,
+        title,
+        tag: stalled ? '卡住了' : awaiting ? '待确认' : main.status === 'doing' ? '进行中' : '待处理',
+        tagClass: stalled ? 'high' : awaiting ? 'orange' : main.status === 'doing' ? 'blue' : '',
+        progress,
+        latest: latestText,
+        next,
+        agentName,
+        agentColor: agent?.color ?? '#7b8ba6',
+        agentInitial: agent?.initial ?? '任',
+        updated: fmtAgo(taskActivityAt(main), nowTs),
+        stalled,
+        prompt: `继续推进「${title}」：${main.title}。${next}，完成后汇报进展`,
+      });
+    }
+    cards.sort((a, b) => Number(b.stalled) - Number(a.stalled) || b.progress - a.progress);
+    return cards.slice(0, 8);
+  }, [tasks, convById, agentById, isStalled, taskActivityAt, nowTs]);
+
+  const doingTasks = activeTasks.filter((t) => t.status === 'doing');
+  const awaitingTasks = activeTasks.filter((t) => t.status === 'awaiting');
+  const stuckTask = activeTasks.find(isStalled);
+
+  const dutyLevel: 'green' | 'yellow' | 'red' = alerts.some((a) => a.kind === 'stuck' || a.kind === 'ci')
+    ? 'red'
+    : (alerts.length > 0 || awaitingTasks.length > 0 || !!stuckTask)
+      ? 'yellow'
+      : 'green';
+  const dutyStateText = dutyLevel === 'red' ? '异常' : dutyLevel === 'yellow' ? '需关注' : '正常';
+
+  const attentionCount = alerts.length;
+  const summary = `今天有 ${activeTasks.length} 件待办、${projectCards.length} 个项目推进中、${attentionCount} 条异常需要关注。`;
+
+  function fillInput(text: string) {
+    setPrompt(text);
+    careVisibleRef.current = false;
+    setCareVisible(false);
+    careDismissedRef.current = false;
+    scheduleIdle();
+    requestAnimationFrame(() => {
+      const el = inputRef.current;
+      if (!el) return;
+      el.focus();
+      el.setSelectionRange(el.value.length, el.value.length);
+    });
+    onToast('已填入输入框，可补充后按 Enter 发送');
+  }
+
+  async function submitText(textOverride?: string) {
+    const value = String(textOverride ?? prompt).trim();
+    if (!value) {
+      onToast('先输入一句话，或点击待办 / 项目卡片自动填入');
+      inputRef.current?.focus();
+      return;
+    }
+    if (busy) return;
+    setBusy(true);
+    careVisibleRef.current = false;
+    setCareVisible(false);
+    setEmojiOpen(false);
+    try {
+      if (textOverride === undefined) setPrompt('');
+      await onSubmitPrompt(value);
+    } catch (e) {
+      onToast(String((e as Error)?.message ?? e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function dismissCare() {
+    careVisibleRef.current = false;
+    careDismissedRef.current = true;
+    setCareVisible(false);
+    clearIdle();
+    onToast('好的，稍后再提醒你');
+  }
+
+  function sendBubble(text: string) {
+    if (busy) return;
+    setPrompt('');
+    void submitText(text);
+  }
+
+  async function sendAgentReply(convId: string) {
+    const text = (agentDrafts[convId] ?? '').trim();
+    if (!text || agentSending[convId]) return;
+    setAgentSending((prev) => ({ ...prev, [convId]: true }));
+    setAgentDrafts((prev) => ({ ...prev, [convId]: '' }));
+    try {
+      await onSendAgentMessage(convId, text);
+      const msgs = await fetchMessages(convId, 40).catch(() => null);
+      if (msgs) setAgentThreads((prev) => ({ ...prev, [convId]: msgs }));
+    } catch (e) {
+      onToast(String((e as Error)?.message ?? e));
+    } finally {
+      setAgentSending((prev) => ({ ...prev, [convId]: false }));
+    }
+  }
+
+  function insertEmoji(emoji: string) {
+    const el = inputRef.current;
+    const start = el?.selectionStart ?? prompt.length;
+    const end = el?.selectionEnd ?? prompt.length;
+    setPrompt(prompt.slice(0, start) + emoji + prompt.slice(end));
+    setEmojiOpen(false);
+    requestAnimationFrame(() => {
+      const node = inputRef.current;
+      if (!node) return;
+      node.focus();
+      const pos = start + emoji.length;
+      node.setSelectionRange(pos, pos);
+    });
+  }
+
+  function insertChar(ch: string) {
+    const el = inputRef.current;
+    const start = el?.selectionStart ?? prompt.length;
+    const end = el?.selectionEnd ?? prompt.length;
+    setPrompt(prompt.slice(0, start) + ch + prompt.slice(end));
+    requestAnimationFrame(() => {
+      const node = inputRef.current;
+      if (!node) return;
+      node.focus();
+      const pos = start + ch.length;
+      node.setSelectionRange(pos, pos);
+    });
+  }
+
+  function onComposerKeyDown(e: React.KeyboardEvent<HTMLTextAreaElement>) {
+    if (e.key === 'Escape') {
+      if (emojiOpen) {
+        setEmojiOpen(false);
+        return;
+      }
+      setComposerFocused(false);
+      inputRef.current?.blur();
+      return;
+    }
+    if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+      e.preventDefault();
+      void submitText();
+    }
+  }
+
+  const careStuckAlert = alerts.find((a) => a.kind === 'stuck');
+  const careFirstAlert = alerts[0];
+  const careTaskPrompt = careStuckAlert?.prompt
+    ?? projectCards.find((p) => p.stalled)?.prompt
+    ?? projectCards[0]?.prompt
+    ?? (activeTasks[0] ? `帮我推进任务「${activeTasks[0].title}」，先确认当前进展并完成下一步` : '帮我梳理今天的待办并给出推进建议');
+  careContextRef.current = {
+    name,
+    activeCount: activeTasks.length,
+    projectCount: projectCards.length,
+    topProjectTitle: projectCards[0]?.title ?? '',
+    topProjectNext: projectCards[0]?.next ?? '',
+    topTaskTitle: activeTasks[0]?.title ?? '',
+    alertsCount: alerts.length,
+    firstAlertSeverity: careFirstAlert?.sev ?? '',
+    firstAlertPrompt: careFirstAlert?.prompt ?? '',
+    taskPrompt: careTaskPrompt,
+  };
+
+  const dateText = now.toLocaleDateString('zh-CN', { year: 'numeric', month: 'long', day: 'numeric', weekday: 'long' });
+
+  // 结合近期任务数量/优先级/异常生成可点击气泡；AI 也会收到同样的上下文
+  const highActiveCount = activeTasks.filter((t) => t.priority === 'high').length;
+  const careBubbles: Array<{ label: string; prompt: string }> = [];
+  if (activeTasks.length > 0) {
+    careBubbles.push({
+      label: highActiveCount > 0 ? `${activeTasks.length} 件待办，先做哪件？` : `还有 ${activeTasks.length} 件待办，怎么安排？`,
+      prompt: `结合我近期 ${activeTasks.length} 件待办${highActiveCount > 0 ? `（其中 ${highActiveCount} 件高优）` : ''}和任务难度，帮我看看今天先做什么、怎么安排`,
+    });
+  }
+  if (alerts.length > 0) {
+    careBubbles.push({ label: `${alerts.length} 条异常待处理`, prompt: careTaskPrompt });
+  }
+  careBubbles.push({ label: '聊聊今天的心情', prompt: '今天想聊聊我的心情' });
+  careBubbles.push({ label: '今天天气怎么样', prompt: '今天天气怎么样？' });
+  if (careBubbles.length < 3) {
+    careBubbles.push({ label: '陪我歇一会儿', prompt: '忙了一会儿，想歇一会儿，陪我聊两句吧' });
+  }
+  const lastBotMessage = [...companion].reverse().find((m) => m.role === 'bot');
+  const companionBubbles: Array<{ label: string; prompt: string }> = (lastBotMessage?.suggestions ?? []).length > 0
+    ? (lastBotMessage?.suggestions ?? []).map((label) => ({ label, prompt: label }))
+    : careBubbles.slice(0, 3);
+
+  const primaryConvId = chain?.steps.find((s) => s.convId)?.convId ?? null;
+  const chainStartedAt = chain?.createdAt ?? 0;
+  const dispatchedAgents = chain ? new Set(chain.steps.filter((s) => s.convId).map((s) => s.agentName)).size : 0;
+  const doneSteps = chain ? chain.steps.filter((s) => tasks.find((t) => t.id === s.taskId)?.status === 'done').length : 0;
+  const todoLevel: 'green' | 'yellow' | 'red' = activeTasks.some((t) => (t.dueDate != null && t.dueDate < nowTs) || isStalled(t))
+    ? 'red'
+    : activeTasks.some((t) => t.priority === 'high' || t.status === 'awaiting')
+      ? 'yellow'
+      : 'green';
+  const projectLevel: 'green' | 'yellow' | 'red' = projectCards.some((p) => p.stalled)
+    ? 'red'
+    : projectCards.some((p) => p.tag === '待确认')
+      ? 'yellow'
+      : 'green';
 
   return (
-    <div className="page home">
-      <div className="home-inner">
-        <div className="greet">
-          <div>
-            <h1>{greet}，{userName ?? (localName && localName !== '未知' ? localName : '朋友')}</h1>
-            <p>和同事、智能体一起把事做完。</p>
-          </div>
-          <div className="day">{date}</div>
-        </div>
+    <div
+      className={`page home-new${typing ? ' typing' : ''}${chain ? ' has-chain' : ''}${companion.length > 0 ? ' has-companion' : ''}`}
+      onPointerDown={bumpActivity}
+      onKeyDown={bumpActivity}
+      onInput={bumpActivity}
+      onWheel={bumpActivity}
+    >
+      {/* 左上角：今日待办 / 进行中的任务，只保留状态灯 + 数字，点击展开 */}
+      <div className="hp-home-pills">
+        <button
+          type="button"
+          className={`hp-duty-pill hp-corner-pill ${todoLevel}${openLeft === 'todo' ? ' active' : ''}`}
+          onClick={() => setOpenLeft((v) => (v === 'todo' ? null : 'todo'))}
+          title="点击展开今日待办"
+        >
+          <span className="hp-duty-light" />
+          <span className="hp-duty-name">今日待办</span>
+          <span className="hp-badge">{activeTasks.length}</span>
+        </button>
+        <button
+          type="button"
+          className={`hp-duty-pill hp-corner-pill ${projectLevel}${openLeft === 'projects' ? ' active' : ''}`}
+          onClick={() => setOpenLeft((v) => (v === 'projects' ? null : 'projects'))}
+          title="点击展开进行中的任务"
+        >
+          <span className="hp-duty-light" />
+          <span className="hp-duty-name">进行中的任务</span>
+          <span className="hp-badge">{projectCards.length}</span>
+        </button>
+        <button
+          type="button"
+          className={`hp-duty-pill hp-corner-pill history${openLeft === 'history' ? ' active' : ''}`}
+          onClick={() => setOpenLeft((v) => (v === 'history' ? null : 'history'))}
+          title="点击展开历史会话"
+        >
+          <span className="hp-duty-light" />
+          <span className="hp-duty-name">历史会话</span>
+          <span className="hp-badge">{history.length}</span>
+        </button>
+      </div>
 
-        <div className="quick-grid">
-          <button className="quick" onClick={onNewGroup}>
-            <div className="qi">💬</div>
-            <div className="qt">新建群聊</div>
-            <div className="qd">拉 2~6 个智能体，一起评审</div>
-          </button>
-          <button className="quick" onClick={onNewAgent}>
-            <div className="qi">🤖</div>
-            <div className="qt">新建智能体</div>
-            <div className="qd">人设 + 模型 + 擅长</div>
-          </button>
-          <button className="quick" onClick={onFindColleagues}>
-            <div className="qi">👥</div>
-            <div className="qt">找同事</div>
-            <div className="qd">内网发现 · 本地 · 云端</div>
-          </button>
-        </div>
+      {openLeft && (
+        <>
+          <div className="hp-left-pop-backdrop" onMouseDown={() => setOpenLeft(null)} />
+          <div className="hp-left-pop" role="dialog" aria-label={openLeft === 'todo' ? '今日待办' : openLeft === 'projects' ? '进行中的任务' : '历史会话'}>
+            <div className="hp-left-pop-head">
+              <div>
+                <h3>
+                  {openLeft === 'todo' ? '今日待办' : openLeft === 'projects' ? '进行中的任务' : '历史会话'}
+                  <span className="hp-badge">{openLeft === 'todo' ? activeTasks.length : openLeft === 'projects' ? projectCards.length : history.length}</span>
+                </h3>
+                <span className="hp-sub">
+                  {openLeft === 'todo'
+                    ? '点击待办将指令填入底部输入框，由 AI 拆解任务链'
+                    : openLeft === 'projects'
+                      ? '显示最近一次进展与下一步动作'
+                      : '聊过和拆过的任务都在这里，点击可回看或继续'}
+                </span>
+              </div>
+              <div className="hp-left-pop-actions">
+                {openLeft === 'todo' && <button className="hp-mini-btn" onClick={onNewTask}>+ 新建</button>}
+                {openLeft === 'history' && (
+                  <button className="hp-mini-btn" onClick={() => { onNewSession(); setOpenLeft(null); }}>+ 新会话</button>
+                )}
+                <button type="button" className="hp-chain-close" onClick={() => setOpenLeft(null)} title="收起">×</button>
+              </div>
+            </div>
 
-        <div className="home-sec">
-          <h2>任务</h2>
-          <div className="sec-right">
-            <div className="task-tabs">
-              <button className={`ttab ${taskTab === 'todo' ? 'on' : ''}`} onClick={() => switchTaskTab('todo')}>
-                进行中<i>{todoCount}</i>
-              </button>
-              <button className={`ttab ${taskTab === 'done' ? 'on' : ''}`} onClick={() => switchTaskTab('done')}>
-                已完成<i>{doneCount}</i>
-              </button>
-            </div>
-            <span className="more" onClick={onNewTask}>+ 新建任务</span>
-          </div>
-        </div>
-        <div className="task-list">
-          {shownTasks.length === 0 ? (
-            <div className="task-empty">
-              {taskTab === 'todo'
-                ? <>没有进行中的任务，<b onClick={onNewTask}>新建一个</b></>
-                : '还没有已完成的任务'}
-            </div>
-          ) : (
-            visibleTasks.map((t) => {
-              const groupName = convTitle(t.conversationId);
-              const owner = t.assigneeId ? agents.find((a) => a.id === t.assigneeId) ?? null : null;
-              return (
-                <div key={t.id} className={`task ${t.status === 'done' ? 'done' : ''}`} onClick={() => onEditTask(t)}>
-                  <div
-                    className="cb"
-                    onClick={(e) => { e.stopPropagation(); onToggleTask(t); }}
-                    title={t.status === 'done' ? '标记为未完成' : '标记为完成'}
-                  >
-                    {t.status === 'done' ? '✓' : ''}
-                  </div>
-                  <div className="tt">{t.title}</div>
-                  <div className="meta">
-                    {owner ? (
-                      <span className="grp" title="指派给的智能体" onClick={(e) => { e.stopPropagation(); onOpenAgent(owner.id); }}>
-                        {owner.name}
-                      </span>
-                    ) : groupName ? (
-                      <span
-                        className="grp"
-                        onClick={(e) => { e.stopPropagation(); if (t.conversationId) onOpenConv(t.conversationId); }}
+            {openLeft === 'todo' ? (
+              <>
+                <div className="hp-todo-list hp-left-scroll">
+                  {todoItems.length === 0 && <div className="hp-empty">今天没有未完成的待办</div>}
+                  {todoItems.map((t) => {
+                    const high = t.priority === 'high';
+                    const tag = t.status === 'awaiting' ? '待确认' : t.status === 'doing' ? '进行中' : high ? '高优' : '待办';
+                    const tagCls = t.status === 'awaiting' ? 'orange' : t.status === 'doing' ? 'blue' : high ? 'high' : '';
+                    const meta = [t.projectTitle, t.dueDate ? `截止 ${fmtDue(t.dueDate, nowTs)}` : `${fmtAgo(t.createdAt, nowTs)}创建`].filter(Boolean).join(' · ');
+                    return (
+                      <button
+                        key={t.id}
+                        type="button"
+                        className="hp-todo-item"
+                        onClick={() => fillInput(
+                          t.status === 'awaiting'
+                            ? `帮我查看任务「${t.title}」的待确认内容并处理`
+                            : `帮我推进任务「${t.title}」，先确认当前进展并完成下一步`,
+                        )}
                       >
-                        {groupName}
-                      </span>
-                    ) : (
-                      <span className="grp none">未分配</span>
-                    )}
-                    <span className={`pri ${t.priority}`} title={t.priority === 'high' ? '高优先级' : t.priority === 'mid' ? '中优先级' : '低优先级'} />
-                    <span className="date">{taskDate(t.createdAt)}</span>
-                    <button
-                      className="del"
-                      title="删除"
-                      onClick={(e) => { e.stopPropagation(); onDeleteTask(t.id); }}
+                        <span
+                          className="hp-check"
+                          role="checkbox"
+                          aria-checked={false}
+                          onClick={(e) => { e.stopPropagation(); onToggleTask(t); bumpActivity(); }}
+                          title="标记完成"
+                        />
+                        <span className="hp-todo-main">
+                          <span className="hp-todo-title">{t.title}</span>
+                          <span className="hp-todo-meta"><span className={`hp-tag ${tagCls}`}>{tag}</span><span>{meta}</span></span>
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+                <div className="hp-panel-foot">
+                  <span>已完成 {tasks.filter((t) => t.status === 'done').length} 项</span>
+                  <button className="hp-link" onClick={onGoTasks}>任务管理 →</button>
+                </div>
+              </>
+            ) : openLeft === 'projects' ? (
+              <>
+                <div className="hp-project-list hp-left-scroll">
+                  {projectCards.length === 0 && <div className="hp-empty">暂无进行中的项目或任务</div>}
+                  {projectCards.map((p) => (
+                    <div
+                      key={p.id}
+                      className="hp-project-card"
+                      role="button"
+                      tabIndex={0}
+                      onClick={() => fillInput(p.prompt)}
+                      onKeyDown={(e) => { if (e.key === 'Enter') fillInput(p.prompt); }}
                     >
-                      ×
-                    </button>
+                      <div className="hp-pc-top">
+                        <span className="hp-pc-title">{p.title}</span>
+                        <span className={`hp-tag ${p.tagClass}`}>{p.tag}</span>
+                      </div>
+                      <div className="hp-pc-progress">
+                        <span className="hp-pc-track"><i style={{ width: `${p.progress}%` }} /></span>
+                        <span>{p.progress}%</span>
+                      </div>
+                      <div className="hp-pc-line"><span className="hp-dot" /><span><b>最近进展：</b>{p.latest}</span></div>
+                      <div className="hp-pc-line next"><span className="hp-dot" /><span><b>下一步：</b>{p.next}</span></div>
+                      <div className="hp-pc-foot">
+                        <button
+                          className="hp-agent"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            const agent = agents.find((a) => a.name === p.agentName);
+                            if (agent) onOpenAgent(agent.id);
+                          }}
+                          title={p.agentName === '未指派' ? '未指派智能体' : `打开 ${p.agentName}`}
+                        >
+                          <span className="hp-agent-av" style={{ background: `${p.agentColor}22`, border: `1px solid ${p.agentColor}88`, color: p.agentColor }}>{p.agentInitial}</span>
+                          {p.agentName}
+                        </button>
+                        <span>{p.updated ? `${p.updated}更新` : ''}</span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+                <div className="hp-panel-foot">
+                  <span>共 {projectCards.length} 个进行中</span>
+                  <button className="hp-link" onClick={onGoTasks}>任务管理 →</button>
+                </div>
+              </>
+            ) : (
+              <div className="hp-history-list hp-left-scroll">
+                {history.length === 0 && <div className="hp-empty">还没有历史会话，聊一句或拆解一个任务就会保存在这里</div>}
+                {history.map((s) => {
+                  const isActive = activeSessionId === s.id;
+                  const count = s.kind === 'chain'
+                    ? (s.chain?.steps.length ?? 0)
+                    : (s.companion?.filter((m) => m.role === 'user').length ?? 0);
+                  return (
+                    <div key={s.id} className={`hp-history-item${isActive ? ' active' : ''}`}>
+                      <button type="button" className="hp-history-main" onClick={() => { onOpenSession(s.id); setOpenLeft(null); }}>
+                        <span className={`hp-history-kind ${s.kind}`}>{s.kind === 'chain' ? '任务链' : '陪伴'}</span>
+                        <span className="hp-history-text">
+                          <b>{s.title}</b>
+                          <em>{fmtAgo(s.updatedAt, nowTs)} · {s.kind === 'chain' ? `${count} 个任务` : `${count} 轮对话`}</em>
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        className="hp-history-del"
+                        title="删除记录"
+                        onClick={(e) => { e.stopPropagation(); onDeleteSession(s.id); }}
+                      >
+                        ×
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </>
+      )}
+
+      <button
+        type="button"
+        className={`hp-duty-pill ${dutyLevel}`}
+        onClick={() => setDutyOpen(true)}
+        title="查看 AI 值班详情"
+      >
+        <span className="hp-duty-light" />
+        <span className="hp-duty-name">AI 值班</span>
+        <span className="hp-duty-state">{dutyStateText}</span>
+      </button>
+
+      <div className="hp-grid">
+        {/* 主区域：问候 + AI 任务链/关怀 */}
+        <section className="hp-col hp-center">
+          <div className={`hp-hero${chain ? ' has-chain' : ''}`}>
+            <div className="hp-date">{dateText}</div>
+            <h1>{greet}，<em>{name}</em></h1>
+            <p className="hp-hero-sub">{summary}</p>
+
+            {!chain && companion.length === 0 && !careVisible && careBubbles.length > 0 && (
+              <div className="hp-quick-tips">
+                <span className="hp-tip-label">试试</span>
+                {careBubbles.slice(0, 3).map((b) => (
+                  <button
+                    key={b.label}
+                    type="button"
+                    className="hp-tip-bubble"
+                    disabled={busy}
+                    onClick={() => sendBubble(b.prompt)}
+                  >
+                    {b.label}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {companion.length > 0 && (
+              <div className="hp-companion-card">
+                <div className="hp-companion-head">
+                  <div>
+                    <span className="hp-companion-tag">陪伴对话</span>
+                    <b>和 S-BOT 聊聊</b>
+                  </div>
+                  <button type="button" className="hp-chain-close" onClick={onDismissCompanion} title="收起对话">×</button>
+                </div>
+                <div className="hp-companion-thread">
+                  {companion.map((m) => (
+                    <div key={m.id} className={`hp-companion-msg ${m.role}`}>
+                      {m.role === 'bot' && <span className="hp-companion-av">S</span>}
+                      <div className={`hp-companion-bubble${m.role === 'bot' ? ' md-preview' : ''}`}>
+                        {m.role === 'bot' ? <Markdown text={m.text} /> : m.text}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+                {companionBubbles.length > 0 && (
+                  <div className="hp-tip-bubbles">
+                    {companionBubbles.map((b) => (
+                      <button
+                        key={b.label}
+                        type="button"
+                        className="hp-tip-bubble"
+                        disabled={busy}
+                        onClick={() => sendBubble(b.prompt)}
+                      >
+                        {b.label}
+                      </button>
+                    ))}
+                  </div>
+                )}
+                <div className="hp-companion-foot">想继续聊就直接在底部输入框说；需要我做事时会自动拆成任务链。</div>
+              </div>
+            )}
+
+            {chain && (
+              <div className="hp-chain-card">
+                <div className="hp-chain-head">
+                  <div className="hp-chain-title-wrap">
+                    <span className="hp-chain-tag">任务链</span>
+                    <b>{chain.title}</b>
+                    {chain.status === 'planning' ? (
+                      <span className="hp-chain-state planning">AI 规划中…</span>
+                    ) : chain.status === 'dispatching' ? (
+                      <span className="hp-chain-state planning">正在执行</span>
+                    ) : chain.stayTracking ? (
+                      <span className="hp-chain-state tracking">首页跟踪中 · {doneSteps}/{chain.steps.length}</span>
+                    ) : (
+                      <span className="hp-chain-state running">执行中 · {doneSteps}/{chain.steps.length}</span>
+                    )}
+                  </div>
+                  {chain.status !== 'planning' && (
+                    <button type="button" className="hp-chain-close" onClick={onDismissChain} title="收起任务链">×</button>
+                  )}
+                </div>
+
+                {chain.status === 'planning' ? (
+                  <>
+                    <p className="hp-chain-summary">正在用 AI 拆解「{compact(chain.prompt, 46)}」…</p>
+                    <div className="hp-chain-planning">
+                      <span className="hp-spinner" />
+                      正在生成可执行步骤，并按角色匹配智能体
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <p className="hp-chain-summary">{chain.summary || `已拆分为 ${chain.steps.length} 个任务并指派智能体`}</p>
+                    <div className="hp-chain-steps">
+                      {chain.steps.map((s) => {
+                        const task = tasks.find((t) => t.id === s.taskId);
+                        const state = chainStepState(s, task);
+                        const agent = s.agentId ? agentById.get(s.agentId) : null;
+                        return (
+                          <div key={s.taskId} className={`hp-chain-step ${state.key}`}>
+                            <div className="hp-chain-step-no">{state.no}</div>
+                            <div className="hp-chain-step-main">
+                              <div className="hp-chain-step-top">
+                                <b>{s.title}</b>
+                                <span className={`hp-tag ${state.cls}`}>{state.label}</span>
+                              </div>
+                              <p>{compact(s.description, 96)}</p>
+                              <div className="hp-chain-step-foot">
+                                <span className="hp-agent">
+                                  {agent ? (
+                                    <span className="hp-agent-av" style={{ background: `${agent.color}22`, border: `1px solid ${agent.color}88`, color: agent.color }}>{agent.initial}</span>
+                                  ) : (
+                                    <span className="hp-agent-av unassigned">?</span>
+                                  )}
+                                  {s.agentName}
+                                </span>
+                                {s.convId && (
+                                  <button type="button" className="hp-chain-view" onClick={() => onOpenConversation(s.convId!)}>
+                                    查看会话 →
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                    {chain.status === 'running' && (
+                      <div className="hp-chain-foot">
+                        <span>
+                          {chain.steps.some((s) => s.dispatchState === 'unassigned')
+                            ? '部分步骤未匹配到智能体，已保留为待办任务，可到智能体库或任务管理处理。'
+                            : chain.stayTracking
+                              ? `正在首页跟踪 ${chain.steps.length} 个任务（已派给 ${dispatchedAgents} 个智能体），状态会自动更新`
+                              : `已指派给 ${dispatchedAgents} 个智能体执行`}
+                        </span>
+                        <div className="hp-chain-actions">
+                          {chain.steps.some((s) => s.dispatchState === 'unassigned') && (
+                            <button type="button" className="hp-care-btn" onClick={onGoAgents}>去智能体库</button>
+                          )}
+                          {primaryConvId && (
+                            <button type="button" className="hp-care-btn primary" onClick={() => onEnterChainTracking(primaryConvId)}>
+                              进入智能体跟踪
+                            </button>
+                          )}
+                          {primaryConvId && !chain.stayTracking && (
+                            <button type="button" className="hp-care-btn ghost" onClick={onStayHomeTracking}>
+                              留在首页跟踪
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    )}
+                  </>
+                )}
+              </div>
+            )}
+
+            {agentContainers.length > 0 && (
+              <div className="hp-agent-parallel">
+                <div className="hp-agent-parallel-head">
+                  <span className="hp-parallel-title">多智能体并行</span>
+                  <span className="hp-parallel-sub">{agentContainers.length} 个智能体容器 · 点击名称进入会话，或直接在这里回复</span>
+                </div>
+                <div className="hp-agent-grid">
+                  {agentContainers.map((c) => {
+                    const agent = c.agentId ? agentById.get(c.agentId) : null;
+                    const live = runningIds.includes(c.convId) || !!agentSending[c.convId];
+                    const msgs = (agentThreads[c.convId] ?? [])
+                      .filter((m) => {
+                        if (m.authorType === 'system' || m.createdAt < chainStartedAt - 1000) return false;
+                        const hasHandoff = Array.isArray(m.parts) && (m.parts as Array<Record<string, any>>).some((p) => p && (
+                          p.type === 'handoff' || p.type === 'handoff-new' || p.type === 'handoff-received'
+                        ));
+                        return hasHandoff || String(m.text ?? '').trim().length > 0;
+                      })
+                      .slice(-16);
+                    const draft = agentDrafts[c.convId] ?? '';
+                    const sending = !!agentSending[c.convId];
+                    const displayName = agent?.name ?? c.agentName;
+                    const color = agent?.color ?? '#7b8ba6';
+                    return (
+                      <article key={c.convId} className={`hp-agent-box${live ? ' live' : ''}`}>
+                        <div
+                          className="hp-agent-box-head"
+                          role="button"
+                          tabIndex={0}
+                          title="点击打开会话窗口"
+                          onClick={() => onOpenConversation(c.convId)}
+                          onKeyDown={(e) => { if (e.key === 'Enter') onOpenConversation(c.convId); }}
+                        >
+                          <span className="hp-agent-av" style={{ background: `${color}22`, border: `1px solid ${color}88`, color }}>
+                            {agent?.initial ?? displayName.slice(0, 1)}
+                          </span>
+                          <span className="hp-agent-box-name">
+                            <b>{displayName}</b>
+                            <em>{c.steps.map((s) => s.title).join(' · ')}</em>
+                          </span>
+                          <span className={`hp-agent-box-state${live ? ' live' : ''}`}>
+                            {live ? '执行中' : msgs.length > 0 ? '已回复' : '等待回复'}
+                          </span>
+                          <span className="hp-agent-box-open">打开 ↗</span>
+                        </div>
+                        <div className="hp-agent-thread" ref={(el) => { agentThreadRefs.current[c.convId] = el; }}>
+                          {msgs.length === 0 && (
+                            <div className="hp-agent-empty">{live ? '正在处理任务，等待回复…' : '已派发任务，等待智能体回复…'}</div>
+                          )}
+                          {msgs.map((m) => {
+                            const isUser = m.authorType === 'user';
+                            const msgParts = Array.isArray(m.parts) ? (m.parts as Array<Record<string, any>>) : [];
+                            return (
+                              <div key={m.id} className={`hp-agent-msg ${isUser ? 'user' : 'bot'}`}>
+                                <span className="hp-agent-msg-who">{isUser ? '你' : (m.authorName || agent?.name || c.agentName)}</span>
+                                {String(m.text ?? '').trim() && (
+                                  <div className={`hp-agent-msg-text${isUser ? '' : ' md-preview'}`}>
+                                    {isUser ? m.text : <Markdown text={m.text} />}
+                                  </div>
+                                )}
+                                {msgParts.map((p, pi) => {
+                                  if (!p) return null;
+                                  if (p.type === 'handoff-received') {
+                                    return (
+                                      <div key={`${m.id}:${pi}`} className="hp-handoff-received">
+                                        来自 {String(p.fromName || '智能体')} 的转交{p.reason ? ` · ${String(p.reason)}` : ''}
+                                      </div>
+                                    );
+                                  }
+                                  if (p.type !== 'handoff' && p.type !== 'handoff-new') return null;
+                                  const key = `${m.id}:${pi}`;
+                                  if (handoffDone.has(key)) {
+                                    return (
+                                      <div key={key} className="hp-handoff-done">
+                                        {p.type === 'handoff' ? `已转交给「${String(p.targetName ?? '')}」` : '已处理转交建议'}
+                                      </div>
+                                    );
+                                  }
+                                  const busy = handoffBusy === key;
+                                  const candidates = Array.isArray(p.candidates) ? p.candidates as Array<Record<string, any>> : [];
+                                  return (
+                                    <div key={key} className="hp-handoff-card">
+                                      <div className="hp-handoff-title">
+                                        {p.type === 'handoff'
+                                          ? <>建议转交给 <b>{String(p.targetName ?? '智能体')}</b>{p.targetRole ? ` · ${String(p.targetRole)}` : ''}</>
+                                          : '没有合适的智能体，建议新建'}
+                                      </div>
+                                      {p.reason && <div className="hp-handoff-reason">原因：{String(p.reason)}</div>}
+                                      {p.summary && <div className="hp-handoff-summary">{String(p.summary).slice(0, 220)}</div>}
+                                      <div className="hp-handoff-actions">
+                                        {p.type === 'handoff' ? (
+                                          <button
+                                            type="button"
+                                            className="hp-care-btn primary"
+                                            disabled={busy}
+                                            onClick={() => onAcceptHandoff(m, p, undefined, key)}
+                                          >
+                                            {busy ? '转交中…' : '同意，转交 TA'}
+                                          </button>
+                                        ) : candidates.length === 0 ? (
+                                          <span className="hp-handoff-empty">没有可用候选，先到智能体页新建再试</span>
+                                        ) : (
+                                          candidates.map((cand, ci) => (
+                                            <button
+                                              key={ci}
+                                              type="button"
+                                              className="hp-care-btn primary"
+                                              disabled={busy}
+                                              onClick={() => onAcceptHandoff(m, p, cand, key)}
+                                            >
+                                              {busy ? '处理中…' : `创建并转交「${String(cand.name ?? '')}」`}
+                                            </button>
+                                          ))
+                                        )}
+                                        <button
+                                          type="button"
+                                          className="hp-care-btn ghost"
+                                          disabled={busy}
+                                          onClick={() => onDismissHandoff(key)}
+                                        >
+                                          不用了
+                                        </button>
+                                      </div>
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            );
+                          })}
+                        </div>
+                        <div className="hp-agent-compose">
+                          <input
+                            className="hp-agent-input"
+                            value={draft}
+                            disabled={sending}
+                            placeholder={sending ? `${displayName} 正在回复…` : `直接给 ${displayName} 发消息…`}
+                            onChange={(e) => setAgentDrafts((prev) => ({ ...prev, [c.convId]: e.target.value }))}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+                                e.preventDefault();
+                                void sendAgentReply(c.convId);
+                              }
+                            }}
+                          />
+                          <button
+                            type="button"
+                            className="hp-agent-send"
+                            disabled={sending || !draft.trim()}
+                            onClick={() => void sendAgentReply(c.convId)}
+                            title="发送给该智能体"
+                          >
+                            {sending ? '…' : '↑'}
+                          </button>
+                        </div>
+                      </article>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {!chain && companion.length === 0 && careVisible && carePlan && (
+              <div className="hp-care-slot">
+                <div className="hp-care-card">
+                  <div className="hp-care-avatar">S</div>
+                  <div className="hp-care-body">
+                    <div className="hp-care-head"><b>S-BOT 陪伴关怀</b><span>{carePlan.tag}</span></div>
+                    <p>{carePlan.text}</p>
+                    <div className="hp-care-actions">
+                      <button
+                        type="button"
+                        className="hp-care-btn primary"
+                        onClick={() => {
+                          if (carePlan.primaryMode === 'send') {
+                            if (carePlan.primaryPrompt) void submitText(carePlan.primaryPrompt);
+                          } else if (carePlan.primaryMode === 'fill') {
+                            if (carePlan.primaryPrompt) fillInput(carePlan.primaryPrompt);
+                          } else {
+                            dismissCare();
+                          }
+                        }}
+                      >
+                        {carePlan.primaryLabel}
+                      </button>
+                      {carePlan.secondaryLabel && carePlan.secondaryPrompt && (
+                        <button
+                          type="button"
+                          className="hp-care-btn"
+                          onClick={() => fillInput(carePlan.secondaryPrompt!)}
+                        >
+                          {carePlan.secondaryLabel}
+                        </button>
+                      )}
+                      <button type="button" className="hp-care-btn ghost" onClick={dismissCare}>稍后提醒</button>
+                    </div>
+                    {careBubbles.length > 0 && (
+                      <div className="hp-tip-bubbles">
+                        {careBubbles.slice(0, 4).map((b) => (
+                          <button
+                            key={b.label}
+                            type="button"
+                            className="hp-tip-bubble"
+                            disabled={busy}
+                            onClick={() => sendBubble(b.prompt)}
+                          >
+                            {b.label}
+                          </button>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 </div>
-              );
-            })
-          )}
-          {shownTasks.length > TASK_LIMIT && (
-            <button className={`list-more ${expanded.tasks ? 'on' : ''}`} onClick={() => toggle('tasks')}>
-              {expanded.tasks ? '收起' : `展开剩余 ${shownTasks.length - TASK_LIMIT} 个任务`}
-              <span className="chev">⌄</span>
-            </button>
-          )}
-        </div>
-
-        <div className="home-sec">
-          <h2>我的智能体</h2>
-          <span className="more" onClick={onGoAgents}>管理</span>
-        </div>
-        <div className="agent-strip">
-          {shownAgents.map((a) => (
-            <div
-              key={a.id}
-              className="acard"
-              draggable
-              onDragStart={(e) => {
-                const payload: MemberPayload = { kind: 'agent', id: a.id, name: a.name };
-                setMemberDrag(e, payload);
-                onDragMember?.(payload);
-              }}
-              onDragEnd={() => onDragMember?.(null)}
-              onClick={() => onOpenAgent(a.id)}
-            >
-              <div
-                className="av"
-                style={{ width: 30, height: 30, flexBasis: 30, fontSize: 11.5, background: `${a.color}22`, border: `2px solid ${a.color}`, color: a.color }}
-              >
-                {a.initial}
               </div>
-              <div style={{ minWidth: 0 }}>
-                <div className="nm" style={{ color: a.color }}>{a.name}</div>
-                <div className="rl">{a.role}</div>
-                {a.skills.length > 0 && <div className="sk">{a.skills.slice(0, 2).join(' · ')}</div>}
-              </div>
-            </div>
-          ))}
-        </div>
-        {agents.length > AGENT_LIMIT && (
-          <button className={`list-more ${expanded.agents ? 'on' : ''}`} onClick={() => toggle('agents')}>
-            {expanded.agents ? '收起' : `展开剩余 ${agents.length - AGENT_LIMIT} 个智能体`}
-            <span className="chev">⌄</span>
-          </button>
-        )}
+            )}
+          </div>
+        </section>
+      </div>
 
-        {humans.length > 0 && (
-          <>
-            <div className="home-sec">
-              <h2>同事</h2>
-              <span className="more" onClick={onInviteExternal}>邀请更多</span>
-            </div>
-            <div className="agent-strip">
-              {shownHumans.map((h) => (
-                <div
-                  key={h.id}
-                  className="acard human"
-                  draggable
-                  title="拖到群聊详情页，直接拉进群"
-                  onDragStart={(e) => {
-                    const payload: MemberPayload = { kind: 'human', id: h.id, name: h.name };
-                    setMemberDrag(e, payload);
-                    onDragMember?.(payload);
-                  }}
-                  onDragEnd={() => onDragMember?.(null)}
-                  onClick={onInvite}
+      {/* 底部通栏输入框：直接复用聊天输入框样式与结构 */}
+      <div className="hp-composer-dock">
+        <footer className="composer-wrap hp-chat-composer">
+          <div className="composer-box">
+            <textarea
+              ref={inputRef}
+              data-tour="home-composer"
+              value={prompt}
+              onChange={(e) => setPrompt(e.target.value)}
+              onFocus={() => { setComposerFocused(true); bumpActivity(); }}
+              onBlur={() => { if (!prompt.trim()) setComposerFocused(false); }}
+              onKeyDown={onComposerKeyDown}
+              placeholder={busy ? 'AI 正在思考…' : '一句话告诉 S-BOT 要做什么，或者聊聊今天的心情、天气…'}
+              rows={1}
+            />
+            <div className="composer-bar">
+              <div className="emoji-anchor" ref={emojiWrapRef}>
+                <button
+                  type="button"
+                  className={`tool emoji-btn${emojiOpen ? ' on' : ''}`}
+                  title="表情 / 颜文字"
+                  onClick={() => setEmojiOpen((v) => !v)}
                 >
-                  <div
-                    className="av"
-                    style={{ width: 30, height: 30, flexBasis: 30, fontSize: 11.5, background: `${h.color}22`, border: `2px solid ${h.color}`, color: h.color, position: 'relative' }}
-                  >
-                    {h.initial}
-                    {h.online && <span className="human-online" />}
+                  😀
+                </button>
+                {emojiOpen && <EmojiPicker onPick={insertEmoji} />}
+              </div>
+              <button
+                type="button"
+                className="tool"
+                title="附件（首页输入复用聊天框，进入会话后可添加附件）"
+                onClick={() => onToast('首页输入暂不发送附件；进入智能体会话后可直接拖入文件')}
+              >
+                📎
+              </button>
+              <button type="button" className="tool at" title="提及" onClick={() => insertChar('@')}>@</button>
+              <button type="button" className="tool at" title="命令" onClick={() => insertChar('/')}>/</button>
+              <div className="spacer" />
+              <button
+                type="button"
+                className="send"
+                onClick={() => void submitText()}
+                disabled={busy || !prompt.trim()}
+                title="发送（Enter）"
+              >
+                {busy ? '…' : '↑'}
+              </button>
+            </div>
+          </div>
+          <div className="hints">
+            <span><kbd>Enter</kbd> 发送 · <kbd>Shift</kbd>+<kbd>Enter</kbd> 换行 · Esc 退出输入</span>
+            <span>{busy ? 'AI 正在拆解任务链并指派智能体…' : typing ? '输入中…' : '复用聊天输入框'}</span>
+          </div>
+        </footer>
+      </div>
+
+      {/* 任务链派发完成：由用户选择进入智能体跟踪还是留在首页跟踪 */}
+      {chain?.choiceOpen && (
+        <div className="overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) onStayHomeTracking(); }}>
+          <div className="sheet hp-chain-choice-sheet">
+            <div className="sheet-head">
+              <h3>任务链已生成并派发给智能体</h3>
+              <p>「{chain.title}」已拆分为 {chain.steps.length} 个任务。接下来要进入智能体会话跟踪，还是留在首页跟踪进展？</p>
+            </div>
+            <div className="sheet-body hp-chain-choice-body">
+              {chain.steps.map((s) => (
+                <div key={s.taskId} className="hp-chain-choice-row">
+                  <span className="hp-chain-choice-no">{s.index}</span>
+                  <div>
+                    <b>{s.title}</b>
+                    <span>
+                      {s.agentName}
+                      {s.dispatchState === 'failed' ? ' · 派发失败' : s.dispatchState === 'unassigned' ? ' · 未指派' : ' · 已开始执行'}
+                    </span>
                   </div>
-                  <div style={{ minWidth: 0 }}>
-                    <div className="nm" style={{ color: h.color }}>{h.name}</div>
-                    <div className="rl">{h.role || '同事'}</div>
-                    <div className="sk human-tag">
-                      <i className={`presence-dot ${h.online ? 'on' : ''}`} />
-                      {h.simulated ? '模拟真人' : '真人'}
-                    </div>
-                  </div>
+                  {s.convId && (
+                    <button type="button" className="hp-link" onClick={() => onEnterChainTracking(s.convId)}>进入会话</button>
+                  )}
                 </div>
               ))}
             </div>
-            {humans.length > HUMAN_LIMIT && (
-              <button className={`list-more ${expanded.humans ? 'on' : ''}`} onClick={() => toggle('humans')}>
-                {expanded.humans ? '收起' : `展开剩余 ${humans.length - HUMAN_LIMIT} 位同事`}
-                <span className="chev">⌄</span>
+            <div className="sheet-foot">
+              <button className="btn" onClick={onStayHomeTracking}>继续留在首页跟踪</button>
+              <button
+                className="btn primary"
+                onClick={() => onEnterChainTracking(primaryConvId)}
+                disabled={!primaryConvId}
+              >
+                进入智能体跟踪
               </button>
-            )}
-          </>
-        )}
+            </div>
+          </div>
+        </div>
+      )}
 
-        <div className="home-sec"><h2>最近会话</h2></div>
-        <div className="recent">
-          {recentAll.length === 0 && <div className="home-empty">还没有会话</div>}
-          {shownRecent.map((c) => (
-            <div key={c.id} className="rrow" onClick={() => onOpenConv(c.id)}>
-              <div className="stack">
-                {c.members.slice(0, 2).map((m) => (
-                  <div
-                    key={m.memberId}
-                    className="av"
-                    style={{ width: 22, height: 22, flexBasis: 22, fontSize: 9.5, background: `${m.color}22`, border: `2px solid ${m.color}`, color: m.color }}
-                  >
-                    {m.initial}
+      {/* AI 值班详情弹窗 */}
+      {dutyOpen && (
+        <div className="overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) setDutyOpen(false); }}>
+          <div className="sheet hp-duty-sheet">
+            <div className="sheet-head">
+              <h3>AI 值班详情 <span className={`hp-duty-badge ${dutyLevel}`}>{dutyStateText}</span></h3>
+              <p>实时查看智能体在线情况、任务执行状态和监控异常；任务执行异常会直接展示在对应会话的对话框区域。</p>
+            </div>
+            <div className="sheet-body hp-duty-body">
+              <div className="hp-duty-section">
+                <h4>在线智能体 <span>{agents.length}</span></h4>
+                {agents.length === 0 && <div className="hp-empty">还没有智能体</div>}
+                <div className="hp-duty-agents">
+                  {agents.slice(0, 12).map((a) => (
+                    <button
+                      key={a.id}
+                      type="button"
+                      className="hp-duty-agent"
+                      onClick={() => { setDutyOpen(false); onOpenAgent(a.id); }}
+                    >
+                      <span className="hp-agent-av" style={{ background: `${a.color}22`, border: `1px solid ${a.color}88`, color: a.color }}>{a.initial}</span>
+                      <span><b>{a.name}</b><em>{a.role}</em></span>
+                    </button>
+                  ))}
+                  {agents.length > 12 && <span className="hp-duty-more">还有 {agents.length - 12} 个智能体…</span>}
+                </div>
+              </div>
+
+              <div className="hp-duty-section">
+                <h4>当前任务</h4>
+                {doingTasks.length === 0 && awaitingTasks.length === 0 && !stuckTask && (
+                  <div className="hp-alert-empty">
+                    <span className="hp-ok-dot" />
+                    <div><b>当前没有运行中的智能体任务</b><span>发布任务后会自动在这里显示执行状态</span></div>
                   </div>
-                ))}
+                )}
+                <div className="hp-duty-task-list">
+                  {doingTasks.map((t) => {
+                    const agent = t.assigneeId ? agentById.get(t.assigneeId) : null;
+                    return (
+                      <div key={t.id} className="hp-duty-task">
+                        <span className="hp-tag blue">进行中</span>
+                        <b>{t.title}</b>
+                        <span>{agent?.name ?? '智能体'}</span>
+                      </div>
+                    );
+                  })}
+                  {awaitingTasks.map((t) => {
+                    const agent = t.assigneeId ? agentById.get(t.assigneeId) : null;
+                    return (
+                      <div key={t.id} className="hp-duty-task">
+                        <span className="hp-tag orange">待确认</span>
+                        <b>{t.title}</b>
+                        <span>{agent?.name ?? '智能体'}</span>
+                      </div>
+                    );
+                  })}
+                  {stuckTask && (
+                    <div className="hp-duty-task stuck">
+                      <span className="hp-tag high">卡住</span>
+                      <b>{stuckTask.title}</b>
+                      <span>已超过 30 分钟无进展</span>
+                    </div>
+                  )}
+                </div>
               </div>
-              <div className="t">
-                <div className="n">{c.title}</div>
-                <div className="p">{c.lastMessage ? `${c.lastMessage.authorName}：${c.lastMessage.text}` : '还没有消息'}</div>
+
+              <div className="hp-duty-section">
+                <h4>监控与异常 <span>{alerts.length}</span></h4>
+                <p className="hp-duty-note">持续监控 CI 失败、接口超时、依赖 Agent 任务卡死；点击可交给 AI 处理。</p>
+                {alerts.length === 0 && (
+                  <div className="hp-alert-empty">
+                    <span className="hp-ok-dot" />
+                    <div><b>暂无异常，系统运行正常</b><span>CI、接口耗时与智能体任务均在持续监控中</span></div>
+                  </div>
+                )}
+                <div className="hp-duty-alert-list">
+                  {alerts.map((a) => (
+                    <button
+                      key={a.id}
+                      type="button"
+                      className={`hp-alert-item ${a.cls}`}
+                      onClick={() => { setDutyOpen(false); fillInput(a.prompt); }}
+                    >
+                      <div className="hp-ai-top">
+                        <span className="hp-sev">{a.sev}</span>
+                        <span className="hp-ai-title">{a.title}</span>
+                        <span className="hp-ai-time">{a.time}</span>
+                      </div>
+                      <div className="hp-ai-desc">{a.desc}</div>
+                      <div className="hp-ai-act"><span>点击填入输入框并交给 AI 处理</span><span>处理 →</span></div>
+                    </button>
+                  ))}
+                </div>
               </div>
-              <div className="time">{c.lastMessage ? fmtTime(c.lastMessage.at) : ''}</div>
             </div>
-          ))}
-          {recentAll.length > RECENT_LIMIT && (
-            <button className={`list-more ${expanded.recent ? 'on' : ''}`} onClick={() => toggle('recent')}>
-              {expanded.recent ? '收起' : `展开剩余 ${recentAll.length - RECENT_LIMIT} 个会话`}
-              <span className="chev">⌄</span>
-            </button>
-          )}
-        </div>
-
-        <div className="stats">
-          <div className="stat"><div className="v">{agents.length}</div><div className="k">智能体</div></div>
-          <div className="stat"><div className="v">{groups.length}</div><div className="k">群聊</div></div>
-          <div className="stat"><div className="v">{dms.length}</div><div className="k">单聊</div></div>
-          <div className="stat"><div className="v">{todoCount}</div><div className="k">进行中任务</div></div>
-        </div>
-
-        <div className="home-foot">
-          <div className="f-brand">
-            <div className="f-logo">S</div>
-            <div>
-              <div className="f-name">S-BOT</div>
-              <div className="f-desc">让 AI 同事和真人一起，把事做完。本地优先 · 内网私有化部署。</div>
+            <div className="sheet-foot">
+              <button className="btn" onClick={() => { setDutyOpen(false); onGoMessages(); }}>打开消息中心</button>
+              <button className="btn primary" onClick={() => setDutyOpen(false)}>关闭</button>
             </div>
           </div>
-          <div className="f-meta">
-            <div>版本 <b>v{appVersion || '—'}</b></div>
-            <div>发布于 <b>{appVersion ? '自动更新已启用' : '开发模式'}</b></div>
-            <div>Electron 45 · Node 24 · node:sqlite</div>
-          </div>
         </div>
-      </div>
+      )}
     </div>
   );
 }

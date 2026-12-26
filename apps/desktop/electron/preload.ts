@@ -64,4 +64,8 @@ contextBridge.exposeInMainWorld('sbot', {
   },
   /** 读取启动时携带的 sbot:// 深链（只返回一次） */
   consumeDeepLink: () => ipcRenderer.invoke('sbot:consume-deep-link') as Promise<string | null>,
+  /** 开机自启状态 / 开关（安装版生效） */
+  getAutoLaunch: () => ipcRenderer.invoke('sbot:auto-launch-get') as Promise<{ supported: boolean; enabled: boolean; dev?: boolean; error?: string }>,
+  setAutoLaunch: (enabled: boolean) =>
+    ipcRenderer.invoke('sbot:auto-launch-set', enabled) as Promise<{ ok: boolean; supported?: boolean; enabled?: boolean; dev?: boolean; error?: string }>,
 });

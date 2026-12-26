@@ -124,7 +124,7 @@ export interface LiveRunData {
   agentColor?: string;
   agentInitial?: string;
   text?: string;
-  tools?: Array<{ toolId: string; name: string; detail: string; status: 'running' | 'ok' | 'failed' }>;
+  tools?: Array<{ toolId: string; name: string; detail: string; status: 'running' | 'ok' | 'failed'; output?: string; durationMs?: number }>;
 }
 
 export async function fetchLiveRun(conversationId: string): Promise<LiveRunData> {
@@ -1427,6 +1427,49 @@ export async function createTask(input: {
   if (!res.ok) throw new Error('创建任务失败');
   const r = (await res.json()) as { data: Task };
   return r.data;
+}
+
+export interface TaskChainStep {
+  index: number;
+  title: string;
+  description: string;
+  priority: 'high' | 'mid' | 'low';
+  agentId: string | null;
+  agentName: string;
+  taskId: string;
+  task: Task;
+}
+
+export interface TaskChainPlan {
+  kind: 'chain';
+  id: string;
+  title: string;
+  summary: string;
+  fallback: boolean;
+  prompt: string;
+  steps: TaskChainStep[];
+}
+
+export interface CompanionChatResult {
+  kind: 'chat';
+  id: string;
+  prompt: string;
+  reply: string;
+  suggestions?: string[];
+}
+
+export type HomePromptResult = TaskChainPlan | CompanionChatResult;
+
+/** 首页一句话：AI 先判断是闲聊陪伴（直接回复）还是任务需求（拆解成任务链并创建任务） */
+export async function createTaskChain(input: { prompt: string; creatorName?: string }): Promise<HomePromptResult> {
+  const res = await apiFetch('/api/task-chains', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(input),
+  });
+  const body = (await res.json().catch(() => ({}))) as { data?: HomePromptResult; error?: string };
+  if (!res.ok || !body.data) throw new Error(body.error || `生成任务链失败（${res.status}）`);
+  return body.data;
 }
 
 /* ---------- 任务建议 & 技术组件中心 ---------- */
@@ -3829,7 +3872,7 @@ export type ChatEvent =
   | { type: 'message.delta'; id: string; delta: string }
   | { type: 'message.error'; id: string; error: string }
   | { type: 'message.end'; id: string; agentId: string; savedId: string; text: string; createdAt: number; status: string; parts?: unknown[] }
-  | { type: 'tool'; id: string; toolId: string; name?: string; detail?: string; status: 'running' | 'ok' | 'failed' }
+  | { type: 'tool'; id: string; toolId: string; name?: string; detail?: string; file?: string | null; status: 'running' | 'ok' | 'failed'; output?: string; durationMs?: number }
   | { type: 'retrieval.start'; agentId: string }
   | { type: 'retrieval.done'; agentId: string; count: number }
   | { type: 'permission.ask'; agentId: string; messageId: string; requestID: string; action: string; resources: string[] }
