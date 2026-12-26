@@ -5503,6 +5503,391 @@ function casualCompanionFallback(prompt: string): string | null {
   return null;
 }
 
+/* ---------- 首页 AI 问候 ---------- */
+
+type HomeGreetingStats = {
+  activeCount: number;
+  highCount: number;
+  projectCount: number;
+  alertsCount: number;
+  topTaskTitle: string;
+  topProjectTitle: string;
+};
+
+type HomeFestival = {
+  name: string;
+  daysUntil: number;
+  dateText: string;
+  restDays?: number;
+  statutory: boolean;
+};
+
+type HomeGreetingMoment = {
+  key: string;
+  dateText: string;
+  weekday: string;
+  timeText: string;
+  hour: number;
+  period: 'early' | 'morning' | 'noon' | 'afternoon' | 'evening' | 'late';
+  periodLabel: string;
+  festivals: HomeFestival[];
+  weekendInDays: number;
+};
+
+type HomeGreetingResult = {
+  greet: string;
+  sub: string;
+  source: 'ai' | 'fallback';
+  moment: {
+    dateText: string;
+    weekday: string;
+    period: string;
+    periodLabel: string;
+    festivals: HomeFestival[];
+  };
+};
+
+function pad2(n: number): string {
+  return String(n).padStart(2, '0');
+}
+
+function localDayKey(d: Date): string {
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+}
+
+function shortDate(d: Date): string {
+  return `${d.getMonth() + 1}月${d.getDate()}日`;
+}
+
+function lunarMonthDay(d: Date): { month: number; day: number; leap: boolean } | null {
+  try {
+    const fmt = new Intl.DateTimeFormat('zh-CN-u-ca-chinese', { month: 'numeric', day: 'numeric' });
+    const parts = fmt.formatToParts(d);
+    const monthRaw = parts.find((p) => p.type === 'month')?.value ?? '';
+    const dayRaw = parts.find((p) => p.type === 'day')?.value ?? '';
+    const month = Number(monthRaw.replace(/[^\d]/g, ''));
+    const day = Number(dayRaw.replace(/[^\d]/g, ''));
+    if (!Number.isFinite(month) || !Number.isFinite(day) || !month || !day) return null;
+    return { month, day, leap: /闰/.test(monthRaw) };
+  } catch {
+    return null;
+  }
+}
+
+const SOLAR_FESTIVALS: Array<{ month: number; day: number; name: string; statutory?: boolean }> = [
+  { month: 1, day: 1, name: '元旦', statutory: true },
+  { month: 2, day: 14, name: '情人节' },
+  { month: 3, day: 8, name: '妇女节' },
+  { month: 3, day: 12, name: '植树节' },
+  { month: 5, day: 1, name: '劳动节', statutory: true },
+  { month: 5, day: 4, name: '青年节' },
+  { month: 6, day: 1, name: '儿童节' },
+  { month: 7, day: 1, name: '建党节' },
+  { month: 8, day: 1, name: '建军节' },
+  { month: 9, day: 10, name: '教师节' },
+  { month: 10, day: 1, name: '国庆节', statutory: true },
+  { month: 12, day: 24, name: '平安夜' },
+  { month: 12, day: 25, name: '圣诞节' },
+];
+
+const LUNAR_FESTIVALS: Record<string, { name: string; statutory?: boolean }> = {
+  '1-1': { name: '春节', statutory: true },
+  '1-15': { name: '元宵节' },
+  '2-2': { name: '龙抬头' },
+  '5-5': { name: '端午节', statutory: true },
+  '7-7': { name: '七夕节' },
+  '8-15': { name: '中秋节', statutory: true },
+  '9-9': { name: '重阳节' },
+  '12-8': { name: '腊八节' },
+};
+
+function festivalsOnDate(d: Date): Array<{ name: string; statutory: boolean }> {
+  const out: Array<{ name: string; statutory: boolean }> = [];
+  const month = d.getMonth() + 1;
+  const day = d.getDate();
+  for (const f of SOLAR_FESTIVALS) {
+    if (f.month === month && f.day === day) out.push({ name: f.name, statutory: !!f.statutory });
+  }
+  const lunar = lunarMonthDay(d);
+  if (lunar && !lunar.leap) {
+    const f = LUNAR_FESTIVALS[`${lunar.month}-${lunar.day}`];
+    if (f) out.push({ name: f.name, statutory: !!f.statutory });
+  }
+  const tomorrow = new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1);
+  const lunarTomorrow = lunarMonthDay(tomorrow);
+  if (lunarTomorrow && !lunarTomorrow.leap && lunarTomorrow.month === 1 && lunarTomorrow.day === 1) {
+    out.push({ name: '除夕', statutory: true });
+  }
+  return out;
+}
+
+function statutoryRestDays(name: string, date: Date): number | undefined {
+  const wd = date.getDay();
+  // 与周末相连时按 3 天小长假估算；具体以官方放假通知为准
+  const weekendBridge = wd === 5 || wd === 1 || wd === 0 || wd === 6 ? 3 : 1;
+  switch (name) {
+    case '元旦': return weekendBridge;
+    case '春节':
+    case '除夕': return 8;
+    case '清明节': return wd === 1 || wd === 5 ? 3 : 1;
+    case '劳动节': return 5;
+    case '端午节':
+    case '中秋节': return weekendBridge;
+    case '国庆节': return 7;
+    default: return undefined;
+  }
+}
+
+function buildHomeGreetingMoment(now: Date): HomeGreetingMoment {
+  const hour = now.getHours();
+  let period: HomeGreetingMoment['period'];
+  let periodLabel: string;
+  if (hour >= 5 && hour < 9) { period = 'early'; periodLabel = '早上'; }
+  else if (hour >= 9 && hour < 12) { period = 'morning'; periodLabel = '上午'; }
+  else if (hour >= 12 && hour < 14) { period = 'noon'; periodLabel = '中午'; }
+  else if (hour >= 14 && hour < 18) { period = 'afternoon'; periodLabel = '下午'; }
+  else if (hour >= 18 && hour < 23) { period = 'evening'; periodLabel = '晚上'; }
+  else { period = 'late'; periodLabel = '深夜'; }
+
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const festivals: HomeFestival[] = [];
+  for (let i = 0; i <= 30 && festivals.length < 4; i++) {
+    const d = new Date(today);
+    d.setDate(d.getDate() + i);
+    for (const f of festivalsOnDate(d)) {
+      festivals.push({
+        name: f.name,
+        daysUntil: i,
+        dateText: shortDate(d),
+        restDays: f.statutory ? statutoryRestDays(f.name, d) : undefined,
+        statutory: f.statutory,
+      });
+      if (festivals.length >= 4) break;
+    }
+  }
+
+  const weekday = now.toLocaleDateString('zh-CN', { weekday: 'long' });
+  const timeText = now.toLocaleString('zh-CN', {
+    hour12: false,
+    year: 'numeric',
+    month: 'long',
+    day: 'numeric',
+    weekday: 'long',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+  const weekdayIdx = now.getDay();
+  const weekendInDays = weekdayIdx === 6 || weekdayIdx === 0 ? 0 : 6 - weekdayIdx;
+  return {
+    key: `${localDayKey(now)}|${period}`,
+    dateText: `${now.getFullYear()}年${now.getMonth() + 1}月${now.getDate()}日 ${weekday}`,
+    weekday,
+    timeText,
+    hour,
+    period,
+    periodLabel,
+    festivals,
+    weekendInDays,
+  };
+}
+
+function homeFestivalSentence(f: HomeFestival): string {
+  const rest = f.restDays && f.restDays >= 2 ? `，预计可以连休 ${f.restDays} 天` : '';
+  if (f.daysUntil <= 0) return `今天就是${f.name}${rest}，好好享受这份节日气氛吧。`;
+  if (f.daysUntil === 1) return `明天就是${f.name}${rest}，提前期待一下。`;
+  return `再过 ${f.daysUntil} 天就是${f.name}${rest}，可以提前期待一下。`;
+}
+
+function homeStatsSentence(stats: HomeGreetingStats): string {
+  const parts: string[] = [];
+  if (stats.activeCount > 0) parts.push(`${stats.activeCount} 件待办${stats.highCount > 0 ? `（${stats.highCount} 件高优）` : ''}`);
+  if (stats.projectCount > 0) parts.push(`${stats.projectCount} 个项目在推进`);
+  if (stats.alertsCount > 0) parts.push(`${stats.alertsCount} 条异常需要关注`);
+  if (!parts.length) return '今天暂时没有待办，按自己的节奏来就好。';
+  return `目前还有 ${parts.join('、')}。`;
+}
+
+function buildHomeGreetingFallback(name: string, stats: HomeGreetingStats, moment: HomeGreetingMoment): HomeGreetingResult {
+  const greetMap: Record<HomeGreetingMoment['period'], string> = {
+    early: '早上好',
+    morning: '上午好',
+    noon: '中午好',
+    afternoon: '下午好',
+    evening: '晚上好',
+    late: '夜深了',
+  };
+  const greet = greetMap[moment.period];
+  const festival = moment.festivals.find((f) => f.daysUntil <= 15);
+  const festivalText = festival ? homeFestivalSentence(festival) : '';
+  let sub = '';
+  if (moment.period === 'early') {
+    sub = '新的一天开始啦！先喝口水、吃个早饭，挑最重要的一件事先拿下，今天也会是元气满满、收获满满的一天。';
+    sub += `${festivalText}${homeStatsSentence(stats)}`;
+  } else if (moment.period === 'morning') {
+    sub = '上午正是专注的好时候，先做好眼前最关键的一件事就已经很棒了，其他的我们一件一件来。';
+    sub += `${festivalText}${homeStatsSentence(stats)}`;
+  } else if (moment.period === 'noon') {
+    sub = '忙了一上午，先放下手头的事，吃顿热乎、荤素搭配的午饭，再午休一会儿；节奏稳住比硬撑更重要。';
+    sub += `${festivalText}${homeStatsSentence(stats)}`;
+  } else if (moment.period === 'afternoon') {
+    sub = '下午不用太赶，先把最要紧的一件事往前推一点，就是在稳稳前进，今天辛苦了。';
+    sub += `${festivalText}${homeStatsSentence(stats)}`;
+  } else if (moment.period === 'evening') {
+    sub = '今天已经做了很多，先肯定一下自己；忙完记得好好吃顿晚饭、放松一下，剩下的事明天再继续也来得及。';
+    sub += `${festivalText}${homeStatsSentence(stats)}`;
+  } else {
+    sub = '夜深了，今天辛苦了。先把手头的事放一放，好好睡一觉，明天我陪你继续。';
+    sub += festivalText;
+    if (stats.activeCount > 0) sub += `还有 ${stats.activeCount} 件待办不着急，我们明天一件件来。`;
+  }
+  return {
+    greet,
+    sub,
+    source: 'fallback',
+    moment: {
+      dateText: moment.dateText,
+      weekday: moment.weekday,
+      period: moment.period,
+      periodLabel: moment.periodLabel,
+      festivals: moment.festivals,
+    },
+  };
+}
+
+function cleanHomeGreetingText(raw: string): string {
+  return String(raw ?? '')
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/[\r\n\t]+/g, ' ')
+    .replace(/^[\s"'“”‘’`]+|[\s"'“”‘’`]+$/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function cleanHomeGreetingPrefix(raw: string, name: string): string {
+  let s = cleanHomeGreetingText(raw).replace(/[，,。.!！~～]+$/g, '').trim();
+  if (name && name !== '同事' && s.includes(name)) {
+    const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    s = s.replace(new RegExp(`[，,、\\s]*${escaped}.*$`), '').trim();
+  }
+  return s.slice(0, 14).trim();
+}
+
+function cleanHomeGreetingSub(raw: string): string {
+  let s = cleanHomeGreetingText(raw);
+  if ((s.startsWith('“') && s.endsWith('”')) || (s.startsWith('"') && s.endsWith('"'))) {
+    s = s.slice(1, -1).trim();
+  }
+  return s.slice(0, 220);
+}
+
+const HOME_GREETING_PROMPT = `你是 S-BOT 首页的问候与陪伴助手，要结合时间、节日和任务状态，给用户一句有正向激励的问候和提醒。
+
+只输出一个 JSON 对象，不要 Markdown 代码块或任何多余文字：
+{"greet":"问候前缀","sub":"副标题"}
+
+规则：
+1. greet：2~8 个汉字，只写问候语，不要包含用户名，例如“早上好”“上午好”“中午好”“下午好”“晚上好”“夜深了”。必须贴合时段：
+   - 早上（5:00-9:00）：元气满满、积极打气（鸡血类），鼓励开启新一天；
+   - 上午（9:00-12:00）：专注、鼓劲、肯定节奏；
+   - 中午（12:00-14:00）：结合任务节奏，提醒好好吃饭、午休，可给一句吃什么更舒服的建议（不虚构外卖/餐厅）；
+   - 下午（14:00-18:00）：稳住节奏、正向鼓励，别太赶；
+   - 晚上（18:00-23:00）：肯定今天的付出，提醒吃晚饭、放松；
+   - 深夜（23:00-5:00）：温柔劝休息、别熬夜，不要催任务。
+2. sub：1~2 句，50~95 个汉字，温暖、具体、有正向激励，可带最多 1 个 emoji，不要换行，不要用引号包住整句。
+3. 节日：只能使用 <facts> 中 festivals 提供的节日、daysUntil 和 restDays。若有 daysUntil <= 15 的节日，自然提一句“再过 N 天就是 XX，预计可以连休 X 天左右”；restDays 为 1 或未提供时可以不提假期天数；措辞可用“预计/左右”。不要编造任何未提供的节日、公历日期或放假安排；若没有临近节日，不要硬提。
+4. 任务：结合 stats 轻轻带一句任务节奏（有任务时鼓励一件件推进，没任务时鼓励放松），不要机械罗列所有数字，不要虚构任务内容。
+5. 不要编造天气、日程、新闻或用户个人信息。若 name 为空或“同事”，可用“你”或不带称呼。
+6. 用中文，语气自然、像可靠又体贴的同事，不要油腻、不要说教。`;
+
+const homeGreetingCache = new Map<string, { at: number; data: HomeGreetingResult }>();
+
+app.post('/api/home-greeting', async (c) => {
+  const b = await c.req.json().catch(() => ({} as any));
+  const name = String(b?.name ?? '').trim().slice(0, 20) || '同事';
+  const rawNow = Number(b?.now);
+  const clientNow = Number.isFinite(rawNow) ? new Date(rawNow) : new Date();
+  const safeNow = Number.isFinite(clientNow.getTime()) && clientNow.getFullYear() >= 2020 && clientNow.getFullYear() <= 2100
+    ? clientNow
+    : new Date();
+  const rawStats = (b?.stats ?? {}) as Record<string, unknown>;
+  const clampCount = (v: unknown) => Math.max(0, Math.min(999, Math.round(Number(v) || 0)));
+  const stats: HomeGreetingStats = {
+    activeCount: clampCount(rawStats.activeCount),
+    highCount: clampCount(rawStats.highCount),
+    projectCount: clampCount(rawStats.projectCount),
+    alertsCount: clampCount(rawStats.alertsCount),
+    topTaskTitle: String(rawStats.topTaskTitle ?? '').trim().slice(0, 60),
+    topProjectTitle: String(rawStats.topProjectTitle ?? '').trim().slice(0, 60),
+  };
+
+  const moment = buildHomeGreetingMoment(safeNow);
+  const fallback = buildHomeGreetingFallback(name, stats, moment);
+  const model = getDefaultModel();
+  const modelKey = model ? `${model.id}:${model.model}:${model.baseUrl}` : 'none';
+  const cacheKey = `${moment.key}|${name}|${stats.activeCount}|${stats.highCount}|${stats.projectCount}|${stats.alertsCount}|${stats.topTaskTitle}|${modelKey}`;
+  const cached = homeGreetingCache.get(cacheKey);
+  if (cached && Date.now() - cached.at < (cached.data.source === 'ai' ? 30 * 60 * 1000 : 60 * 1000)) {
+    return c.json({ data: cached.data });
+  }
+
+  let result: HomeGreetingResult = fallback;
+  if (model) {
+    try {
+      const facts = {
+        name,
+        dateText: moment.dateText,
+        weekday: moment.weekday,
+        timeText: moment.timeText,
+        hour: moment.hour,
+        period: moment.period,
+        periodLabel: moment.periodLabel,
+        weekendInDays: moment.weekendInDays,
+        festivals: moment.festivals.slice(0, 4),
+        stats,
+      };
+      const reply = await coachReply(
+        HOME_GREETING_PROMPT,
+        [{ role: 'user', content: `<facts>${JSON.stringify(facts)}</facts>` }],
+        { temperature: 0.85, maxTokens: 320, model },
+      );
+      const match = String(reply ?? '').match(/\{[\s\S]*\}/);
+      if (match) {
+        const json = JSON.parse(match[0]) as Record<string, unknown>;
+        const greet = cleanHomeGreetingPrefix(String(json.greet ?? json.greeting ?? ''), name);
+        const sub = cleanHomeGreetingSub(String(json.sub ?? json.subtitle ?? ''));
+        if (greet && sub) {
+          result = {
+            greet,
+            sub,
+            source: 'ai',
+            moment: {
+              dateText: moment.dateText,
+              weekday: moment.weekday,
+              period: moment.period,
+              periodLabel: moment.periodLabel,
+              festivals: moment.festivals,
+            },
+          };
+        }
+      }
+    } catch (e) {
+      console.warn('[home-greeting] AI 生成失败，使用兜底问候：', String((e as Error)?.message ?? e));
+    }
+  }
+
+  homeGreetingCache.set(cacheKey, { at: Date.now(), data: result });
+  if (homeGreetingCache.size > 60) {
+    for (const [k, v] of homeGreetingCache) {
+      if (Date.now() - v.at > 30 * 60 * 1000) homeGreetingCache.delete(k);
+    }
+    if (homeGreetingCache.size > 80) {
+      const first = homeGreetingCache.keys().next().value;
+      if (first) homeGreetingCache.delete(first);
+    }
+  }
+  return c.json({ data: result });
+});
+
 app.post('/api/task-chains', async (c) => {
   const b = await c.req.json().catch(() => ({} as any));
   const prompt = String(b?.prompt ?? '').trim();

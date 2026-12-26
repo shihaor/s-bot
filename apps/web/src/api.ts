@@ -1472,6 +1472,53 @@ export async function createTaskChain(input: { prompt: string; creatorName?: str
   return body.data;
 }
 
+/* ---------- 首页 AI 问候 ---------- */
+
+export interface HomeGreetingFestival {
+  name: string;
+  daysUntil: number;
+  dateText: string;
+  restDays?: number;
+  statutory?: boolean;
+}
+
+export interface HomeGreetingResult {
+  greet: string;
+  sub: string;
+  source: 'ai' | 'fallback';
+  moment: {
+    dateText: string;
+    weekday: string;
+    period: string;
+    periodLabel: string;
+    festivals: HomeGreetingFestival[];
+  };
+}
+
+export interface HomeGreetingStats {
+  activeCount: number;
+  highCount: number;
+  projectCount: number;
+  alertsCount: number;
+  topTaskTitle: string;
+  topProjectTitle: string;
+}
+
+export async function fetchHomeGreeting(input: {
+  name: string;
+  now: number;
+  stats: HomeGreetingStats;
+}): Promise<HomeGreetingResult> {
+  const res = await apiFetch('/api/home-greeting', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(input),
+  });
+  const body = (await res.json().catch(() => ({}))) as { data?: HomeGreetingResult; error?: string };
+  if (!res.ok || !body.data) throw new Error(body.error || `生成首页问候失败（${res.status}）`);
+  return body.data;
+}
+
 /* ---------- 任务建议 & 技术组件中心 ---------- */
 
 export interface TaskSuggestion {

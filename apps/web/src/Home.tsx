@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Agent, Conversation, Message, Task } from '@sbot/shared';
-import { fetchMessageCenter, fetchMessages, type UnifiedMessage } from './api';
+import { fetchHomeGreeting, fetchMessageCenter, fetchMessages, type HomeGreetingResult, type UnifiedMessage } from './api';
 import { EmojiPicker } from './EmojiPicker';
 import { Markdown } from './markdown';
 
@@ -13,8 +13,20 @@ export interface HomeChainStepView {
   agentId: string | null;
   agentName: string;
   convId?: string | null;
-  dispatchState: 'pending' | 'dispatching' | 'dispatched' | 'failed' | 'unassigned';
+  dispatchState:
+    | 'pending'
+    | 'dispatching'
+    | 'dispatched'
+    | 'paused'
+    | 'done'
+    | 'failed'
+    | 'blocked'
+    | 'unassigned';
   error?: string;
+  /** 本步骤执行完成后的输出（会作为前序步骤结果传给下一步） */
+  result?: string;
+  startedAt?: number;
+  endedAt?: number;
 }
 
 export interface HomeChainView {
@@ -23,6 +35,8 @@ export interface HomeChainView {
   summary: string;
   prompt: string;
   fallback?: boolean;
+  /** 按步骤顺序执行：上一步完成并把输出传给下一步 */
+  sequential?: boolean;
   status: 'planning' | 'dispatching' | 'running';
   steps: HomeChainStepView[];
   choiceOpen: boolean;
@@ -65,6 +79,7 @@ interface Props {
   onNewSession: () => void;
   onDismissCompanion: () => void;
   onSubmitPrompt: (text: string) => Promise<void>;
+  onResumeChain?: () => void;
   onEnterChainTracking: (convId?: string | null) => void;
   onStayHomeTracking: () => void;
   onDismissChain: () => void;
@@ -116,10 +131,54 @@ const IDLE_MS = 10_000;
 const STALL_MS = 30 * 60 * 1000;
 
 function greetingFor(hour: number): string {
-  if (hour >= 5 && hour < 12) return '上午好';
-  if (hour >= 12 && hour < 18) return '下午好';
+  if (hour >= 5 && hour < 9) return '早上好';
+  if (hour >= 9 && hour < 12) return '上午好';
+  if (hour >= 12 && hour < 14) return '中午好';
+  if (hour >= 14 && hour < 18) return '下午好';
   if (hour >= 18 && hour < 23) return '晚上好';
   return '夜深了';
+}
+
+const HOME_GREETING_CACHE_KEY = 'sbot.homeGreeting.v1';
+
+function homeGreetingBucket(hour: number): string {
+  if (hour >= 5 && hour < 9) return 'early';
+  if (hour >= 9 && hour < 12) return 'morning';
+  if (hour >= 12 && hour < 14) return 'noon';
+  if (hour >= 14 && hour < 18) return 'afternoon';
+  if (hour >= 18 && hour < 23) return 'evening';
+  return 'late';
+}
+
+function readCachedHomeGreeting(key: string): HomeGreetingResult | null {
+  try {
+    const raw = localStorage.getItem(HOME_GREETING_CACHE_KEY);
+    if (!raw) return null;
+    const map = JSON.parse(raw) as Record<string, { at: number; data: HomeGreetingResult }>;
+    const hit = map?.[key];
+    if (!hit?.data?.greet || !hit?.data?.sub) return null;
+    if (Date.now() - hit.at > 12 * 3600 * 1000) return null;
+    return hit.data;
+  } catch {
+    return null;
+  }
+}
+
+function writeCachedHomeGreeting(key: string, data: HomeGreetingResult): void {
+  try {
+    const raw = localStorage.getItem(HOME_GREETING_CACHE_KEY);
+    const old = raw ? JSON.parse(raw) as Record<string, { at: number; data: HomeGreetingResult }> : {};
+    const now = Date.now();
+    const next: Record<string, { at: number; data: HomeGreetingResult }> = {};
+    for (const [k, v] of Object.entries(old ?? {})) {
+      if (k === key || (v && now - v.at <= 12 * 3600 * 1000)) next[k] = v;
+    }
+    next[key] = { at: now, data };
+    const entries = Object.entries(next).sort((a, b) => b[1].at - a[1].at).slice(0, 12);
+    localStorage.setItem(HOME_GREETING_CACHE_KEY, JSON.stringify(Object.fromEntries(entries)));
+  } catch {
+    /* localStorage 不可用时忽略缓存 */
+  }
 }
 
 function fmtClock(ts: number): string {
@@ -279,14 +338,32 @@ function buildCarePlan(seq: number, hour: number, ctx: CareContext): CarePlan {
   return humane[(seq + Math.floor(hour / 3)) % humane.length] ?? humane[0]!;
 }
 
+function chainStepStatusText(s: HomeChainStepView): string {
+  switch (s.dispatchState) {
+    case 'unassigned': return '未指派';
+    case 'dispatching': return '准备中';
+    case 'dispatched': return '执行中';
+    case 'paused': return '等待确认';
+    case 'done': return '已完成';
+    case 'failed': return '执行失败';
+    case 'blocked': return '未执行';
+    default: return '排队中';
+  }
+}
+
 function chainStepState(s: HomeChainStepView, task?: Task): { key: string; label: string; cls: string; no: string } {
-  if (s.dispatchState === 'dispatching') return { key: 'dispatching', label: '派发中', cls: 'blue', no: String(s.index) };
-  if (s.dispatchState === 'failed') return { key: 'failed', label: '派发失败', cls: 'high', no: '!' };
   if (s.dispatchState === 'unassigned' || !s.agentId) return { key: 'unassigned', label: '未指派', cls: '', no: String(s.index) };
+  if (s.dispatchState === 'done') return { key: 'done', label: '已完成', cls: 'green', no: '✓' };
+  if (s.dispatchState === 'failed') return { key: 'failed', label: '执行失败', cls: 'high', no: '!' };
+  if (s.dispatchState === 'blocked') return { key: 'blocked', label: '未执行', cls: 'orange', no: '–' };
+  if (s.dispatchState === 'paused') return { key: 'paused', label: '等待确认', cls: 'orange', no: String(s.index) };
+  if (s.dispatchState === 'dispatching') return { key: 'dispatching', label: '准备中', cls: 'blue', no: String(s.index) };
+  if (s.dispatchState === 'dispatched') return { key: 'doing', label: '执行中', cls: 'blue', no: String(s.index) };
+  if (s.dispatchState === 'pending') return { key: 'pending', label: '排队中', cls: '', no: String(s.index) };
   const st = task?.status ?? 'todo';
   if (st === 'done') return { key: 'done', label: '已完成', cls: 'green', no: '✓' };
   if (st === 'awaiting') return { key: 'awaiting', label: '待确认', cls: 'orange', no: String(s.index) };
-  if (st === 'doing' || s.dispatchState === 'dispatched') return { key: 'doing', label: '执行中', cls: 'blue', no: String(s.index) };
+  if (st === 'doing') return { key: 'doing', label: '执行中', cls: 'blue', no: String(s.index) };
   return { key: 'pending', label: '待执行', cls: '', no: String(s.index) };
 }
 
@@ -307,6 +384,7 @@ export default function Home({
   onNewSession,
   onDismissCompanion,
   onSubmitPrompt,
+  onResumeChain,
   onEnterChainTracking,
   onStayHomeTracking,
   onDismissChain,
@@ -331,6 +409,7 @@ export default function Home({
   const [gitlabMessages, setGitlabMessages] = useState<UnifiedMessage[]>([]);
   const [careVisible, setCareVisible] = useState(false);
   const [carePlan, setCarePlan] = useState<CarePlan | null>(null);
+  const [aiGreeting, setAiGreeting] = useState<HomeGreetingResult | null>(null);
   const [dutyOpen, setDutyOpen] = useState(false);
   const [openLeft, setOpenLeft] = useState<'todo' | 'projects' | 'history' | null>(null);
   const [emojiOpen, setEmojiOpen] = useState(false);
@@ -626,6 +705,7 @@ export default function Home({
   const dutyStateText = dutyLevel === 'red' ? '异常' : dutyLevel === 'yellow' ? '需关注' : '正常';
 
   const attentionCount = alerts.length;
+  const highActiveCount = activeTasks.filter((t) => t.priority === 'high').length;
   const summary = `今天有 ${activeTasks.length} 件待办、${projectCards.length} 个项目推进中、${attentionCount} 条异常需要关注。`;
 
   function fillInput(text: string) {
@@ -761,8 +841,51 @@ export default function Home({
 
   const dateText = now.toLocaleDateString('zh-CN', { year: 'numeric', month: 'long', day: 'numeric', weekday: 'long' });
 
+  // 首页 AI 问候：按日期 + 时段 + 任务概况缓存，先展示本地兜底再平滑替换为 AI 文案
+  const greetingPeriod = homeGreetingBucket(hour);
+  const greetingKey = `${now.getFullYear()}-${now.getMonth() + 1}-${now.getDate()}|${greetingPeriod}|${name}|${activeTasks.length}|${highActiveCount}|${projectCards.length}|${alerts.length}`;
+  useEffect(() => {
+    let cancelled = false;
+    const cached = readCachedHomeGreeting(greetingKey);
+    if (cached) {
+      setAiGreeting(cached);
+      return;
+    }
+    setAiGreeting(null);
+    const timer = window.setTimeout(() => {
+      void fetchHomeGreeting({
+        name,
+        now: Date.now(),
+        stats: {
+          activeCount: activeTasks.length,
+          highCount: highActiveCount,
+          projectCount: projectCards.length,
+          alertsCount: alerts.length,
+          topTaskTitle: activeTasks[0]?.title ?? '',
+          topProjectTitle: projectCards[0]?.title ?? '',
+        },
+      })
+        .then((res) => {
+          if (cancelled) return;
+          setAiGreeting(res);
+          writeCachedHomeGreeting(greetingKey, res);
+        })
+        .catch(() => {
+          /* 接口不可用时保留本地兜底问候 */
+        });
+    }, 120);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [greetingKey]);
+
+  const heroGreet = aiGreeting?.greet || greet;
+  const heroSub = aiGreeting?.sub || summary;
+  const heroFestival = aiGreeting?.moment?.festivals?.find((f) => f.daysUntil <= 15);
+
   // 结合近期任务数量/优先级/异常生成可点击气泡；AI 也会收到同样的上下文
-  const highActiveCount = activeTasks.filter((t) => t.priority === 'high').length;
   const careBubbles: Array<{ label: string; prompt: string }> = [];
   if (activeTasks.length > 0) {
     careBubbles.push({
@@ -786,7 +909,14 @@ export default function Home({
   const primaryConvId = chain?.steps.find((s) => s.convId)?.convId ?? null;
   const chainStartedAt = chain?.createdAt ?? 0;
   const dispatchedAgents = chain ? new Set(chain.steps.filter((s) => s.convId).map((s) => s.agentName)).size : 0;
-  const doneSteps = chain ? chain.steps.filter((s) => tasks.find((t) => t.id === s.taskId)?.status === 'done').length : 0;
+  const doneSteps = chain
+    ? chain.steps.filter((s) => s.dispatchState === 'done' || tasks.find((t) => t.id === s.taskId)?.status === 'done').length
+    : 0;
+  const chainActive = !!chain && chain.steps.some((s) => s.dispatchState === 'dispatching' || s.dispatchState === 'dispatched' || s.dispatchState === 'paused');
+  const chainAllSettled = !!chain && chain.status !== 'planning' && !chainActive && !chain.steps.some((s) => s.dispatchState === 'pending');
+  const chainStopped = !!chain && chain.steps.some((s) => s.dispatchState === 'failed' || s.dispatchState === 'blocked');
+  const chainResumable = !!chain && chain.status !== 'planning' && !chainActive
+    && chain.steps.some((s) => s.dispatchState === 'pending' || s.dispatchState === 'failed' || s.dispatchState === 'blocked');
   const todoLevel: 'green' | 'yellow' | 'red' = activeTasks.some((t) => (t.dueDate != null && t.dueDate < nowTs) || isStalled(t))
     ? 'red'
     : activeTasks.some((t) => t.priority === 'high' || t.status === 'awaiting')
@@ -1002,9 +1132,18 @@ export default function Home({
         {/* 主区域：问候 + AI 任务链/关怀 */}
         <section className="hp-col hp-center">
           <div className={`hp-hero${chain ? ' has-chain' : ''}`}>
-            <div className="hp-date">{dateText}</div>
-            <h1>{greet}，<em>{name}</em></h1>
-            <p className="hp-hero-sub">{summary}</p>
+            <div className="hp-date">
+              <span>{dateText}</span>
+              {aiGreeting?.source === 'ai' && <span className="hp-ai-tag" title="结合当前时间、节日和任务概况由 AI 生成">✦ AI 问候</span>}
+              {heroFestival && (
+                <span className="hp-festival-tag">
+                  {heroFestival.daysUntil <= 0 ? `今天${heroFestival.name}` : `距${heroFestival.name} ${heroFestival.daysUntil} 天`}
+                  {heroFestival.restDays && heroFestival.restDays >= 2 ? ` · 预计连休 ${heroFestival.restDays} 天` : ''}
+                </span>
+              )}
+            </div>
+            <h1>{heroGreet}，<em>{name}</em></h1>
+            <p className="hp-hero-sub">{heroSub}</p>
 
             {!chain && companion.length === 0 && !careVisible && careBubbles.length > 0 && (
               <div className="hp-quick-tips">
@@ -1069,8 +1208,12 @@ export default function Home({
                     <b>{chain.title}</b>
                     {chain.status === 'planning' ? (
                       <span className="hp-chain-state planning">AI 规划中…</span>
-                    ) : chain.status === 'dispatching' ? (
-                      <span className="hp-chain-state planning">正在执行</span>
+                    ) : chain.steps.some((s) => s.dispatchState === 'dispatching' || s.dispatchState === 'dispatched' || s.dispatchState === 'paused') ? (
+                      <span className="hp-chain-state planning">顺序执行中 · {doneSteps}/{chain.steps.length}</span>
+                    ) : chainAllSettled && !chainStopped ? (
+                      <span className="hp-chain-state running">已完成 · {doneSteps}/{chain.steps.length}</span>
+                    ) : chainStopped ? (
+                      <span className="hp-chain-state planning">已暂停 · {doneSteps}/{chain.steps.length}</span>
                     ) : chain.stayTracking ? (
                       <span className="hp-chain-state tracking">首页跟踪中 · {doneSteps}/{chain.steps.length}</span>
                     ) : (
@@ -1092,7 +1235,10 @@ export default function Home({
                   </>
                 ) : (
                   <>
-                    <p className="hp-chain-summary">{chain.summary || `已拆分为 ${chain.steps.length} 个任务并指派智能体`}</p>
+                    <p className="hp-chain-summary">
+                      {chain.summary || `已拆分为 ${chain.steps.length} 个任务并指派智能体`}
+                      {chain.sequential ? ' · 按步骤顺序执行，前一步的结果会自动传给下一步' : ''}
+                    </p>
                     <div className="hp-chain-steps">
                       {chain.steps.map((s) => {
                         const task = tasks.find((t) => t.id === s.taskId);
@@ -1107,6 +1253,14 @@ export default function Home({
                                 <span className={`hp-tag ${state.cls}`}>{state.label}</span>
                               </div>
                               <p>{compact(s.description, 96)}</p>
+                              {s.error && (
+                                <p className="hp-chain-step-error">{compact(s.error, 120)}</p>
+                              )}
+                              {s.result && (
+                                <p className="hp-chain-step-result" title={s.result}>
+                                  输出：{compact(s.result.replace(/\s+/g, ' '), 96)}
+                                </p>
+                              )}
                               <div className="hp-chain-step-foot">
                                 <span className="hp-agent">
                                   {agent ? (
@@ -1132,11 +1286,22 @@ export default function Home({
                         <span>
                           {chain.steps.some((s) => s.dispatchState === 'unassigned')
                             ? '部分步骤未匹配到智能体，已保留为待办任务，可到智能体库或任务管理处理。'
-                            : chain.stayTracking
-                              ? `正在首页跟踪 ${chain.steps.length} 个任务（已派给 ${dispatchedAgents} 个智能体），状态会自动更新`
-                              : `已指派给 ${dispatchedAgents} 个智能体执行`}
+                            : chain.steps.some((s) => s.dispatchState === 'blocked')
+                              ? `前序步骤失败，后续 ${chain.steps.filter((s) => s.dispatchState === 'blocked').length} 个步骤已暂停；可重试未完成步骤。`
+                              : chain.steps.some((s) => s.dispatchState === 'failed')
+                                ? '有步骤执行失败，后续步骤已暂停；可重试未完成步骤。'
+                                : chainAllSettled && !chainStopped
+                                  ? `任务链已按顺序执行完成：${doneSteps}/${chain.steps.length} 个步骤已完成`
+                                  : chain.stayTracking
+                                    ? `正在首页跟踪 ${chain.steps.length} 个任务（按步骤顺序执行，已派给 ${dispatchedAgents} 个智能体），状态会自动更新`
+                                    : `已指派给 ${dispatchedAgents} 个智能体按顺序执行`}
                         </span>
                         <div className="hp-chain-actions">
+                          {chainResumable && onResumeChain && (
+                            <button type="button" className="hp-care-btn primary" onClick={onResumeChain}>
+                              {chain.steps.some((s) => s.dispatchState === 'failed') ? '重试未完成步骤' : '继续执行'}
+                            </button>
+                          )}
                           {chain.steps.some((s) => s.dispatchState === 'unassigned') && (
                             <button type="button" className="hp-care-btn" onClick={onGoAgents}>去智能体库</button>
                           )}
@@ -1437,8 +1602,8 @@ export default function Home({
         <div className="overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) onStayHomeTracking(); }}>
           <div className="sheet hp-chain-choice-sheet">
             <div className="sheet-head">
-              <h3>任务链已生成并派发给智能体</h3>
-              <p>「{chain.title}」已拆分为 {chain.steps.length} 个任务。接下来要进入智能体会话跟踪，还是留在首页跟踪进展？</p>
+              <h3>任务链已开始按顺序执行</h3>
+              <p>「{chain.title}」已拆分为 {chain.steps.length} 个任务，会按步骤依次执行并把上一步结果自动传给下一步。接下来要进入智能体会话跟踪，还是留在首页跟踪进展？</p>
             </div>
             <div className="sheet-body hp-chain-choice-body">
               {chain.steps.map((s) => (
@@ -1448,7 +1613,8 @@ export default function Home({
                     <b>{s.title}</b>
                     <span>
                       {s.agentName}
-                      {s.dispatchState === 'failed' ? ' · 派发失败' : s.dispatchState === 'unassigned' ? ' · 未指派' : ' · 已开始执行'}
+                      {' · '}
+                      {chainStepStatusText(s)}
                     </span>
                   </div>
                   {s.convId && (

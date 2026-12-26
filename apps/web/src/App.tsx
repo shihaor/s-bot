@@ -124,6 +124,59 @@ const EfficiencyCenterPage = lazy(() => import('./EfficiencyCenterPage'));
 type RailItemId = 'chat' | 'agents' | 'skills' | 'models' | 'servers' | 'network' | 'cloud' | 'gitlab' | 'work' | 'tasks' | 'efficiency' | 'lab';
 const RAIL_ORDER_KEY = 'sbot.rail.order.v2';
 const HOME_SESSIONS_KEY = 'sbot.home.sessions.v1';
+const CHAIN_STEP_RESULT_MAX = 8000;
+const CHAIN_CONTEXT_MAX = 16000;
+
+/** 给任务链里某个智能体的派发结果（顺序执行时用来判断是否继续下一步、以及把输出传给下一步） */
+interface DispatchTaskOutcome {
+  convId: string | null;
+  status: 'done' | 'error' | 'interrupted' | 'failed';
+  output: string;
+  error?: string;
+}
+
+function truncateChainText(text: string, max: number): string {
+  const t = String(text ?? '').trim();
+  if (t.length <= max) return t;
+  return `${t.slice(0, max)}\n…（内容过长已截断，原文共 ${t.length} 字）`;
+}
+
+/** 把当前步骤之前所有已完成步骤的输出拼成前序上下文 */
+function buildChainContext(steps: HomeChainStepView[], beforeIndex: number): string {
+  const parts: string[] = [];
+  for (let i = 0; i < beforeIndex; i++) {
+    const s = steps[i];
+    if (!s || s.dispatchState !== 'done') continue;
+    const out = String(s.result ?? '').trim();
+    if (!out) continue;
+    parts.push(`【步骤 ${s.index} · ${s.title} · ${s.agentName}】\n${out}`);
+  }
+  return truncateChainText(parts.join('\n\n'), CHAIN_CONTEXT_MAX);
+}
+
+async function waitForConversationIdle(convId: string, maxMs = 10 * 60 * 1000): Promise<boolean> {
+  const deadline = Date.now() + maxMs;
+  for (;;) {
+    const lr = await fetchLiveRun(convId).catch(() => ({ running: false }));
+    if (!lr.running) return true;
+    if (Date.now() >= deadline) return false;
+    await new Promise((r) => window.setTimeout(r, 2000));
+  }
+}
+
+/** 消息被服务端排队/插入正在跑的会话时，等会话空闲后从消息记录里取本轮回复 */
+async function waitForQueuedReply(convId: string, sinceAt: number): Promise<{ text: string; status: 'done' | 'error' | 'none' }> {
+  const idle = await waitForConversationIdle(convId);
+  const msgs = await fetchMessages(convId, 30).catch(() => []);
+  const hits = msgs.filter((m) => m.authorType === 'agent'
+    && m.role === 'assistant'
+    && m.createdAt >= sinceAt - 2000
+    && String(m.text ?? '').trim());
+  const last = hits[hits.length - 1];
+  if (!idle || !last) return { text: last?.text ?? '', status: 'none' };
+  return { text: last.text, status: last.status === 'error' ? 'error' : 'done' };
+}
+
 const DEFAULT_RAIL_ORDER: RailItemId[] = ['chat', 'agents', 'skills', 'models', 'servers', 'network', 'cloud', 'gitlab', 'work', 'tasks', 'efficiency', 'lab'];
 
 const RAIL_ITEMS: Record<RailItemId, { title: string; icon: ReactNode }> = {
@@ -973,8 +1026,10 @@ export default function App() {
   const [loading, setLoading] = useState(true);
   const [view, setView] = useState<'chat' | 'home' | 'agents' | 'skills' | 'models' | 'gitlab' | 'work' | 'tasks' | 'efficiency' | 'lab' | 'servers' | 'network' | 'cloud' | 'settings'>('home');
   const [homeResetKey, setHomeResetKey] = useState(0);
-  /** 首页任务链：AI 拆解 → 拆成任务 → 派发给智能体 → 用户选择跟踪方式 */
+  /** 首页任务链：AI 拆解 → 拆成任务 → 按步骤顺序派发给智能体 → 用户选择跟踪方式 */
   const [homeChain, setHomeChain] = useState<HomeChainView | null>(null);
+  /** 正在后台顺序执行的任务链：防止同一任务链重复启动；删除历史会话时用于停止后续步骤 */
+  const chainRunsRef = useRef<Map<string, { cancelled: boolean }>>(new Map());
   /** 首页陪伴对话：天气、心情等非任务闲聊的简短对话 */
   const [homeCompanion, setHomeCompanion] = useState<HomeCompanionMessage[]>([]);
   /** 首页历史会话：陪伴对话与任务链都留存，拆完任务后仍可回看 */
@@ -3166,9 +3221,23 @@ export default function App() {
     agentId: string,
     title: string,
     description: string,
-    opts: { open?: boolean; workspaceDir?: string; taskId?: string; quiet?: boolean } = {},
-  ): Promise<string | null> {
+    opts: {
+      open?: boolean;
+      workspaceDir?: string;
+      taskId?: string;
+      quiet?: boolean;
+      /** 任务链顺序执行：等待本轮完整结束并收集回复输出 */
+      awaitDone?: boolean;
+      /** 顺序执行时注入的前序步骤结果 */
+      context?: string;
+      /** 顺序执行时：拿到执行会话 id */
+      onConv?: (convId: string) => void;
+      /** 顺序执行时：进入/离开等待人工授权或确认阶段 */
+      onPhase?: (phase: 'running' | 'waiting') => void;
+    } = {},
+  ): Promise<DispatchTaskOutcome> {
     const openSession = opts.open !== false;
+    const failOutcome = (error: string): DispatchTaskOutcome => ({ convId: null, status: 'failed', output: '', error });
     try {
       let conv = await ensureDmApi(agentId);
       // 任务来自绑定了代码目录的会话（群聊/私聊）：把代码目录同步给智能体的执行会话，避免它在默认工作区里空跑
@@ -3182,7 +3251,7 @@ export default function App() {
             showToast('已把代码目录同步到该智能体的执行会话');
           } catch (e) {
             if (!opts.quiet) showToast(`任务代码目录绑定失败：${String((e as Error).message ?? e)}`);
-            return null;
+            return failOutcome(String((e as Error).message ?? e));
           }
         }
       }
@@ -3196,16 +3265,45 @@ export default function App() {
           await updateTaskApi(opts.taskId, { status: 'doing', conversationId: conv.id });
         } catch { /* 任务状态更新失败不阻断派发 */ }
       }
-      const text = `【任务指派】${title}\n${description ? `${description}\n` : ''}请现在开始执行这个任务；遇到需要我授权或确认的步骤，先停下来等我。`;
+      const prior = String(opts.context ?? '').trim();
+      const text = [
+        `【任务指派】${title}`,
+        description,
+        prior ? `【前序步骤结果】\n${prior}` : '',
+        prior
+          ? '请基于以上前序步骤的结果，现在开始执行这个任务；遇到需要我授权或确认的步骤，先停下来等我。'
+          : '请现在开始执行这个任务；遇到需要我授权或确认的步骤，先停下来等我。',
+      ].filter((part) => String(part ?? '').trim()).join('\n\n');
       if (!opts.quiet) showToast(`任务已派给智能体，正在执行会话中`);
       const runConv = conv.id;
+      opts.onConv?.(runConv);
       markRunning(runConv, true);
+      const runState: {
+        status: 'done' | 'error' | 'interrupted';
+        text: string;
+        error: string;
+        sawEnd: boolean;
+        queued: boolean;
+      } = { status: 'done', text: '', error: '', sawEnd: false, queued: false };
+      let phasePaused = false;
+      const startedAt = Date.now();
+      const setPhase = (phase: 'running' | 'waiting') => {
+        if (phase === 'waiting') {
+          if (phasePaused) return;
+          phasePaused = true;
+        } else {
+          if (!phasePaused) return;
+          phasePaused = false;
+        }
+        opts.onPhase?.(phase);
+      };
       // 先让服务端把消息存下来并启动 run，再切到智能体的私聊（执行会话），避免历史加载把刚发的消息冲掉
       const runPromise = sendMessage(
         runConv,
         { text },
         (e) => {
           if (e.type === 'message.start') {
+            setPhase('running');
             setRetrievingAgent(null);
             clearStreamDelta(runConv);
             setStreamingMap((m) => ({
@@ -3227,8 +3325,10 @@ export default function App() {
           } else if (e.type === 'retrieval.done') {
             setRetrievingAgent(null);
           } else if (e.type === 'message.delta') {
+            setPhase('running');
             queueStreamDelta(runConv, e.delta);
           } else if (e.type === 'tool') {
+            setPhase('running');
             setStreamingMap((m) => {
               const cur = m[runConv];
               if (!cur) return m;
@@ -3249,6 +3349,7 @@ export default function App() {
               return { ...m, [runConv]: { ...cur, tools } };
             });
           } else if (e.type === 'permission.ask') {
+            setPhase('waiting');
             setPermissionReq({
               requestID: e.requestID,
               action: e.action,
@@ -3256,6 +3357,7 @@ export default function App() {
               agentId: e.agentId,
             });
           } else if (e.type === 'form.ask') {
+            setPhase('waiting');
             setFormReq({
               formID: e.formID,
               title: e.title,
@@ -3263,6 +3365,7 @@ export default function App() {
               agentId: e.agentId,
             });
           } else if (e.type === 'human.wait') {
+            setPhase('waiting');
             setHumanWait({
               runId: e.runId,
               conversationId: e.conversationId,
@@ -3276,12 +3379,20 @@ export default function App() {
             setWaitReply('');
             if (!conv.muted) notifyDesktop(`${e.name} · ${conv.title}`, '智能体在等你拍板');
           } else if (e.type === 'human.resume') {
+            setPhase('running');
             setHumanWait((cur) => (cur?.runId === e.runId ? null : cur));
+          } else if (e.type === 'queued') {
+            runState.queued = true;
           } else if (e.type === 'message.error') {
+            runState.error = String(e.error ?? '未知错误').replace(/^Error:\s*/, '');
             clearStreaming(runConv);
             markRunning(runConv, false);
-            showToast(`执行失败：${String(e.error ?? '未知错误')}`);
+            if (!opts.quiet) showToast(`执行失败：${runState.error}`);
           } else if (e.type === 'message.end') {
+            runState.sawEnd = true;
+            if (String(e.text ?? '').trim()) runState.text = e.text;
+            runState.status = e.status === 'error' ? 'error' : e.status === 'interrupted' ? 'interrupted' : 'done';
+            setPhase('running');
             clearStreaming(runConv);
             markRunning(runConv, false);
             if (activeIdRef.current === runConv) {
@@ -3296,7 +3407,7 @@ export default function App() {
                   text: e.text,
                   parts: e.parts ?? [],
                   modelId: null,
-                  status: 'done',
+                  status: e.status === 'error' ? 'error' : e.status === 'interrupted' ? 'interrupted' : 'done',
                   createdAt: e.createdAt,
                 },
               ]));
@@ -3318,7 +3429,9 @@ export default function App() {
           }
         },
       ).catch((err) => {
-        showToast(`派发执行失败：${String((err as Error).message ?? err)}`);
+        runState.error = String((err as Error)?.message ?? err);
+        runState.status = 'error';
+        if (!opts.quiet) showToast(`派发执行失败：${runState.error}`);
       }).finally(() => {
         clearStreaming(runConv);
         markRunning(runConv, false);
@@ -3348,11 +3461,41 @@ export default function App() {
           createdAt: Date.now(),
         } as Message]);
       }
-      void runPromise;
-      return conv.id;
+      if (!opts.awaitDone) {
+        void runPromise;
+        return { convId: conv.id, status: 'done', output: '' };
+      }
+      await runPromise;
+      const output = runState.text.trim();
+      if (runState.queued) {
+        const rec = await waitForQueuedReply(runConv, startedAt);
+        if (rec.status === 'done' && rec.text.trim()) {
+          return { convId: conv.id, status: 'done', output: rec.text.trim() };
+        }
+        return {
+          convId: conv.id,
+          status: 'error',
+          output: rec.text.trim(),
+          error: rec.status === 'error' ? (runState.error || '智能体执行失败') : '消息已进入队列，但未获取到智能体的执行结果',
+        };
+      }
+      if (runState.status === 'interrupted') {
+        return { convId: conv.id, status: 'interrupted', output, error: runState.error || '执行被中断' };
+      }
+      if (runState.status === 'error') {
+        return { convId: conv.id, status: 'error', output, error: runState.error || '智能体执行失败' };
+      }
+      if (!runState.sawEnd) {
+        return { convId: conv.id, status: 'error', output, error: runState.error || '未收到智能体回复' };
+      }
+      if (!output) {
+        return { convId: conv.id, status: 'error', output, error: runState.error || '智能体未返回内容' };
+      }
+      return { convId: conv.id, status: 'done', output };
     } catch (e) {
-      if (!opts.quiet) showToast(`任务已创建，但派发给智能体失败：${String(e)}`);
-      return null;
+      const msg = String((e as Error)?.message ?? e);
+      if (!opts.quiet) showToast(`任务已创建，但派发给智能体失败：${msg}`);
+      return { convId: null, status: 'failed', output: '', error: msg };
     }
   }
 
@@ -3450,7 +3593,7 @@ export default function App() {
                     agentId: r.agent.id,
                     agentName: r.agent.name,
                     convId: r.conversationId,
-                    dispatchState: 'dispatched',
+                    dispatchState: s.dispatchState === 'done' ? 'done' : 'dispatched',
                     error: undefined,
                   }
                 : s)),
@@ -4730,7 +4873,188 @@ export default function App() {
     }
   }
 
-  /** 首页一句话输入：AI 拆解任务链 → 创建任务 → 派发给智能体，不跳离首页，由用户决定是否进入智能体跟踪 */
+  /** 按步骤顺序执行首页任务链：等当前步骤执行完并收集输出，再把它作为前序结果交给下一步 */
+  async function runHomeChain(initialChain: HomeChainView, openChoice = false): Promise<void> {
+    const chainId = initialChain.id;
+    if (chainRunsRef.current.has(chainId)) return;
+    const handle = { cancelled: false };
+    chainRunsRef.current.set(chainId, handle);
+    const steps: HomeChainStepView[] = initialChain.steps.map((s) => ({ ...s }));
+    let choiceShown = !openChoice;
+
+    const syncChain = (patch: Partial<HomeChainView>) => {
+      setHomeChain((prev) => (prev && prev.id === chainId ? { ...prev, ...patch } : prev));
+      setHomeSessions((prev) => prev.map((s) => (s.kind === 'chain' && s.chain && s.id === chainId
+        ? { ...s, updatedAt: Date.now(), chain: { ...s.chain, ...patch } }
+        : s)));
+    };
+    const patchStep = (taskId: string, patch: Partial<HomeChainStepView>) => {
+      const target = steps.find((s) => s.taskId === taskId);
+      if (target) Object.assign(target, patch);
+      const apply = (c: HomeChainView): HomeChainView => ({
+        ...c,
+        steps: c.steps.map((s) => (s.taskId === taskId ? { ...s, ...patch } : s)),
+      });
+      setHomeChain((prev) => (prev && prev.id === chainId ? apply(prev) : prev));
+      setHomeSessions((prev) => prev.map((s) => (s.kind === 'chain' && s.chain && s.id === chainId
+        ? { ...s, updatedAt: Date.now(), chain: apply(s.chain) }
+        : s)));
+    };
+    const setTaskStatusSafe = async (taskId: string, status: Task['status']) => {
+      try { await updateTaskApi(taskId, { status }); } catch { /* 任务状态更新失败不阻断任务链 */ }
+    };
+    /** 刷新/重开后恢复上一次还在执行中的步骤：等会话空闲后从消息记录里取输出；被中断的重新执行 */
+    const recoverStep = async (step: HomeChainStepView): Promise<{ ok: boolean; output?: string; retry?: boolean; error?: string }> => {
+      if (!step.convId) return { ok: false, retry: true };
+      const deadline = Date.now() + 10 * 60 * 1000;
+      for (;;) {
+        if (handle.cancelled) return { ok: false, error: '已取消' };
+        const lr = await fetchLiveRun(step.convId).catch(() => ({ running: false }));
+        if (!lr.running) break;
+        if (Date.now() >= deadline) return { ok: false, error: '等待上一步执行结束超时' };
+        await new Promise((r) => window.setTimeout(r, 2000));
+      }
+      const msgs = await fetchMessages(step.convId, 50).catch(() => []);
+      const since = (step.startedAt ?? 0) - 2000;
+      const replies = msgs.filter((m) => m.authorType === 'agent'
+        && m.role === 'assistant'
+        && String(m.text ?? '').trim()
+        && (!since || m.createdAt >= since));
+      const last = replies[replies.length - 1];
+      if (!last) return { ok: false, retry: true };
+      if (last.status === 'error') return { ok: false, error: `上一步执行失败：${String(last.text).replace(/\s+/g, ' ').slice(0, 120)}` };
+      if (last.status === 'interrupted' || last.status === 'streaming') return { ok: false, retry: true };
+      return { ok: true, output: last.text };
+    };
+
+    let failedStep: HomeChainStepView | null = null;
+    try {
+      syncChain({ status: 'running' });
+      // 先把刷新/重开时留在“执行中/等待确认”的步骤恢复或确认，再继续后面的步骤
+      for (const step of steps) {
+        if (handle.cancelled) return;
+        if (!step.agentId) { patchStep(step.taskId, { dispatchState: 'unassigned' }); continue; }
+        if (step.dispatchState === 'dispatched' || step.dispatchState === 'dispatching' || step.dispatchState === 'paused') {
+          patchStep(step.taskId, { dispatchState: 'dispatched' });
+          const rec = await recoverStep(step);
+          if (handle.cancelled) return;
+          if (rec.ok && rec.output) {
+            patchStep(step.taskId, {
+              dispatchState: 'done',
+              result: truncateChainText(rec.output, CHAIN_STEP_RESULT_MAX),
+              error: undefined,
+              endedAt: Date.now(),
+            });
+            await setTaskStatusSafe(step.taskId, 'awaiting');
+          } else if (rec.retry) {
+            // 上一次被刷新/断开中断：清掉状态重新执行该步骤
+            patchStep(step.taskId, { dispatchState: 'pending', result: undefined, error: undefined, startedAt: undefined });
+          } else {
+            patchStep(step.taskId, { dispatchState: 'failed', error: rec.error || '上一步执行失败', endedAt: Date.now() });
+            await setTaskStatusSafe(step.taskId, 'todo');
+            failedStep = step;
+            break;
+          }
+        }
+      }
+      if (!failedStep) {
+        for (let i = 0; i < steps.length; i++) {
+          if (handle.cancelled) return;
+          const step = steps[i]!;
+          if (!step.agentId) { patchStep(step.taskId, { dispatchState: 'unassigned' }); continue; }
+          if (step.dispatchState === 'done' || step.dispatchState === 'unassigned') continue;
+          if (step.dispatchState === 'failed' || step.dispatchState === 'blocked') {
+            failedStep = step;
+            break;
+          }
+          const prior = buildChainContext(steps, i);
+          patchStep(step.taskId, { dispatchState: 'dispatching', error: undefined, startedAt: Date.now(), endedAt: undefined });
+          if (prior) {
+            const prevDone = [...steps.slice(0, i)].reverse().find((s) => s.dispatchState === 'done');
+            showToast(`任务链：正在把「${prevDone?.title ?? '前序步骤'}」的结果交给「${step.title}」`);
+          }
+          const outcome = await dispatchTaskToAgent(step.agentId, step.title, step.description, {
+            open: false,
+            taskId: step.taskId,
+            quiet: true,
+            awaitDone: true,
+            context: prior,
+            onConv: (convId) => {
+              patchStep(step.taskId, { convId, dispatchState: 'dispatched' });
+              if (!choiceShown) {
+                choiceShown = true;
+                syncChain({ choiceOpen: true });
+              }
+            },
+            onPhase: (phase) => patchStep(step.taskId, { dispatchState: phase === 'waiting' ? 'paused' : 'dispatched' }),
+          });
+          if (handle.cancelled) return;
+          if (outcome.status === 'done' && outcome.output.trim()) {
+            patchStep(step.taskId, {
+              convId: outcome.convId ?? step.convId ?? null,
+              dispatchState: 'done',
+              result: truncateChainText(outcome.output, CHAIN_STEP_RESULT_MAX),
+              error: undefined,
+              endedAt: Date.now(),
+            });
+            await setTaskStatusSafe(step.taskId, 'awaiting');
+            continue;
+          }
+          const reason = outcome.error || (outcome.status === 'interrupted' ? '执行被中断' : '智能体执行失败');
+          patchStep(step.taskId, {
+            convId: outcome.convId ?? step.convId ?? null,
+            dispatchState: 'failed',
+            error: reason,
+            endedAt: Date.now(),
+          });
+          await setTaskStatusSafe(step.taskId, 'todo');
+          failedStep = step;
+          break;
+        }
+      }
+      if (failedStep) {
+        for (const s of steps) {
+          if (!s.agentId) continue;
+          if (s.dispatchState === 'pending' || s.dispatchState === 'dispatching' || s.dispatchState === 'dispatched' || s.dispatchState === 'paused') {
+            patchStep(s.taskId, { dispatchState: 'blocked', error: `前序步骤「${failedStep.title}」失败，未执行`, endedAt: Date.now() });
+          }
+        }
+      }
+      if (handle.cancelled) return;
+      syncChain({ status: 'running', choiceOpen: false });
+      await refreshTasks().catch(() => {});
+      const doneCount = steps.filter((s) => s.dispatchState === 'done').length;
+      const unassignedCount = steps.filter((s) => !s.agentId).length;
+      const failedCount = steps.filter((s) => s.dispatchState === 'failed' || s.dispatchState === 'blocked').length;
+      if (failedStep) {
+        showToast(`任务链已暂停：「${failedStep.title}」失败，${failedCount} 个步骤未完成，可重试未完成步骤`);
+      } else if (unassignedCount > 0 && doneCount + unassignedCount >= steps.length) {
+        showToast(`任务链已顺序完成 ${doneCount}/${steps.length} 步，${unassignedCount} 个未指派步骤已保留为待办`);
+      } else if (steps.length > 0) {
+        showToast(`任务链已按顺序完成 ${doneCount}/${steps.length} 个步骤`);
+      }
+    } finally {
+      chainRunsRef.current.delete(chainId);
+    }
+  }
+
+  /** 手动继续/重试任务链：把失败和被中止的步骤恢复为待执行，再按顺序跑未完成的步骤 */
+  function resumeHomeChain() {
+    const cur = homeChain;
+    if (!cur || cur.status === 'planning' || chainRunsRef.current.has(cur.id)) return;
+    const steps = cur.steps.map((s) => {
+      if (!s.agentId) return { ...s, dispatchState: 'unassigned' as const };
+      if (s.dispatchState === 'failed' || s.dispatchState === 'blocked') {
+        return { ...s, dispatchState: 'pending' as const, error: undefined, result: undefined, endedAt: undefined };
+      }
+      return s;
+    });
+    const next: HomeChainView = { ...cur, steps, status: 'running', choiceOpen: false };
+    setHomeChain(next);
+    void runHomeChain(next, false);
+  }
+
+  /** 首页一句话输入：AI 拆解任务链 → 创建任务 → 按步骤顺序派发给智能体，不跳离首页，由用户决定是否进入智能体跟踪 */
   async function handleHomeChainPrompt(text: string): Promise<void> {
     const promptText = String(text ?? '').trim();
     if (!promptText) return;
@@ -4785,55 +5109,23 @@ export default function App() {
       dispatchState: s.agentId ? 'pending' : 'unassigned',
       convId: null,
     }));
-    setHomeChain({
+    const chain: HomeChainView = {
       id: plan.id,
       title: plan.title,
       summary: plan.summary,
       prompt: promptText,
       fallback: plan.fallback,
+      sequential: true,
       status: 'dispatching',
       steps,
       choiceOpen: false,
       stayTracking: false,
       createdAt: Date.now(),
-    });
-    void refreshTasks();
-
-    let dispatchedCount = 0;
-    const patchStep = (taskId: string, patch: Partial<HomeChainStepView>) => {
-      setHomeChain((prev) => (prev && prev.id === plan.id
-        ? { ...prev, steps: prev.steps.map((s) => (s.taskId === taskId ? { ...s, ...patch } : s)) }
-        : prev));
     };
-
-    for (const step of steps) {
-      if (!step.agentId) continue;
-      patchStep(step.taskId, { dispatchState: 'dispatching' });
-      const convId = await dispatchTaskToAgent(step.agentId, step.title, step.description, {
-        open: false,
-        taskId: step.taskId,
-        quiet: true,
-      });
-      if (convId) dispatchedCount += 1;
-      patchStep(step.taskId, {
-        convId: convId ?? null,
-        dispatchState: convId ? 'dispatched' : 'failed',
-        error: convId ? undefined : '派发失败',
-      });
-      await new Promise((r) => window.setTimeout(r, 320));
-    }
-
-    setHomeChain((prev) => (prev && prev.id === plan.id
-      ? { ...prev, status: 'running', choiceOpen: dispatchedCount > 0, stayTracking: dispatchedCount === 0 ? true : prev.stayTracking }
-      : prev));
-    await refreshTasks();
-    if (plan.steps.some((s) => !s.agentId)) {
-      showToast('任务链已生成，有步骤未匹配到智能体，已保留为待办任务');
-    } else if (dispatchedCount === 0) {
-      showToast('任务链已生成，但派发失败，可稍后在任务管理中重试');
-    } else {
-      showToast(`AI 已拆成 ${plan.steps.length} 个任务并派发给智能体`);
-    }
+    setHomeChain(chain);
+    void refreshTasks();
+    // 顺序执行放到后台：先让任务链卡片立即出现，再按步骤依次等待智能体完成并把结果传给下一步
+    void runHomeChain(chain, true);
   }
 
   /** 打开/切换首页历史会话（陪伴对话或任务链） */
@@ -4843,7 +5135,12 @@ export default function App() {
     setHomeCurrentSessionId(s.id);
     if (s.kind === 'chain' && s.chain) {
       setHomeCompanion([]);
-      setHomeChain({ ...s.chain, choiceOpen: false });
+      const stored: HomeChainView = { ...s.chain, choiceOpen: false };
+      setHomeChain(stored);
+      const unfinished = stored.sequential
+        && stored.status !== 'planning'
+        && stored.steps.some((x) => x.agentId && (x.dispatchState === 'pending' || x.dispatchState === 'dispatching' || x.dispatchState === 'dispatched' || x.dispatchState === 'paused'));
+      if (unfinished) void runHomeChain(stored, false);
     } else {
       setHomeChain(null);
       setHomeCompanion(s.companion ?? []);
@@ -4852,6 +5149,8 @@ export default function App() {
 
   function deleteHomeSession(id: string) {
     const target = homeSessions.find((x) => x.id === id);
+    const runningChain = chainRunsRef.current.get(id);
+    if (runningChain) runningChain.cancelled = true;
     setHomeSessions((prev) => prev.filter((s) => s.id !== id));
     if (homeCurrentSessionId === id) {
       setHomeCurrentSessionId(null);
@@ -5594,6 +5893,7 @@ export default function App() {
                 if (homeCurrentSessionId) setHomeCurrentSessionId(null);
               }}
               onSubmitPrompt={handleHomeChainPrompt}
+              onResumeChain={resumeHomeChain}
               onEnterChainTracking={(convId) => {
                 setHomeChain((prev) => (prev ? { ...prev, choiceOpen: false, stayTracking: false } : prev));
                 if (convId) {

@@ -1656,7 +1656,10 @@ html { transition: background-color 0.16s ease, color 0.16s ease; }
 .hp-agent-av { width: 16px; height: 16px; border-radius: 5px; display: inline-grid; place-items: center; font-size: 8.5px; font-weight: 700; }
 
 .hp-hero { width: min(760px, 100%); display: flex; flex-direction: column; align-items: center; text-align: center; }
-.hp-date { font-size: 11.5px; color: var(--text-faint); letter-spacing: .06em; margin-bottom: 10px; }
+.hp-date { display: flex; align-items: center; justify-content: center; gap: 8px; flex-wrap: wrap; font-size: 11.5px; color: var(--text-faint); letter-spacing: .06em; margin-bottom: 10px; }
+.hp-ai-tag, .hp-festival-tag { display: inline-flex; align-items: center; gap: 3px; padding: 1px 7px; border-radius: 999px; font-size: 9.5px; letter-spacing: .02em; white-space: nowrap; }
+.hp-ai-tag { color: #a9c2ff; border: 1px solid rgba(91, 140, 255, .3); background: var(--accent-soft); }
+.hp-festival-tag { color: #ffd08a; border: 1px solid rgba(245, 165, 36, .28); background: var(--warn-soft); }
 .hp-hero h1 { margin: 0; font-size: clamp(28px, 3.3vw, 42px); font-weight: 760; letter-spacing: -.02em; line-height: 1.16; color: var(--text); }
 .hp-hero h1 em { font-style: normal; background: linear-gradient(90deg, #a9c2ff, #67e2bb); -webkit-background-clip: text; background-clip: text; color: transparent; }
 .hp-hero-sub { margin: 12px 0 0; font-size: 13px; color: var(--text-dim); line-height: 1.6; }
@@ -1882,6 +1885,11 @@ html { transition: background-color 0.16s ease, color 0.16s ease; }
 .hp-chain-step.doing { border-color: rgba(91, 140, 255, .38); background: rgba(91, 140, 255, .06); }
 .hp-chain-step.done { border-color: rgba(61, 220, 151, .28); background: rgba(61, 220, 151, .05); }
 .hp-chain-step.failed { border-color: rgba(242, 109, 109, .35); background: var(--danger-soft); }
+.hp-chain-step.pending { opacity: .8; }
+.hp-chain-step.paused, .hp-chain-step.blocked { border-color: rgba(245, 165, 36, .28); background: var(--warn-soft); }
+.hp-chain-step.paused .hp-chain-step-no, .hp-chain-step.blocked .hp-chain-step-no {
+  color: #ffd08a; background: var(--warn-soft); border-color: rgba(245, 165, 36, .35);
+}
 .hp-chain-step-no {
   width: 22px; height: 22px; flex: 0 0 22px; border-radius: 50%;
   display: grid; place-items: center; font-size: 10.5px; font-weight: 700;
@@ -1894,6 +1902,14 @@ html { transition: background-color 0.16s ease, color 0.16s ease; }
 .hp-chain-step-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .hp-chain-step-top b { font-size: 11.5px; font-weight: 650; color: var(--text); line-height: 1.4; }
 .hp-chain-step-main p { margin: 3px 0 0; font-size: 10.5px; line-height: 1.55; color: var(--text-dim); }
+.hp-chain-step-main p.hp-chain-step-result {
+  color: #8ee8c2; padding: 2px 6px; margin-top: 4px; border-radius: 5px;
+  background: rgba(61, 220, 151, .08); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.hp-chain-step-main p.hp-chain-step-error {
+  color: #ffb1a6; padding: 2px 6px; margin-top: 4px; border-radius: 5px;
+  background: var(--danger-soft);
+}
 .hp-chain-step-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 6px; }
 .hp-agent-av.unassigned { color: var(--text-faint); border: 1px dashed var(--border); background: var(--bg-soft); }
 .hp-chain-view { color: var(--accent); font-size: 10.5px; white-space: nowrap; }
