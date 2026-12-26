@@ -29,6 +29,15 @@ export interface HomeChainStepView {
   endedAt?: number;
 }
 
+/** 首页任务链手动新建智能体时的精简表单 */
+export interface ChainAgentDraft {
+  name: string;
+  role: string;
+  description: string;
+  skills: string[];
+  systemPrompt: string;
+}
+
 export interface HomeChainView {
   id: string;
   title: string;
@@ -80,6 +89,10 @@ interface Props {
   onDismissCompanion: () => void;
   onSubmitPrompt: (text: string) => Promise<void>;
   onResumeChain?: () => void;
+  /** 给步骤选择已有智能体；返回是否指派成功 */
+  onAssignChainAgent?: (taskId: string, agentId: string) => Promise<boolean>;
+  /** 给步骤新建智能体并自动指派 */
+  onCreateChainAgent?: (taskId: string, draft: ChainAgentDraft) => Promise<{ id: string; name: string }>;
   onEnterChainTracking: (convId?: string | null) => void;
   onStayHomeTracking: () => void;
   onDismissChain: () => void;
@@ -385,6 +398,8 @@ export default function Home({
   onDismissCompanion,
   onSubmitPrompt,
   onResumeChain,
+  onAssignChainAgent,
+  onCreateChainAgent,
   onEnterChainTracking,
   onStayHomeTracking,
   onDismissChain,
@@ -416,6 +431,13 @@ export default function Home({
   const [agentThreads, setAgentThreads] = useState<Record<string, Message[]>>({});
   const [agentDrafts, setAgentDrafts] = useState<Record<string, string>>({});
   const [agentSending, setAgentSending] = useState<Record<string, boolean>>({});
+  // 任务链手动指派 / 更换 / 新建智能体弹窗
+  const [pickerTaskId, setPickerTaskId] = useState<string | null>(null);
+  const [pickerMode, setPickerMode] = useState<'pick' | 'create'>('pick');
+  const [pickerSearch, setPickerSearch] = useState('');
+  const [pickerBusy, setPickerBusy] = useState(false);
+  const [pickerError, setPickerError] = useState('');
+  const [newAgent, setNewAgent] = useState({ name: '', role: '', skills: '', description: '', systemPrompt: '' });
 
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const emojiWrapRef = useRef<HTMLDivElement | null>(null);
@@ -494,12 +516,17 @@ export default function Home({
   }, [scheduleIdle]);
 
   useEffect(() => {
+    setPickerTaskId(null);
+  }, [chain?.id]);
+
+  useEffect(() => {
     setPrompt('');
     setComposerFocused(false);
     setEmojiOpen(false);
     setBusy(false);
     setDutyOpen(false);
     setOpenLeft(null);
+    setPickerTaskId(null);
     careVisibleRef.current = false;
     careDismissedRef.current = false;
     careSeqRef.current = 0;
@@ -510,16 +537,17 @@ export default function Home({
   }, [resetKey, scheduleIdle, clearIdle]);
 
   useEffect(() => {
-    if (!dutyOpen && !chain?.choiceOpen && !openLeft) return;
+    if (!dutyOpen && !chain?.choiceOpen && !openLeft && !pickerTaskId) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
-      if (dutyOpen) setDutyOpen(false);
+      if (pickerTaskId && !pickerBusy) setPickerTaskId(null);
+      else if (dutyOpen) setDutyOpen(false);
       else if (chain?.choiceOpen) onStayHomeTracking();
       else if (openLeft) setOpenLeft(null);
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [dutyOpen, chain?.choiceOpen, openLeft, onStayHomeTracking]);
+  }, [dutyOpen, chain?.choiceOpen, openLeft, pickerTaskId, pickerBusy, onStayHomeTracking]);
 
   const convById = useMemo(() => new Map(conversations.map((c) => [c.id, c])), [conversations]);
   const agentById = useMemo(() => new Map(agents.map((a) => [a.id, a])), [agents]);
@@ -759,6 +787,71 @@ export default function Home({
     void submitText(text);
   }
 
+  const pickerStep = chain && pickerTaskId ? chain.steps.find((s) => s.taskId === pickerTaskId) ?? null : null;
+  const pickerAgents = useMemo(() => {
+    const q = pickerSearch.trim().toLowerCase();
+    if (!q) return agents;
+    return agents.filter((a) => [a.name, a.role, a.description, ...(a.skills ?? [])]
+      .some((x) => String(x ?? '').toLowerCase().includes(q)));
+  }, [agents, pickerSearch]);
+
+  function openAgentPickerForStep(taskId: string, mode: 'pick' | 'create') {
+    const step = chain?.steps.find((s) => s.taskId === taskId);
+    if (!step) return;
+    setPickerTaskId(taskId);
+    setPickerMode(mode);
+    setPickerSearch('');
+    setPickerError('');
+    setPickerBusy(false);
+    setNewAgent({
+      name: '',
+      role: step.title,
+      skills: '',
+      description: step.description,
+      systemPrompt: '',
+    });
+  }
+
+  async function pickExistingAgent(agentId: string) {
+    if (!onAssignChainAgent || !pickerStep || pickerBusy) return;
+    setPickerBusy(true);
+    setPickerError('');
+    try {
+      const ok = await onAssignChainAgent(pickerStep.taskId, agentId);
+      if (ok) setPickerTaskId(null);
+      else setPickerError('指派失败，请稍后重试');
+    } catch (e) {
+      setPickerError(String((e as Error)?.message ?? e));
+    } finally {
+      setPickerBusy(false);
+    }
+  }
+
+  async function createAgentForStep() {
+    if (!onCreateChainAgent || !pickerStep || pickerBusy) return;
+    const name = newAgent.name.trim();
+    const role = newAgent.role.trim();
+    if (!name) { setPickerError('请填写智能体名字'); return; }
+    if (!role) { setPickerError('请填写职位或职责'); return; }
+    setPickerBusy(true);
+    setPickerError('');
+    try {
+      const skills = newAgent.skills.split(/[,，、\n]/).map((s) => s.trim()).filter(Boolean).slice(0, 20);
+      await onCreateChainAgent(pickerStep.taskId, {
+        name,
+        role,
+        description: newAgent.description.trim(),
+        skills,
+        systemPrompt: newAgent.systemPrompt.trim(),
+      });
+      setPickerTaskId(null);
+    } catch (e) {
+      setPickerError(String((e as Error)?.message ?? e));
+    } finally {
+      setPickerBusy(false);
+    }
+  }
+
   async function sendAgentReply(convId: string) {
     const text = (agentDrafts[convId] ?? '').trim();
     if (!text || agentSending[convId]) return;
@@ -913,10 +1006,13 @@ export default function Home({
     ? chain.steps.filter((s) => s.dispatchState === 'done' || tasks.find((t) => t.id === s.taskId)?.status === 'done').length
     : 0;
   const chainActive = !!chain && chain.steps.some((s) => s.dispatchState === 'dispatching' || s.dispatchState === 'dispatched' || s.dispatchState === 'paused');
-  const chainAllSettled = !!chain && chain.status !== 'planning' && !chainActive && !chain.steps.some((s) => s.dispatchState === 'pending');
+  const chainHasUnassigned = !!chain && chain.steps.some((s) => s.dispatchState === 'unassigned' || !s.agentId);
+  const chainAllSettled = !!chain && chain.status !== 'planning' && !chainActive && !chainHasUnassigned && !chain.steps.some((s) => s.dispatchState === 'pending');
   const chainStopped = !!chain && chain.steps.some((s) => s.dispatchState === 'failed' || s.dispatchState === 'blocked');
-  const chainResumable = !!chain && chain.status !== 'planning' && !chainActive
-    && chain.steps.some((s) => s.dispatchState === 'pending' || s.dispatchState === 'failed' || s.dispatchState === 'blocked');
+  const chainResumable = !!chain && chain.status !== 'planning' && !chainActive && (
+    chainStopped
+    || (!chainHasUnassigned && chain.steps.some((s) => s.dispatchState === 'pending'))
+  );
   const todoLevel: 'green' | 'yellow' | 'red' = activeTasks.some((t) => (t.dueDate != null && t.dueDate < nowTs) || isStalled(t))
     ? 'red'
     : activeTasks.some((t) => t.priority === 'high' || t.status === 'awaiting')
@@ -1208,12 +1304,16 @@ export default function Home({
                     <b>{chain.title}</b>
                     {chain.status === 'planning' ? (
                       <span className="hp-chain-state planning">AI 规划中…</span>
-                    ) : chain.steps.some((s) => s.dispatchState === 'dispatching' || s.dispatchState === 'dispatched' || s.dispatchState === 'paused') ? (
+                    ) : chainActive ? (
                       <span className="hp-chain-state planning">顺序执行中 · {doneSteps}/{chain.steps.length}</span>
-                    ) : chainAllSettled && !chainStopped ? (
-                      <span className="hp-chain-state running">已完成 · {doneSteps}/{chain.steps.length}</span>
                     ) : chainStopped ? (
                       <span className="hp-chain-state planning">已暂停 · {doneSteps}/{chain.steps.length}</span>
+                    ) : chainHasUnassigned ? (
+                      <span className="hp-chain-state planning">待指派 · {doneSteps}/{chain.steps.length}</span>
+                    ) : chainResumable ? (
+                      <span className="hp-chain-state planning">待继续 · {doneSteps}/{chain.steps.length}</span>
+                    ) : chainAllSettled ? (
+                      <span className="hp-chain-state running">已完成 · {doneSteps}/{chain.steps.length}</span>
                     ) : chain.stayTracking ? (
                       <span className="hp-chain-state tracking">首页跟踪中 · {doneSteps}/{chain.steps.length}</span>
                     ) : (
@@ -1244,6 +1344,8 @@ export default function Home({
                         const task = tasks.find((t) => t.id === s.taskId);
                         const state = chainStepState(s, task);
                         const agent = s.agentId ? agentById.get(s.agentId) : null;
+                        const stepRunning = s.dispatchState === 'dispatching' || s.dispatchState === 'dispatched' || s.dispatchState === 'paused';
+                        const canAssign = !!onAssignChainAgent && s.dispatchState !== 'done' && !stepRunning;
                         return (
                           <div key={s.taskId} className={`hp-chain-step ${state.key}`}>
                             <div className="hp-chain-step-no">{state.no}</div>
@@ -1253,6 +1355,9 @@ export default function Home({
                                 <span className={`hp-tag ${state.cls}`}>{state.label}</span>
                               </div>
                               <p>{compact(s.description, 96)}</p>
+                              {!s.agentId && (
+                                <p className="hp-chain-step-hint">没有匹配到合适的智能体，可选择已有智能体，或直接新建一个并自动指派。</p>
+                              )}
                               {s.error && (
                                 <p className="hp-chain-step-error">{compact(s.error, 120)}</p>
                               )}
@@ -1270,11 +1375,29 @@ export default function Home({
                                   )}
                                   {s.agentName}
                                 </span>
-                                {s.convId && (
-                                  <button type="button" className="hp-chain-view" onClick={() => onOpenConversation(s.convId!)}>
-                                    查看会话 →
-                                  </button>
-                                )}
+                                <div className="hp-chain-step-tools">
+                                  {canAssign && (
+                                    !s.agentId ? (
+                                      <>
+                                        <button type="button" className="hp-chain-step-btn primary" onClick={() => openAgentPickerForStep(s.taskId, 'pick')}>
+                                          选择智能体
+                                        </button>
+                                        <button type="button" className="hp-chain-step-btn" onClick={() => openAgentPickerForStep(s.taskId, 'create')}>
+                                          新建智能体
+                                        </button>
+                                      </>
+                                    ) : (
+                                      <button type="button" className="hp-chain-step-btn" onClick={() => openAgentPickerForStep(s.taskId, 'pick')}>
+                                        更换智能体
+                                      </button>
+                                    )
+                                  )}
+                                  {s.convId && (
+                                    <button type="button" className="hp-chain-view" onClick={() => onOpenConversation(s.convId!)}>
+                                      查看会话 →
+                                    </button>
+                                  )}
+                                </div>
                               </div>
                             </div>
                           </div>
@@ -1284,17 +1407,21 @@ export default function Home({
                     {chain.status === 'running' && (
                       <div className="hp-chain-foot">
                         <span>
-                          {chain.steps.some((s) => s.dispatchState === 'unassigned')
-                            ? '部分步骤未匹配到智能体，已保留为待办任务，可到智能体库或任务管理处理。'
-                            : chain.steps.some((s) => s.dispatchState === 'blocked')
-                              ? `前序步骤失败，后续 ${chain.steps.filter((s) => s.dispatchState === 'blocked').length} 个步骤已暂停；可重试未完成步骤。`
-                              : chain.steps.some((s) => s.dispatchState === 'failed')
-                                ? '有步骤执行失败，后续步骤已暂停；可重试未完成步骤。'
-                                : chainAllSettled && !chainStopped
-                                  ? `任务链已按顺序执行完成：${doneSteps}/${chain.steps.length} 个步骤已完成`
-                                  : chain.stayTracking
-                                    ? `正在首页跟踪 ${chain.steps.length} 个任务（按步骤顺序执行，已派给 ${dispatchedAgents} 个智能体），状态会自动更新`
-                                    : `已指派给 ${dispatchedAgents} 个智能体按顺序执行`}
+                          {chainHasUnassigned && chainStopped
+                            ? '部分步骤未指派智能体，且前序步骤失败 / 未执行；请先为步骤选择或新建智能体，再重试未完成步骤。'
+                            : chainHasUnassigned
+                              ? `${chain.steps.filter((s) => !s.agentId || s.dispatchState === 'unassigned').length} 个步骤未指派智能体：任务链已暂停在未指派步骤，点击该步骤下方「选择智能体」或「新建智能体」，指派后会自动按顺序继续执行。`
+                              : chain.steps.some((s) => s.dispatchState === 'blocked')
+                                ? `前序步骤失败，后续 ${chain.steps.filter((s) => s.dispatchState === 'blocked').length} 个步骤已暂停；可重试未完成步骤。`
+                                : chain.steps.some((s) => s.dispatchState === 'failed')
+                                  ? '有步骤执行失败，后续步骤已暂停；可重试未完成步骤。'
+                                  : chainAllSettled && !chainStopped
+                                    ? `任务链已按顺序执行完成：${doneSteps}/${chain.steps.length} 个步骤已完成`
+                                    : chainResumable
+                                      ? '还有步骤待执行，可点击「继续执行」按顺序跑完未完成步骤。'
+                                      : chain.stayTracking
+                                        ? `正在首页跟踪 ${chain.steps.length} 个任务（按步骤顺序执行，已派给 ${dispatchedAgents} 个智能体），状态会自动更新`
+                                        : `已指派给 ${dispatchedAgents} 个智能体按顺序执行`}
                         </span>
                         <div className="hp-chain-actions">
                           {chainResumable && onResumeChain && (
@@ -1302,7 +1429,7 @@ export default function Home({
                               {chain.steps.some((s) => s.dispatchState === 'failed') ? '重试未完成步骤' : '继续执行'}
                             </button>
                           )}
-                          {chain.steps.some((s) => s.dispatchState === 'unassigned') && (
+                          {chainHasUnassigned && (
                             <button type="button" className="hp-care-btn" onClick={onGoAgents}>去智能体库</button>
                           )}
                           {primaryConvId && (
@@ -1633,6 +1760,151 @@ export default function Home({
                 进入智能体跟踪
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* 任务链步骤：手动选择 / 更换 / 新建智能体 */}
+      {pickerStep && (
+        <div className="overlay" onMouseDown={(e) => { if (e.target === e.currentTarget && !pickerBusy) setPickerTaskId(null); }}>
+          <div className="sheet hp-agent-pick-sheet">
+            <div className="sheet-head">
+              <h3>{pickerMode === 'create' ? '新建智能体并指派' : pickerStep.agentId ? '更换智能体' : '为步骤指派智能体'}</h3>
+              <p>
+                步骤 {pickerStep.index}「{pickerStep.title}」
+                {pickerMode === 'create'
+                  ? '：填写信息后创建专属智能体，会自动指派给该步骤并继续执行任务链。'
+                  : '：选择已有智能体，或直接为这个步骤新建一个；指派后会自动继续执行未完成步骤。'}
+              </p>
+            </div>
+            {pickerMode === 'pick' ? (
+              <>
+                <div className="sheet-body hp-agent-pick-body">
+                  <input
+                    className="input"
+                    autoFocus
+                    value={pickerSearch}
+                    onChange={(e) => setPickerSearch(e.target.value)}
+                    placeholder="搜索智能体名称 / 职位 / 擅长"
+                  />
+                  <div className="hp-agent-pick-list">
+                    {pickerAgents.length === 0 && (
+                      <div className="hp-agent-pick-empty">
+                        {agents.length === 0 ? '还没有任何智能体，点击下方「新建智能体」直接创建一个。' : '没有匹配的智能体，可以换个关键词或直接新建一个。'}
+                      </div>
+                    )}
+                    {pickerAgents.map((a) => {
+                      const detail = [a.description, ...(a.skills ?? [])].filter(Boolean).join(' · ');
+                      const isCurrent = a.id === pickerStep.agentId;
+                      return (
+                        <button
+                          key={a.id}
+                          type="button"
+                          className={`hp-agent-pick-row${isCurrent ? ' current' : ''}`}
+                          disabled={pickerBusy}
+                          onClick={() => void pickExistingAgent(a.id)}
+                        >
+                          <span className="hp-agent-av" style={{ background: `${a.color}22`, border: `1px solid ${a.color}88`, color: a.color }}>{a.initial}</span>
+                          <span className="hp-agent-pick-info">
+                            <b>{a.name}<em>{a.role}</em></b>
+                            <span>{compact(detail || '暂无简介', 90)}</span>
+                          </span>
+                          <span className="hp-agent-pick-choose">{isCurrent ? '当前' : pickerBusy ? '…' : '指派'}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                  {pickerError && <div className="hp-agent-form-err">{pickerError}</div>}
+                </div>
+                <div className="sheet-foot hp-agent-pick-foot">
+                  <button
+                    type="button"
+                    className="hp-care-btn primary"
+                    disabled={pickerBusy}
+                    onClick={() => { setPickerError(''); setPickerMode('create'); }}
+                  >
+                    + 新建智能体
+                  </button>
+                  <button type="button" className="btn" disabled={pickerBusy} onClick={() => setPickerTaskId(null)}>取消</button>
+                </div>
+              </>
+            ) : (
+              <form
+                className="hp-agent-create-form"
+                onSubmit={(e) => { e.preventDefault(); void createAgentForStep(); }}
+              >
+                <div className="sheet-body hp-agent-create-body">
+                  <label className="field">
+                    <span>名字 *</span>
+                    <input
+                      className="input"
+                      autoFocus
+                      value={newAgent.name}
+                      onChange={(e) => setNewAgent({ ...newAgent, name: e.target.value })}
+                      placeholder="比如 趋势分析师"
+                    />
+                  </label>
+                  <label className="field">
+                    <span>职位 / 职责 *</span>
+                    <input
+                      className="input"
+                      value={newAgent.role}
+                      onChange={(e) => setNewAgent({ ...newAgent, role: e.target.value })}
+                      placeholder="比如 数据分析"
+                    />
+                  </label>
+                  <label className="field">
+                    <span>擅长（逗号分隔，可选）</span>
+                    <input
+                      className="input"
+                      value={newAgent.skills}
+                      onChange={(e) => setNewAgent({ ...newAgent, skills: e.target.value })}
+                      placeholder="数据清洗，趋势分析，可视化"
+                    />
+                  </label>
+                  <label className="field">
+                    <span>一句话简介</span>
+                    <input
+                      className="input"
+                      value={newAgent.description}
+                      onChange={(e) => setNewAgent({ ...newAgent, description: e.target.value })}
+                      placeholder="它会怎么参与讨论和完成任务"
+                    />
+                  </label>
+                  <label className="field">
+                    <span>人设 / system prompt（可选）</span>
+                    <textarea
+                      className="input"
+                      rows={4}
+                      value={newAgent.systemPrompt}
+                      onChange={(e) => setNewAgent({ ...newAgent, systemPrompt: e.target.value })}
+                      placeholder="留空会按名字、职责和简介自动生成"
+                    />
+                  </label>
+                  {pickerError && <div className="hp-agent-form-err">{pickerError}</div>}
+                </div>
+                <div className="sheet-foot hp-agent-pick-foot">
+                  <button
+                    type="button"
+                    className="btn"
+                    disabled={pickerBusy}
+                    onClick={() => { setPickerError(''); setPickerMode('pick'); }}
+                  >
+                    ← 返回选择已有智能体
+                  </button>
+                  <div className="hp-agent-pick-foot-right">
+                    <button type="button" className="btn" disabled={pickerBusy} onClick={() => setPickerTaskId(null)}>取消</button>
+                    <button
+                      type="submit"
+                      className="btn primary"
+                      disabled={pickerBusy || !newAgent.name.trim() || !newAgent.role.trim()}
+                    >
+                      {pickerBusy ? '创建中…' : '创建并指派'}
+                    </button>
+                  </div>
+                </div>
+              </form>
+            )}
           </div>
         </div>
       )}

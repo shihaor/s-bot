@@ -100,7 +100,7 @@ import {
 } from './api';
 import { droppedPath, hasFileDrag, hasMemberDrag, isDirectoryDrag, readFileDrag, readMemberDrag, setFileDrag, setMemberDrag, type MemberPayload } from './drag';
 import { matchCopied } from './clip';
-import Home, { type HomeChainStepView, type HomeChainView, type HomeCompanionMessage, type HomeSession } from './Home';
+import Home, { type ChainAgentDraft, type HomeChainStepView, type HomeChainView, type HomeCompanionMessage, type HomeSession } from './Home';
 import Intro from './Intro';
 import AgentsPage from './AgentsPage';
 import SkillsPage from './SkillsPage';
@@ -1029,7 +1029,14 @@ export default function App() {
   /** 首页任务链：AI 拆解 → 拆成任务 → 按步骤顺序派发给智能体 → 用户选择跟踪方式 */
   const [homeChain, setHomeChain] = useState<HomeChainView | null>(null);
   /** 正在后台顺序执行的任务链：防止同一任务链重复启动；删除历史会话时用于停止后续步骤 */
-  const chainRunsRef = useRef<Map<string, { cancelled: boolean }>>(new Map());
+  const chainRunsRef = useRef<Map<string, {
+    cancelled: boolean;
+    /** 当前运行中的步骤副本：运行期间手动指派/更换智能体时同步修改，下一次循环即可读到 */
+    steps?: HomeChainStepView[];
+    activeIndex?: number;
+    /** 运行期间给已跳过的步骤补指派了智能体，结束后需要再跑一轮 */
+    rerun?: boolean;
+  }>>(new Map());
   /** 首页陪伴对话：天气、心情等非任务闲聊的简短对话 */
   const [homeCompanion, setHomeCompanion] = useState<HomeCompanionMessage[]>([]);
   /** 首页历史会话：陪伴对话与任务链都留存，拆完任务后仍可回看 */
@@ -4877,9 +4884,10 @@ export default function App() {
   async function runHomeChain(initialChain: HomeChainView, openChoice = false): Promise<void> {
     const chainId = initialChain.id;
     if (chainRunsRef.current.has(chainId)) return;
-    const handle = { cancelled: false };
-    chainRunsRef.current.set(chainId, handle);
+    const handle: { cancelled: boolean; steps?: HomeChainStepView[]; activeIndex?: number; rerun?: boolean } = { cancelled: false };
     const steps: HomeChainStepView[] = initialChain.steps.map((s) => ({ ...s }));
+    handle.steps = steps;
+    chainRunsRef.current.set(chainId, handle);
     let choiceShown = !openChoice;
 
     const syncChain = (patch: Partial<HomeChainView>) => {
@@ -4928,12 +4936,18 @@ export default function App() {
     };
 
     let failedStep: HomeChainStepView | null = null;
+    let pausedUnassigned: HomeChainStepView | null = null;
     try {
       syncChain({ status: 'running' });
       // 先把刷新/重开时留在“执行中/等待确认”的步骤恢复或确认，再继续后面的步骤
-      for (const step of steps) {
+      for (let i = 0; i < steps.length; i++) {
+        const step = steps[i]!;
         if (handle.cancelled) return;
-        if (!step.agentId) { patchStep(step.taskId, { dispatchState: 'unassigned' }); continue; }
+        handle.activeIndex = i;
+        if (!step.agentId) {
+          patchStep(step.taskId, { dispatchState: 'unassigned' });
+          continue;
+        }
         if (step.dispatchState === 'dispatched' || step.dispatchState === 'dispatching' || step.dispatchState === 'paused') {
           patchStep(step.taskId, { dispatchState: 'dispatched' });
           const rec = await recoverStep(step);
@@ -4957,11 +4971,16 @@ export default function App() {
           }
         }
       }
-      if (!failedStep) {
+      if (!failedStep && !pausedUnassigned) {
         for (let i = 0; i < steps.length; i++) {
           if (handle.cancelled) return;
+          handle.activeIndex = i;
           const step = steps[i]!;
-          if (!step.agentId) { patchStep(step.taskId, { dispatchState: 'unassigned' }); continue; }
+          if (!step.agentId) {
+            patchStep(step.taskId, { dispatchState: 'unassigned' });
+            pausedUnassigned = step;
+            break;
+          }
           if (step.dispatchState === 'done' || step.dispatchState === 'unassigned') continue;
           if (step.dispatchState === 'failed' || step.dispatchState === 'blocked') {
             failedStep = step;
@@ -5024,24 +5043,37 @@ export default function App() {
       syncChain({ status: 'running', choiceOpen: false });
       await refreshTasks().catch(() => {});
       const doneCount = steps.filter((s) => s.dispatchState === 'done').length;
-      const unassignedCount = steps.filter((s) => !s.agentId).length;
       const failedCount = steps.filter((s) => s.dispatchState === 'failed' || s.dispatchState === 'blocked').length;
       if (failedStep) {
         showToast(`任务链已暂停：「${failedStep.title}」失败，${failedCount} 个步骤未完成，可重试未完成步骤`);
-      } else if (unassignedCount > 0 && doneCount + unassignedCount >= steps.length) {
-        showToast(`任务链已顺序完成 ${doneCount}/${steps.length} 步，${unassignedCount} 个未指派步骤已保留为待办`);
+      } else if (pausedUnassigned) {
+        showToast(`任务链等待指派：步骤「${pausedUnassigned.title}」没有匹配到智能体，请选择或新建智能体后继续`);
       } else if (steps.length > 0) {
         showToast(`任务链已按顺序完成 ${doneCount}/${steps.length} 个步骤`);
       }
     } finally {
       chainRunsRef.current.delete(chainId);
+      const shouldRerun = !!handle.rerun && !handle.cancelled
+        && steps.some((s) => s.agentId && s.dispatchState === 'pending')
+        && !steps.some((s) => s.dispatchState === 'failed' || s.dispatchState === 'blocked');
+      if (shouldRerun) {
+        const next: HomeChainView = {
+          ...initialChain,
+          steps: steps.map((s) => ({ ...s })),
+          status: 'running',
+          choiceOpen: false,
+        };
+        setHomeChain((prev) => (prev && prev.id === chainId ? next : prev));
+        setHomeSessions((prev) => prev.map((s) => (s.kind === 'chain' && s.id === chainId
+          ? { ...s, updatedAt: Date.now(), chain: next }
+          : s)));
+        window.setTimeout(() => { void runHomeChain(next, false); }, 80);
+      }
     }
   }
 
-  /** 手动继续/重试任务链：把失败和被中止的步骤恢复为待执行，再按顺序跑未完成的步骤 */
-  function resumeHomeChain() {
-    const cur = homeChain;
-    if (!cur || cur.status === 'planning' || chainRunsRef.current.has(cur.id)) return;
+  /** 把失败/被阻塞的步骤恢复为待执行，用于手动继续或更换智能体后的自动继续 */
+  function buildResumeChain(cur: HomeChainView): HomeChainView {
     const steps = cur.steps.map((s) => {
       if (!s.agentId) return { ...s, dispatchState: 'unassigned' as const };
       if (s.dispatchState === 'failed' || s.dispatchState === 'blocked') {
@@ -5049,9 +5081,122 @@ export default function App() {
       }
       return s;
     });
-    const next: HomeChainView = { ...cur, steps, status: 'running', choiceOpen: false };
+    return { ...cur, steps, status: 'running', choiceOpen: false };
+  }
+
+  /** 手动继续/重试任务链：把失败和被中止的步骤恢复为待执行，再按顺序跑未完成的步骤 */
+  function resumeHomeChain() {
+    const cur = homeChain;
+    if (!cur || cur.status === 'planning' || chainRunsRef.current.has(cur.id)) return;
+    const next = buildResumeChain(cur);
     setHomeChain(next);
     void runHomeChain(next, false);
+  }
+
+  /** 给任务链步骤指派/更换智能体：更新任务负责人，并在没有活动运行时自动继续执行 */
+  async function assignChainAgentToStep(taskId: string, agent: { id: string; name: string }): Promise<boolean> {
+    const cur = homeChain;
+    if (!cur || cur.status === 'planning') { showToast('任务链尚未生成完成'); return false; }
+    const targetIdx = cur.steps.findIndex((s) => s.taskId === taskId);
+    if (targetIdx < 0) { showToast('找不到该任务链步骤'); return false; }
+    const target = cur.steps[targetIdx]!;
+    if (target.dispatchState === 'done') { showToast('该步骤已完成，无需更换智能体'); return false; }
+    if (target.dispatchState === 'dispatching' || target.dispatchState === 'dispatched' || target.dispatchState === 'paused') {
+      showToast('该步骤正在执行中，请等待完成后再更换智能体');
+      return false;
+    }
+    const patch: Partial<HomeChainStepView> = {
+      agentId: agent.id,
+      agentName: agent.name,
+      convId: null,
+      dispatchState: 'pending',
+      error: undefined,
+      result: undefined,
+      startedAt: undefined,
+      endedAt: undefined,
+    };
+    const wasFailed = target.dispatchState === 'failed';
+    const blockedByEarlier = cur.steps.slice(0, targetIdx)
+      .some((s) => s.dispatchState === 'failed' || s.dispatchState === 'blocked');
+    const nextSteps = cur.steps.map((s, idx) => {
+      if (idx === targetIdx) return { ...s, ...patch };
+      if (wasFailed && idx > targetIdx && s.agentId && s.dispatchState === 'blocked') {
+        return { ...s, dispatchState: 'pending' as const, error: undefined, endedAt: undefined };
+      }
+      return s;
+    });
+
+    const run = chainRunsRef.current.get(cur.id);
+    let nextForRun: HomeChainView | null = null;
+    if (run) {
+      // 运行中的链路：同步修改运行副本；如果该步骤已经跑过（之前未指派被跳过），结束后补跑一轮
+      if (run.steps) {
+        const live = run.steps.find((s) => s.taskId === taskId);
+        if (live) Object.assign(live, patch);
+      }
+      if (run.activeIndex != null && targetIdx <= run.activeIndex) run.rerun = true;
+      setHomeChain((prev) => (prev && prev.id === cur.id
+        ? { ...prev, steps: prev.steps.map((s) => (s.taskId === taskId ? { ...s, ...patch } : s)) }
+        : prev));
+      setHomeSessions((prev) => prev.map((s) => (s.kind === 'chain' && s.chain && s.id === cur.id
+        ? { ...s, updatedAt: Date.now(), chain: { ...s.chain, steps: s.chain.steps.map((x) => (x.taskId === taskId ? { ...x, ...patch } : x)) } }
+        : s)));
+    } else {
+      nextForRun = { ...cur, steps: nextSteps, status: 'running', choiceOpen: false };
+      setHomeChain(nextForRun);
+      setHomeSessions((prev) => prev.map((s) => (s.kind === 'chain' && s.chain && s.id === cur.id
+        ? { ...s, updatedAt: Date.now(), chain: nextForRun! }
+        : s)));
+    }
+
+    try {
+      await updateTaskApi(taskId, { assigneeId: agent.id, conversationId: null, status: 'todo' });
+    } catch { /* 任务同步失败不阻断任务链 */ }
+    void refreshTasks();
+
+    const changed = !!target.agentId && target.agentId !== agent.id;
+    const action = target.agentId ? (changed ? `已更换智能体为「${agent.name}」` : `已重新指派「${agent.name}」`) : `已指派智能体「${agent.name}」`;
+    if (!run && blockedByEarlier) {
+      showToast(`${action}；请先处理前序失败步骤后再继续执行`);
+    } else {
+      showToast(`${action}，任务链将继续执行`);
+    }
+    if (!run && nextForRun && !blockedByEarlier) {
+      const chainToRun = nextForRun;
+      window.setTimeout(() => { void runHomeChain(chainToRun, false); }, 0);
+    }
+    return true;
+  }
+
+  async function handleAssignChainAgent(taskId: string, agentId: string): Promise<boolean> {
+    const agent = agents.find((a) => a.id === agentId);
+    if (!agent) { showToast('找不到该智能体'); return false; }
+    return assignChainAgentToStep(taskId, { id: agent.id, name: agent.name });
+  }
+
+  async function handleCreateChainAgent(taskId: string, draft: ChainAgentDraft): Promise<{ id: string; name: string }> {
+    const name = draft.name.trim();
+    const role = draft.role.trim();
+    if (!name || !role) throw new Error('请填写智能体名字和职位');
+    const colors = ['#5B8CFF', '#3DDC97', '#F5A524', '#C77DFF', '#FF7A9C', '#37C3D6', '#A0E85C', '#FF9F5A'];
+    const color = colors[agents.length % colors.length]!;
+    const description = draft.description.trim() || `负责「${role}」相关工作`;
+    const agent = await createAgentApi({
+      name,
+      role,
+      color,
+      description,
+      skills: draft.skills,
+      systemPrompt: draft.systemPrompt.trim() || `你是${name}，${role}。${description}`,
+      modelId: null,
+      visibility: 'team',
+      tools: { read: true, web: false, shell: false },
+      kbIds: [],
+    });
+    setAgents((prev) => (prev.some((a) => a.id === agent.id) ? prev : [...prev, agent]));
+    const ok = await assignChainAgentToStep(taskId, { id: agent.id, name: agent.name });
+    if (!ok) throw new Error('智能体已创建，但指派给任务链步骤失败');
+    return { id: agent.id, name: agent.name };
   }
 
   /** 首页一句话输入：AI 拆解任务链 → 创建任务 → 按步骤顺序派发给智能体，不跳离首页，由用户决定是否进入智能体跟踪 */
@@ -5139,6 +5284,7 @@ export default function App() {
       setHomeChain(stored);
       const unfinished = stored.sequential
         && stored.status !== 'planning'
+        && !stored.steps.some((x) => !x.agentId || x.dispatchState === 'unassigned')
         && stored.steps.some((x) => x.agentId && (x.dispatchState === 'pending' || x.dispatchState === 'dispatching' || x.dispatchState === 'dispatched' || x.dispatchState === 'paused'));
       if (unfinished) void runHomeChain(stored, false);
     } else {
@@ -5894,6 +6040,8 @@ export default function App() {
               }}
               onSubmitPrompt={handleHomeChainPrompt}
               onResumeChain={resumeHomeChain}
+              onAssignChainAgent={handleAssignChainAgent}
+              onCreateChainAgent={handleCreateChainAgent}
               onEnterChainTracking={(convId) => {
                 setHomeChain((prev) => (prev ? { ...prev, choiceOpen: false, stayTracking: false } : prev));
                 if (convId) {

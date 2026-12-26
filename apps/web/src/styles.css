@@ -1910,10 +1910,58 @@ html { transition: background-color 0.16s ease, color 0.16s ease; }
   color: #ffb1a6; padding: 2px 6px; margin-top: 4px; border-radius: 5px;
   background: var(--danger-soft);
 }
-.hp-chain-step-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 6px; }
+.hp-chain-step-main p.hp-chain-step-hint {
+  color: #ffd08a; padding: 2px 6px; margin-top: 4px; border-radius: 5px;
+  background: var(--warn-soft);
+}
+.hp-chain-step-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 6px; flex-wrap: wrap; }
+.hp-chain-step-tools { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.hp-chain-step-btn {
+  border: 1px solid rgba(91, 140, 255, .3); background: var(--accent-soft); color: #c6d7ff;
+  border-radius: 7px; padding: 3px 8px; font-size: 10px; line-height: 1.4; transition: all .15s; white-space: nowrap;
+}
+.hp-chain-step-btn:hover { background: rgba(91, 140, 255, .22); border-color: rgba(91, 140, 255, .5); }
+.hp-chain-step-btn.primary { background: linear-gradient(180deg, #5b8cff, #3f6de0); border-color: #4c78e8; color: #fff; font-weight: 600; }
 .hp-agent-av.unassigned { color: var(--text-faint); border: 1px dashed var(--border); background: var(--bg-soft); }
 .hp-chain-view { color: var(--accent); font-size: 10.5px; white-space: nowrap; }
 .hp-chain-view:hover { text-decoration: underline; }
+
+/* 任务链手动选择 / 新建智能体弹窗 */
+.hp-agent-pick-sheet { width: 620px; }
+.hp-agent-pick-body { display: flex; flex-direction: column; gap: 10px; }
+.hp-agent-pick-list { display: flex; flex-direction: column; gap: 6px; max-height: 300px; overflow-y: auto; padding-right: 2px; }
+.hp-agent-pick-empty {
+  padding: 16px 12px; text-align: center; font-size: 11.5px; color: var(--text-faint);
+  border: 1px dashed var(--border-soft); border-radius: 10px; background: var(--bg-soft);
+}
+.hp-agent-pick-row {
+  width: 100%; display: flex; align-items: center; gap: 9px; padding: 8px 10px;
+  border: 1px solid var(--border-soft); border-radius: 10px; background: var(--bg-soft);
+  color: var(--text); text-align: left; transition: all .15s;
+}
+.hp-agent-pick-row:hover { border-color: rgba(91, 140, 255, .45); background: var(--bg-hover); }
+.hp-agent-pick-row.current { border-color: rgba(61, 220, 151, .35); background: rgba(61, 220, 151, .06); }
+.hp-agent-pick-row:disabled { opacity: .6; cursor: default; }
+.hp-agent-pick-row .hp-agent-av { width: 26px; height: 26px; flex: 0 0 26px; border-radius: 8px; font-size: 11px; }
+.hp-agent-pick-info { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.hp-agent-pick-info b { font-size: 12px; font-weight: 650; color: var(--text); display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap; }
+.hp-agent-pick-info b em { font-style: normal; font-weight: 500; font-size: 10px; color: var(--text-faint); }
+.hp-agent-pick-info > span { font-size: 10.5px; color: var(--text-faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hp-agent-pick-choose {
+  flex: 0 0 auto; font-size: 10px; color: #a9c2ff; padding: 2px 8px; border-radius: 999px;
+  border: 1px solid rgba(91, 140, 255, .32); background: var(--accent-soft);
+}
+.hp-agent-pick-row.current .hp-agent-pick-choose { color: #8ee8c2; border-color: rgba(61, 220, 151, .3); background: var(--success-soft); }
+.hp-agent-pick-foot { justify-content: space-between; align-items: center; flex-wrap: wrap; }
+.hp-agent-pick-foot-right { display: flex; align-items: center; gap: 10px; margin-left: auto; }
+.hp-agent-create-form { display: flex; flex-direction: column; min-height: 0; flex: 1 1 auto; }
+.hp-agent-create-body { padding-top: 14px; }
+.hp-agent-create-body .field { margin-bottom: 12px; }
+.hp-agent-create-body .field:last-of-type { margin-bottom: 0; }
+.hp-agent-form-err {
+  font-size: 11px; color: #ffb1a6; background: var(--danger-soft);
+  border: 1px solid rgba(242, 109, 109, .3); border-radius: 8px; padding: 6px 9px; margin-top: 8px;
+}
 .hp-chain-foot {
   flex: 0 0 auto; margin-top: 9px; padding-top: 9px; border-top: 1px dashed var(--border-soft);
   display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
