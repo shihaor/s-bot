@@ -71,6 +71,24 @@ export interface HomeSession {
   chain?: HomeChainView;
 }
 
+export interface HomeAgentStream {
+  id: string;
+  agentId: string;
+  name: string;
+  role: string;
+  color: string;
+  initial: string;
+  text: string;
+  tools: Array<{
+    toolId: string;
+    name: string;
+    detail: string;
+    status: 'running' | 'ok' | 'failed';
+    output?: string;
+    durationMs?: number;
+  }>;
+}
+
 interface Props {
   agents: Agent[];
   conversations: Conversation[];
@@ -83,6 +101,8 @@ interface Props {
   history: HomeSession[];
   activeSessionId: string | null;
   runningIds: string[];
+  /** 各会话正在流式输出的内容（思考过程、工具步骤、实时回复） */
+  agentStreams: Record<string, HomeAgentStream>;
   onOpenSession: (id: string) => void;
   onDeleteSession: (id: string) => void;
   onNewSession: () => void;
@@ -351,6 +371,37 @@ function buildCarePlan(seq: number, hour: number, ctx: CareContext): CarePlan {
   return humane[(seq + Math.floor(hour / 3)) % humane.length] ?? humane[0]!;
 }
 
+const HOME_TOOL_LABELS: Record<string, string> = {
+  read: '读取',
+  write: '写入',
+  edit: '修改',
+  patch: '修改',
+  apply_patch: '改文件',
+  shell: '执行',
+  bash: '执行',
+  execute: '编排',
+  glob: '查找',
+  grep: '搜索',
+  list: '列出',
+  webfetch: '抓取',
+  websearch: '搜索',
+  skill: '技能',
+  task: '子任务',
+  subagent: '子任务',
+  todowrite: '清单',
+  question: '提问',
+};
+
+function homeToolLabel(name: string, detail?: string): string {
+  const label = HOME_TOOL_LABELS[name] ?? name;
+  return detail ? `${label} ${detail}` : label;
+}
+
+function truncateLiveText(text: string, max = 2400): string {
+  if (text.length <= max) return text;
+  return `…（前面已省略 ${text.length - max} 字）\n${text.slice(-max)}`;
+}
+
 function chainStepStatusText(s: HomeChainStepView): string {
   switch (s.dispatchState) {
     case 'unassigned': return '未指派';
@@ -392,6 +443,7 @@ export default function Home({
   history,
   activeSessionId,
   runningIds,
+  agentStreams,
   onOpenSession,
   onDeleteSession,
   onNewSession,
@@ -566,6 +618,10 @@ export default function Home({
     return [...map.values()];
   }, [chain]);
   const agentConvKey = agentContainers.map((c) => c.convId).join(',');
+  const liveStreamKey = agentContainers.map((c) => {
+    const s = agentStreams[c.convId];
+    return `${c.convId}:${s?.text.length ?? 0}:${(s?.tools ?? []).map((t) => t.status).join(',')}`;
+  }).join('|');
 
   // 轮询各智能体会话消息，首页直接展示回复（容器内也可继续发消息）
   useEffect(() => {
@@ -599,7 +655,7 @@ export default function Home({
     for (const el of Object.values(agentThreadRefs.current)) {
       if (el) el.scrollTop = el.scrollHeight;
     }
-  }, [agentThreads]);
+  }, [agentThreads, liveStreamKey]);
 
   const activeTasks = useMemo(
     () => tasks
@@ -1459,7 +1515,9 @@ export default function Home({
                 <div className="hp-agent-grid">
                   {agentContainers.map((c) => {
                     const agent = c.agentId ? agentById.get(c.agentId) : null;
-                    const live = runningIds.includes(c.convId) || !!agentSending[c.convId];
+                    const stream = agentStreams[c.convId] ?? null;
+                    const activeTool = stream ? ([...stream.tools].reverse().find((t) => t.status === 'running') ?? null) : null;
+                    const live = runningIds.includes(c.convId) || !!agentSending[c.convId] || !!stream;
                     const msgs = (agentThreads[c.convId] ?? [])
                       .filter((m) => {
                         if (m.authorType === 'system' || m.createdAt < chainStartedAt - 1000) return false;
@@ -1491,13 +1549,13 @@ export default function Home({
                             <em>{c.steps.map((s) => s.title).join(' · ')}</em>
                           </span>
                           <span className={`hp-agent-box-state${live ? ' live' : ''}`}>
-                            {live ? '执行中' : msgs.length > 0 ? '已回复' : '等待回复'}
+                            {live ? (activeTool ? '执行中' : '思考中') : msgs.length > 0 ? '已回复' : '等待回复'}
                           </span>
                           <span className="hp-agent-box-open">打开 ↗</span>
                         </div>
                         <div className="hp-agent-thread" ref={(el) => { agentThreadRefs.current[c.convId] = el; }}>
-                          {msgs.length === 0 && (
-                            <div className="hp-agent-empty">{live ? '正在处理任务，等待回复…' : '已派发任务，等待智能体回复…'}</div>
+                          {msgs.length === 0 && !live && (
+                            <div className="hp-agent-empty">已派发任务，等待智能体回复…</div>
                           )}
                           {msgs.map((m) => {
                             const isUser = m.authorType === 'user';
@@ -1579,6 +1637,44 @@ export default function Home({
                               </div>
                             );
                           })}
+                          {live && (
+                            <div className="hp-agent-live" aria-live="polite">
+                              <div className="hp-agent-live-head">
+                                <span className="dots"><i /><i /><i /></span>
+                                <b>思考过程</b>
+                                <span className="hp-agent-live-status">
+                                  {activeTool
+                                    ? `正在${homeToolLabel(activeTool.name, activeTool.detail)}`
+                                    : stream?.text
+                                      ? '正在组织回复…'
+                                      : '正在思考…'}
+                                </span>
+                              </div>
+                              {stream && stream.tools.length > 0 && (
+                                <div className="hp-agent-live-tools">
+                                  {stream.tools.slice(-8).map((t) => (
+                                    <div key={t.toolId} className={`hp-agent-live-tool ${t.status}`}>
+                                      <span className="dot" />
+                                      <span className="name" title={homeToolLabel(t.name, t.detail)}>
+                                        {homeToolLabel(t.name, t.detail)}
+                                      </span>
+                                      <em>{t.status === 'running' ? '进行中' : t.status === 'failed' ? '失败' : '完成'}</em>
+                                    </div>
+                                  ))}
+                                </div>
+                              )}
+                              {stream?.text ? (
+                                <div className="hp-agent-live-text">
+                                  <pre>{truncateLiveText(stream.text)}</pre>
+                                  <span className="hp-agent-live-cursor" />
+                                </div>
+                              ) : (
+                                <div className="hp-agent-live-wait">
+                                  {stream?.tools.length ? '正在等待下一步输出…' : '正在理解任务并思考下一步…'}
+                                </div>
+                              )}
+                            </div>
+                          )}
                         </div>
                         <div className="hp-agent-compose">
                           <input

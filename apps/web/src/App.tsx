@@ -3513,7 +3513,45 @@ export default function App() {
     markRunning(convId, true);
     try {
       await sendMessage(convId, { text: trimmed }, (e) => {
-        if (e.type === 'permission.ask') {
+        if (e.type === 'message.start') {
+          clearStreamDelta(convId);
+          setStreamingMap((m) => ({
+            ...m,
+            [convId]: {
+              conversationId: convId,
+              id: e.id,
+              agentId: e.agentId,
+              name: e.name,
+              role: e.role,
+              color: e.color,
+              initial: e.initial,
+              text: '',
+              tools: [],
+            },
+          }));
+        } else if (e.type === 'message.delta') {
+          queueStreamDelta(convId, e.delta);
+        } else if (e.type === 'tool') {
+          setStreamingMap((m) => {
+            const cur = m[convId];
+            if (!cur) return m;
+            const tools = [...cur.tools];
+            const idx = tools.findIndex((t) => t.toolId === e.toolId);
+            if (idx >= 0) {
+              tools[idx] = {
+                ...tools[idx]!,
+                name: e.name ?? tools[idx]!.name,
+                detail: e.detail ?? tools[idx]!.detail,
+                status: e.status,
+                output: e.output !== undefined ? e.output : tools[idx]!.output,
+                durationMs: e.durationMs !== undefined ? e.durationMs : tools[idx]!.durationMs,
+              };
+            } else {
+              tools.push({ toolId: e.toolId, name: e.name ?? 'tool', detail: e.detail ?? '', status: e.status, output: e.output, durationMs: e.durationMs });
+            }
+            return { ...m, [convId]: { ...cur, tools } };
+          });
+        } else if (e.type === 'permission.ask') {
           setPermissionReq({ requestID: e.requestID, action: e.action, resources: e.resources, agentId: e.agentId });
         } else if (e.type === 'form.ask') {
           setFormReq({ formID: e.formID, title: e.title, fields: Array.isArray(e.fields) ? e.fields : [], agentId: e.agentId });
@@ -3532,13 +3570,17 @@ export default function App() {
         } else if (e.type === 'human.resume') {
           setHumanWait((cur) => (cur?.runId === e.runId ? null : cur));
         } else if (e.type === 'message.error') {
+          clearStreaming(convId);
           showToast(`执行失败：${String(e.error ?? '未知错误')}`);
+        } else if (e.type === 'message.end') {
+          clearStreaming(convId);
         }
       });
     } catch (e) {
       showToast(`发送失败：${String((e as Error)?.message ?? e)}`);
       throw e;
     } finally {
+      clearStreaming(convId);
       markRunning(convId, false);
       void refreshTasks();
       void refreshConversations();
@@ -6031,6 +6073,7 @@ export default function App() {
               history={homeSessions}
               activeSessionId={homeCurrentSessionId}
               runningIds={runningIds}
+              agentStreams={streamingMap}
               onOpenSession={openHomeSession}
               onDeleteSession={deleteHomeSession}
               onNewSession={startNewHomeSession}
