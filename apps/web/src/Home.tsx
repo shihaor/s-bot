@@ -63,12 +63,13 @@ export interface HomeCompanionMessage {
 
 export interface HomeSession {
   id: string;
-  kind: 'chat' | 'chain';
+  kind: 'chat' | 'chain' | 'workbench';
   title: string;
   createdAt: number;
   updatedAt: number;
   companion?: HomeCompanionMessage[];
   chain?: HomeChainView;
+  action?: HomeActionView;
 }
 
 export interface HomeAgentStream {
@@ -1540,14 +1541,18 @@ export default function Home({
                   const isActive = activeSessionId === s.id;
                   const count = s.kind === 'chain'
                     ? (s.chain?.steps.length ?? 0)
-                    : (s.companion?.filter((m) => m.role === 'user').length ?? 0);
+                    : s.kind === 'chat'
+                      ? (s.companion?.filter((m) => m.role === 'user').length ?? 0)
+                      : 0;
+                  const kindLabel = s.kind === 'chain' ? '任务链' : s.kind === 'workbench' ? '工作台' : '陪伴';
+                  const metaLabel = s.kind === 'chain' ? `${count} 个任务` : s.kind === 'chat' ? `${count} 轮对话` : '配置记录';
                   return (
                     <div key={s.id} className={`hp-history-item${isActive ? ' active' : ''}`}>
                       <button type="button" className="hp-history-main" onClick={() => { onOpenSession(s.id); setOpenLeft(null); }}>
-                        <span className={`hp-history-kind ${s.kind}`}>{s.kind === 'chain' ? '任务链' : '陪伴'}</span>
+                        <span className={`hp-history-kind ${s.kind}`}>{kindLabel}</span>
                         <span className="hp-history-text">
                           <b>{s.title}</b>
-                          <em>{fmtAgo(s.updatedAt, nowTs)} · {s.kind === 'chain' ? `${count} 个任务` : `${count} 轮对话`}</em>
+                          <em>{fmtAgo(s.updatedAt, nowTs)} · {metaLabel}</em>
                         </span>
                       </button>
                       <button

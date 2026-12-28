@@ -1053,7 +1053,7 @@ export default function App() {
       const raw = localStorage.getItem(HOME_SESSIONS_KEY);
       const arr = raw ? JSON.parse(raw) : [];
       return Array.isArray(arr)
-        ? arr.filter((s: any) => s && typeof s.id === 'string' && (s.kind === 'chat' || s.kind === 'chain')).slice(0, 30)
+        ? arr.filter((s: any) => s && typeof s.id === 'string' && (s.kind === 'chat' || s.kind === 'chain' || s.kind === 'workbench')).slice(0, 30)
         : [];
     } catch {
       return [];
@@ -5260,12 +5260,55 @@ export default function App() {
     }
   }
 
+  /** 工作台配置完成后写入首页历史会话（只保存脱敏结果，不保存密码/Key/私钥） */
+  function recordHomeActionHistory(action: HomeActionView) {
+    if (action.status !== 'completed') return;
+    const nowAt = Date.now();
+    const title = action.actionId === 'theme.configure'
+      ? `配置主题：${String(action.result?.themeLabel ?? action.result?.theme ?? '')}`
+      : action.actionId === 'ragflow.configure'
+        ? `配置 RAGFlow（启用 ${String(action.result?.enabledCount ?? action.selectedKbIds?.length ?? 0)} 个知识库）`
+        : action.result?.server
+          ? `连接服务器 ${String(action.result.server.name)}（${String(action.result.server.host)}）`
+          : '连接服务器';
+    const snapshot: HomeActionView = {
+      kind: 'workbench',
+      id: action.id,
+      actionId: action.actionId,
+      title: action.title,
+      reply: action.reply,
+      status: 'completed',
+      fields: [],
+      values: {},
+      result: action.result,
+      ...(action.selectedKbIds ? { selectedKbIds: action.selectedKbIds } : {}),
+    };
+    const sessionId = `hact_${action.id}`;
+    setHomeSessions((prev) => {
+      const existing = prev.find((s) => s.id === sessionId);
+      const entry: HomeSession = {
+        id: sessionId,
+        kind: 'workbench',
+        title,
+        createdAt: existing?.createdAt ?? nowAt,
+        updatedAt: nowAt,
+        action: snapshot,
+      };
+      return [entry, ...prev.filter((s) => s.id !== sessionId)].slice(0, 30);
+    });
+  }
+
+  function commitHomeAction(next: HomeActionView) {
+    setHomeAction(next);
+    applyHomeActionTheme(next);
+    recordHomeActionHistory(next);
+  }
+
   async function handleHomeActionExecute(values: Record<string, string>) {
     if (!homeAction) return;
     try {
       const next = await executeHomeAction(homeAction.id, { values });
-      setHomeAction(next);
-      applyHomeActionTheme(next);
+      commitHomeAction(next);
       if (next.status === 'error' && next.error) showToast(next.error);
       else if (next.status === 'select_kb') showToast('RAGFlow 连接成功，请勾选要启用的知识库');
       else if (next.status === 'completed') {
@@ -5284,7 +5327,7 @@ export default function App() {
     if (!homeAction) return;
     try {
       const next = await selectHomeActionKb(homeAction.id, ids);
-      setHomeAction(next);
+      commitHomeAction(next);
       showToast(`已保存，启用 ${ids.length} 个知识库`);
     } catch (e) {
       showToast(String((e as Error)?.message ?? e));
@@ -5307,8 +5350,7 @@ export default function App() {
     if (homeAction && homeAction.status !== 'completed') {
       try {
         const next = await replyHomeAction(homeAction.id, { text: promptText });
-        setHomeAction(next);
-        applyHomeActionTheme(next);
+        commitHomeAction(next);
         if (next.status === 'error' && next.error) showToast(next.error);
         else if (next.status === 'select_kb') showToast('RAGFlow 连接成功，请勾选要启用的知识库');
       } catch (e) {
@@ -5409,7 +5451,11 @@ export default function App() {
     if (!s) return;
     setHomeCurrentSessionId(s.id);
     setHomeAction(null);
-    if (s.kind === 'chain' && s.chain) {
+    if (s.kind === 'workbench' && s.action) {
+      setHomeChain(null);
+      setHomeCompanion([]);
+      setHomeAction({ ...s.action, status: 'completed', fields: [], values: {} });
+    } else if (s.kind === 'chain' && s.chain) {
       setHomeCompanion([]);
       const stored: HomeChainView = { ...s.chain, choiceOpen: false };
       setHomeChain(stored);
@@ -5432,7 +5478,9 @@ export default function App() {
     if (homeCurrentSessionId === id) {
       setHomeCurrentSessionId(null);
       if (target?.kind === 'chain') setHomeChain((c) => (c && c.id === id ? null : c));
-      else setHomeCompanion([]);
+      else if (target?.kind === 'workbench') {
+        if (target.action?.id && homeAction?.id === target.action.id) setHomeAction(null);
+      } else setHomeCompanion([]);
     }
   }
 
