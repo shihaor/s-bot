@@ -2433,7 +2433,7 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
           </p>
         )}
         <p className="sub" style={{ margin: '8px 0 0', wordBreak: 'break-word' }}>
-          MCP 入口：{(penpotUrl.trim() || 'http://10.200.26.183:9001').replace(/\/+$/, '')}/mcp/stream；Key 仅保存在本机并加密，界面不回显。测试会读取 MCP 工具列表并用只读工具检查设计文件会话，不会修改设计文件；「保存并等待连接」会在 MCP 服务连通后自动等待你在 Penpot 点击 MCP → Connect。
+          MCP 入口：{(penpotUrl.trim() || 'http://10.200.26.183:9001').replace(/\/+$/, '')}/mcp/stream；Key 仅保存在本机并加密，界面不回显。测试会读取 MCP 工具列表，并通过只读 execute_code 探测代码检查设计文件会话，不会修改设计文件；「保存并等待连接」会在 MCP 服务连通后自动等待你在 Penpot 点击 MCP → Connect。
         </p>
       </div>
 

@@ -888,7 +888,7 @@ app.patch('/api/settings', async (c) => {
   return c.json({ data: settingsForClient() });
 });
 
-/** 测试 Penpot MCP 连接（先验证 MCP 服务和工具列表，再用只读工具检查设计文件会话；不修改设计文件） */
+/** 测试 Penpot MCP 连接（先验证 MCP 服务和工具列表，再用只读 execute_code 探测设计文件会话；不修改设计文件） */
 app.post('/api/penpot/test', async (c) => {
   const b = await c.req.json().catch(() => ({} as any));
   const result = await testPenpotMcpConnection({
@@ -8905,7 +8905,7 @@ function buildOpencodePrompt(
       '2. 设计页面 / 生成页面：可以直接写入，但先读取现有组件、颜色、字体、间距 token 和页面结构，优先复用已有组件与 token；大规模修改、删除、重排前先向用户说明并确认；分小步创建，完成后概述改动并尽量导出预览图确认。',
       '3. 设计稿转代码：支持 Vue2、Vue3、React。先确认目标项目和框架/样式方案（用户未指定则先问）；Vue2 优先 Options API + 项目现有样式方案，Vue3 可用 Composition API / <script setup>，React 用函数组件 + Hooks，并跟随项目是否使用 TypeScript、Tailwind 或 CSS Modules。读取页面结构、文本、组件和 token，导出所需图标/图片；按目标项目已有规范生成组件与样式；写入工作区后尽量运行构建、类型检查或测试。',
       '4. 设计稿转代码的视觉验证：如果当前工具里有 Playwright / 浏览器工具（browser_navigate、browser_resize、browser_take_screenshot 等），启动生成的页面并用与设计稿一致的视口截图，再与 Penpot 的 export_shape 设计图对比，优先修正布局、颜色、字体、间距差异，修正后重新截图确认；如果没有浏览器工具或模型不支持看图，至少完成构建、类型检查或测试，并明确说明未做截图对比。不要把 Playwright 当作 Penpot 的连接通道，浏览器只用于预览和对比生成的页面。',
-      '5. Penpot 会话连接错误处理：如果工具返回 "No Penpot sessions are connected" / 会话未连接 / 会话失效 / 无权限，说明 MCP 服务和 Key 可能已经连通，但当前没有已连接的 Penpot 设计文件会话。请立即用清晰步骤告诉用户，不要在未连接时继续设计或假装成功：① 在浏览器打开 Penpot 并进入一个设计文件（不是仪表盘）；② 点击文件工具栏或右上角的 MCP 按钮，选择 MCP → Connect，确认按钮变为紫色 / 显示 Connected；③ 保持该 Penpot 标签页开启，不要让它休眠或长时间切到后台（2.20 支持多文件时可分别为每个标签页连接）；④ 如果连接后几秒按钮又变灰或断开，先硬刷新（Ctrl+Shift+R）或清除 Penpot 站点数据；仍不行则可能是 Penpot 2.20 的 MCP 断连已知问题，建议升级 Penpot 修复版本；⑤ 请用户确认已连接后，再调用 high_level_overview 验证并继续任务。若用户回复「已连接 / 连好了 / 重试」等，立即重新调用 high_level_overview 验证，确认成功后直接继续原设计 / 评审 / 转代码任务，不要让用户重说需求；若工具本身不可用或无权限，再检查设置里的地址和 MCP Key。',
+      '5. Penpot 会话连接错误处理：如果工具返回 "No Penpot sessions are connected" / 会话未连接 / 会话失效 / 无权限，说明 MCP 服务和 Key 可能已经连通，但当前没有已连接的 Penpot 设计文件会话。请立即用清晰步骤告诉用户，不要在未连接时继续设计或假装成功：① 在浏览器打开 Penpot 并进入一个设计文件（不是仪表盘）；② 点击文件工具栏或右上角的 MCP 按钮，选择 MCP → Connect，确认按钮变为紫色 / 显示 Connected；③ 保持该 Penpot 标签页开启，不要让它休眠或长时间切到后台（2.20 支持多文件时可分别为每个标签页连接）；④ 如果连接后几秒按钮又变灰或断开，先硬刷新（Ctrl+Shift+R）或清除 Penpot 站点数据；仍不行则可能是 Penpot 2.20 的 MCP 断连已知问题，建议升级 Penpot 修复版本；⑤ 请用户确认已连接后，调用 execute_code 执行一段只读探测代码（例如 `return { connected: true }`，不要修改任何设计数据）验证并继续任务。注意 high_level_overview 只返回工具说明，不依赖插件会话，不能用它判断是否已连接。若用户回复「已连接 / 连好了 / 重试」等，立即重新用只读 execute_code 探测验证，确认成功后直接继续原设计 / 评审 / 转代码任务，不要让用户重说需求；若工具本身不可用或无权限，再检查设置里的地址和 MCP Key。',
     ].join('\n')
     : '';
 

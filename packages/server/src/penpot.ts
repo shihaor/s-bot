@@ -6,7 +6,7 @@ export interface PenpotTestResult {
   tools?: string[];
   protocolVersion?: string;
   serverInfo?: { name?: string; version?: string };
-  /** MCP 服务可用后，进一步通过只读 high_level_overview 检查是否有已连接的 Penpot 设计文件会话 */
+  /** MCP 服务可用后，进一步通过只读 execute_code 探测代码检查是否有已连接的 Penpot 设计文件会话 */
   sessionConnected?: boolean;
   sessionError?: string;
   warning?: string;
@@ -283,12 +283,15 @@ async function runPenpotTestConnection(opts: { url?: string; key?: string } = {}
       : [];
     if (!tools.length) return { ok: false, error: 'Penpot MCP 连接成功但没有返回任何工具，请确认 MCP 服务版本与 enable-mcp 配置' };
 
-    // 4) 只读探测是否已有 Penpot 设计文件会话连接
+    // 4) 只读探测是否已有 Penpot 设计文件会话连接。
+    // 注意：high_level_overview 只返回 MCP 使用说明，不经过插件，没有会话也会成功；
+    // 必须用 execute_code 执行一段不写入任何数据的探测代码，才能真正验证插件连接。
     let sessionConnected: boolean | undefined;
     let sessionError = '';
-    if (tools.includes('high_level_overview')) {
+    if (tools.includes('execute_code')) {
       try {
-        const probeRes = await post({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'high_level_overview', arguments: {} } }, 12_000);
+        const probeCode = 'return { connected: true, page: (typeof penpot !== "undefined" && penpot.currentPage) ? String(penpot.currentPage.name || "") : "" };';
+        const probeRes = await post({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'execute_code', arguments: { code: probeCode } } }, 15_000);
         const probeText = await probeRes.text().catch(() => '');
         if (!probeRes.ok) {
           sessionConnected = false;
