@@ -190,6 +190,7 @@ You can also add models directly in **Settings → Model Services**. Once config
 - Design-to-code: supports Vue2, Vue3 and React, following the target project's framework, TypeScript, Tailwind / CSS Modules and existing conventions;
 - Visual verification: after generating a page, agents can use the existing Playwright browser plugin to preview it, capture a screenshot at the design viewport and compare it with Penpot's `export_shape` output, then fix differences; if the model cannot see images or the plugin is disabled, the agent states that screenshot comparison was skipped;
 - Design tasks reuse the normal workflow: home-page input identifies tasks, assigns agents and creates tasks automatically; direct chats with an agent keep the manual option to create a task;
+- Self-signed HTTPS sites: add/remove custom sites from **Settings → HTTPS Trusted Sites** (for example `https://10.200.26.183:9443`) and choose either **ignore HTTPS certificate verification (internal self-signed only)** or paste a custom CA certificate in PEM format. Added sites apply to both S-BOT connection tests and the execution engine with no browser launch flags required;
 - The topology view shows a **Penpot Design** node with configuration status and address, and the S-BOT manual includes Penpot MCP setup and usage instructions.
 
 ### 📚 Knowledge Base & Documents

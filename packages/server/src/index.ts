@@ -751,6 +751,30 @@ app.get('/api/settings', (c) => c.json({ data: settingsForClient() }));
 
 app.patch('/api/settings', async (c) => {
   const b = await c.req.json().catch(() => ({} as any));
+  const tlsExceptionsPatch: Array<{ id: string; origin: string; mode: 'ca' | 'insecure'; ca: string }> | undefined = Array.isArray(b?.tlsExceptions)
+    ? (() => {
+      const seen = new Set<string>();
+      const list: Array<{ id: string; origin: string; mode: 'ca' | 'insecure'; ca: string }> = [];
+      for (const item of b.tlsExceptions) {
+        if (!item || typeof item !== 'object') continue;
+        const mode: 'ca' | 'insecure' = item.mode === 'ca' ? 'ca' : 'insecure';
+        const ca = typeof item.ca === 'string' ? item.ca.trim() : '';
+        if (mode === 'ca' && !ca) continue;
+        let origin = String(item.origin ?? '').trim();
+        if (!origin) continue;
+        if (!/^https?:\/\//i.test(origin)) origin = `https://${origin}`;
+        try {
+          const u = new URL(origin);
+          if (u.protocol !== 'http:' && u.protocol !== 'https:') continue;
+          origin = u.origin;
+        } catch { continue; }
+        if (seen.has(origin)) continue;
+        seen.add(origin);
+        list.push({ id: String(item.id ?? '').trim() || `tls_${Date.now().toString(36)}_${list.length}`, origin, mode, ca });
+      }
+      return list;
+    })()
+    : undefined;
   const currentForPenpot = getSettings();
   let penpotUrlPatch = typeof b?.penpotUrl === 'string' ? b.penpotUrl.trim() : undefined;
   let penpotKeyPatch = typeof b?.penpotMcpKey === 'string' && b.penpotMcpKey.trim() ? b.penpotMcpKey.trim() : undefined;
@@ -821,6 +845,7 @@ app.patch('/api/settings', async (c) => {
     penpotUrl: penpotUrlPatch,
     // Key 留空表示保持原值；只有明确传入非空字符串才替换
     penpotMcpKey: penpotKeyPatch,
+    tlsExceptions: tlsExceptionsPatch,
     modelMaxConcurrency: Number.isFinite(Number(b?.modelMaxConcurrency))
       ? Math.min(32, Math.max(1, Math.round(Number(b.modelMaxConcurrency))))
       : undefined,
@@ -839,8 +864,8 @@ app.patch('/api/settings', async (c) => {
     // JMeter 配置变化后重启执行引擎，让智能体拿到最新的 JMeter MCP 工具与路径
     restartSidecar();
   }
-  if (b?.penpotEnabled !== undefined || b?.penpotUrl !== undefined || (typeof b?.penpotMcpKey === 'string' && b.penpotMcpKey.trim())) {
-    // Penpot 配置变化后立即写入执行引擎配置并重启，让智能体拿到最新的 Penpot MCP 工具
+  if (b?.penpotEnabled !== undefined || b?.penpotUrl !== undefined || (typeof b?.penpotMcpKey === 'string' && b.penpotMcpKey.trim()) || b?.tlsExceptions !== undefined) {
+    // Penpot / HTTPS 受信站点配置变化后立即写入执行引擎配置并重启，让智能体拿到最新的 Penpot MCP 工具与证书信任配置
     refreshConfig();
     restartSidecar();
   }

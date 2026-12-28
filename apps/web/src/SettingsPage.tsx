@@ -39,6 +39,7 @@ import {
   testSeafileConnection,
   triggerSeafileSync,
   type SeafileMapping,
+  type TlsException,
   type SeafileRepoInfo,
   type SeafileStatusData,
   fetchSbotReportStatus,
@@ -245,6 +246,12 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
   const penpotPollUrlRef = useRef('');
   const penpotPollDeadlineRef = useRef(0);
   const penpotPollBusyRef = useRef(false);
+  /* ---- HTTPS 受信站点（内网自签证书） ---- */
+  const [tlsExceptions, setTlsExceptions] = useState<TlsException[]>([]);
+  const [tlsOriginInput, setTlsOriginInput] = useState('');
+  const [tlsModeInput, setTlsModeInput] = useState<'ca' | 'insecure'>('insecure');
+  const [tlsCaInput, setTlsCaInput] = useState('');
+  const [tlsBusy, setTlsBusy] = useState(false);
   /* ---- 模型服务并发与路由 ---- */
   const [modelMaxConc, setModelMaxConc] = useState('4');
   const [modelPerConc, setModelPerConc] = useState('2');
@@ -474,6 +481,7 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
       setPenpotEnabled(s.penpotEnabled === true);
       setPenpotUrl(s.penpotUrl || 'http://10.200.26.183:9001/');
       setPenpotKeySet(s.penpotMcpKeySet === true);
+      setTlsExceptions(Array.isArray(s.tlsExceptions) ? s.tlsExceptions : []);
       void fetchPenpotStatus().then((st) => {
         if (!st.testedAt) return;
         setPenpotTest({
@@ -655,6 +663,62 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
   useEffect(() => () => {
     if (penpotPollRef.current !== null) window.clearInterval(penpotPollRef.current);
   }, []);
+
+  function normalizeTlsOrigin(raw: string): string {
+    let s = raw.trim();
+    if (!s) return '';
+    if (!/^https?:\/\//i.test(s)) s = `https://${s}`;
+    try {
+      const u = new URL(s);
+      if (u.protocol !== 'http:' && u.protocol !== 'https:') return '';
+      return u.origin;
+    } catch {
+      return '';
+    }
+  }
+
+  async function saveTlsList(next: TlsException[], okMsg: string) {
+    if (tlsBusy) return;
+    setTlsBusy(true);
+    try {
+      const saved = await patchSettings({ tlsExceptions: next });
+      setTlsExceptions(Array.isArray(saved.tlsExceptions) ? saved.tlsExceptions : next);
+      onToast(okMsg);
+    } catch (e) {
+      onToast(String((e as Error)?.message ?? e));
+    } finally {
+      setTlsBusy(false);
+    }
+  }
+
+  async function addTlsException() {
+    const origin = normalizeTlsOrigin(tlsOriginInput);
+    if (!origin) {
+      onToast('请输入正确的站点地址，例如 https://10.200.26.183:9443');
+      return;
+    }
+    if (tlsExceptions.some((x) => x.origin === origin)) {
+      onToast('该站点已在受信列表中');
+      return;
+    }
+    if (tlsModeInput === 'ca' && !tlsCaInput.trim()) {
+      onToast('选择自定义 CA 时请粘贴 PEM 格式证书');
+      return;
+    }
+    const item: TlsException = {
+      id: `tls_${Date.now().toString(36)}`,
+      origin,
+      mode: tlsModeInput,
+      ca: tlsModeInput === 'ca' ? tlsCaInput.trim() : '',
+    };
+    await saveTlsList([...tlsExceptions, item], `已添加 HTTPS 受信站点：${origin}`);
+    setTlsOriginInput('');
+    setTlsCaInput('');
+  }
+
+  async function removeTlsException(id: string) {
+    await saveTlsList(tlsExceptions.filter((x) => x.id !== id), '已移除 HTTPS 受信站点');
+  }
 
   async function savePenpot(testAfter = false) {
     if (penpotBusy) return;
@@ -2435,6 +2499,72 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
         <p className="sub" style={{ margin: '8px 0 0', wordBreak: 'break-word' }}>
           MCP 入口：{(penpotUrl.trim() || 'http://10.200.26.183:9001').replace(/\/+$/, '')}/mcp/stream；Key 仅保存在本机并加密，界面不回显。测试会读取 MCP 工具列表，并通过只读 execute_code 探测代码检查设计文件会话，不会修改设计文件；「保存并等待连接」会在 MCP 服务连通后自动等待你在 Penpot 点击 MCP → Connect。
         </p>
+      </div>
+
+      <div className="set-card" data-tour="settings-tls-exceptions">
+        <div className="card-head">
+          <div>
+            <h3>HTTPS 受信站点</h3>
+            <p className="sub" style={{ marginBottom: 0 }}>
+              内网自签 HTTPS 服务可在此从设置面板自定义添加：粘贴自定义 CA 证书（PEM），或仅对内网自签站点忽略证书校验。添加后 S-BOT 的 Penpot 连接测试与执行引擎都会应用；公网服务请保持严格校验。
+            </p>
+          </div>
+          <b className={tlsExceptions.length ? 'ok-text' : 'warn-text'}>
+            {tlsExceptions.length ? `● 已添加 ${tlsExceptions.length} 个站点` : '● 暂无受信站点'}
+          </b>
+        </div>
+        {tlsExceptions.length > 0 && (
+          <div className="tls-list">
+            {tlsExceptions.map((item) => (
+              <div className="tls-row" key={item.id}>
+                <div className="tls-row-main">
+                  <b>{item.origin}</b>
+                  <span className={`tls-mode-tag ${item.mode}`}>{item.mode === 'ca' ? '自定义 CA 证书' : '忽略证书校验（内网自签）'}</span>
+                </div>
+                <button className="btn" disabled={tlsBusy} onClick={() => void removeTlsException(item.id)} style={{ whiteSpace: 'nowrap' }}>
+                  移除
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+        <div className="field" style={{ marginTop: 12 }}>
+          <span>站点地址（HTTPS 服务源地址，例如 https://10.200.26.183:9443）</span>
+          <input
+            className="input"
+            value={tlsOriginInput}
+            onChange={(e) => setTlsOriginInput(e.target.value)}
+            placeholder="https://10.200.26.183:9443"
+          />
+        </div>
+        <div className="field">
+          <span>信任方式</span>
+          <select className="input" value={tlsModeInput} onChange={(e) => setTlsModeInput(e.target.value === 'ca' ? 'ca' : 'insecure')}>
+            <option value="insecure">忽略 HTTPS 证书校验（仅内网自签）</option>
+            <option value="ca">信任自定义 CA 证书（PEM）</option>
+          </select>
+        </div>
+        {tlsModeInput === 'ca' && (
+          <div className="field">
+            <span>CA 证书（PEM，以 -----BEGIN CERTIFICATE----- 开头）</span>
+            <textarea
+              className="input"
+              rows={4}
+              value={tlsCaInput}
+              onChange={(e) => setTlsCaInput(e.target.value)}
+              placeholder="-----BEGIN CERTIFICATE-----&#10;...&#10;-----END CERTIFICATE-----"
+              style={{ fontFamily: 'Consolas, ui-monospace, monospace', fontSize: 11, resize: 'vertical' }}
+            />
+          </div>
+        )}
+        <div className="settings-actions" style={{ marginTop: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+          <button className="btn primary" disabled={tlsBusy} onClick={() => void addTlsException()} style={{ whiteSpace: 'nowrap' }}>
+            {tlsBusy ? '处理中…' : '添加站点'}
+          </button>
+          <span className="sub" style={{ margin: 0 }}>
+            添加/移除后执行引擎会自动重启以应用新的证书信任配置。Penpot 使用 https://10.200.26.183:9443 时，把该地址添加到上方列表即可。
+          </span>
+        </div>
       </div>
 
       <div className="set-card" data-tour="settings-jmeter">

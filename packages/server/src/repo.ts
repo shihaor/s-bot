@@ -1980,6 +1980,17 @@ export interface SeafileMapping {
   dataset: string;
 }
 
+/** HTTPS 证书信任例外站点（用于内网自签证书，从设置面板自定义添加） */
+export interface TlsException {
+  id: string;
+  /** 站点来源，例如 https://10.200.26.183:9443 */
+  origin: string;
+  /** ca=信任自定义 CA 证书；insecure=忽略证书校验（仅内网自签） */
+  mode: 'ca' | 'insecure';
+  /** PEM 格式自定义 CA 证书（mode=ca 时使用） */
+  ca: string;
+}
+
 export interface AppSettings {
   baseUrl: string;
   apiKey: string;
@@ -2052,6 +2063,8 @@ export interface AppSettings {
   penpotUrl: string;
   /** Penpot MCP Key（AES 加密存储，接口不回显） */
   penpotMcpKey: string;
+  /** HTTPS 证书信任例外站点列表（设置面板可自定义添加） */
+  tlsExceptions: TlsException[];
   /** 模型服务全局最大并发请求数（跨所有模型） */
   modelMaxConcurrency: number;
   /** 单个模型最大并发请求数（默认上限，单模型未单独设置时使用） */
@@ -2137,6 +2150,21 @@ export function getSettings(): AppSettings {
         .filter((x) => x.repo && x.dataset);
     }
   } catch { /* ignore */ }
+  let tlsExceptions: TlsException[] = [];
+  try {
+    const parsed = JSON.parse(map.tls_exceptions ?? '[]');
+    if (Array.isArray(parsed)) {
+      tlsExceptions = parsed
+        .filter((x) => x && typeof x === 'object')
+        .map((x) => ({
+          id: String((x as any).id ?? ''),
+          origin: String((x as any).origin ?? '').trim(),
+          mode: (x as any).mode === 'ca' ? ('ca' as const) : ('insecure' as const),
+          ca: String((x as any).ca ?? ''),
+        }))
+        .filter((x) => x.origin && (x.mode !== 'ca' || x.ca.trim()));
+    }
+  } catch { /* ignore */ }
   const seafileMinutesRaw = Number(map.seafile_sync_minutes ?? '30');
   return {
     baseUrl: map.llm_base_url ?? process.env.LLM_BASE_URL ?? '',
@@ -2192,6 +2220,7 @@ export function getSettings(): AppSettings {
     penpotEnabled: map.penpot_enabled === '1' || map.penpot_enabled === 'true',
     penpotUrl: pickNonEmpty(map.penpot_url, DEFAULT_PENPOT_URL),
     penpotMcpKey: decryptSecret(map.penpot_mcp_key_enc ?? ''),
+    tlsExceptions,
     modelMaxConcurrency: clampInt(map.model_max_concurrency, 4, 1, 32),
     modelPerModelConcurrency: clampInt(map.model_per_model_concurrency, 2, 1, 16),
     presenceOffline: map.presence_offline === '1',
@@ -2253,6 +2282,7 @@ export function saveSettings(next: Partial<AppSettings>): void {
   if (next.penpotEnabled !== undefined) stmt.run('penpot_enabled', next.penpotEnabled ? '1' : '0');
   if (next.penpotUrl !== undefined) stmt.run('penpot_url', next.penpotUrl);
   if (next.penpotMcpKey !== undefined) stmt.run('penpot_mcp_key_enc', encryptSecret(next.penpotMcpKey));
+  if (next.tlsExceptions !== undefined) stmt.run('tls_exceptions', JSON.stringify(next.tlsExceptions));
   if (next.modelMaxConcurrency !== undefined) stmt.run('model_max_concurrency', String(clampInt(next.modelMaxConcurrency, 4, 1, 32)));
   if (next.modelPerModelConcurrency !== undefined) stmt.run('model_per_model_concurrency', String(clampInt(next.modelPerModelConcurrency, 2, 1, 16)));
   if (next.presenceOffline !== undefined) stmt.run('presence_offline', next.presenceOffline ? '1' : '0');

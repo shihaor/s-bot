@@ -13,7 +13,7 @@ import { ensureMcpShim, kitChromium } from './browserKit.js';
 import { kbMcpConfig } from './kbMcp.js';
 import { mattermostMcpConfig } from './mattermostMcp.js';
 import { jmeterMcpConfig } from './jmeterMcp.js';
-import { penpotMcpConfig } from './penpot.js';
+import { penpotMcpConfig, penpotTlsSidecarEnv } from './penpot.js';
 import { ensureGitBaseline } from './workspace.js';
 import { withModelSlot } from './modelScheduler.js';
 
@@ -978,6 +978,8 @@ export async function ensureStarted(model?: ModelInfo | null): Promise<boolean> 
         // Windows 上让 opencode 的 shell 工具优先用 PowerShell（否则默认走 Git Bash，
         // 智能体生成的 PowerShell 命令会执行失败，表现为任务卡住）
         ...(isWin ? { SHELL: 'powershell' } : {}),
+        // Penpot HTTPS 受信站点配置：自定义 CA 或忽略内网自签证书校验
+        ...penpotTlsSidecarEnv(),
       },
     });
     proc = child;

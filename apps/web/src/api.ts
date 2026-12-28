@@ -2857,6 +2857,8 @@ export interface AppSettingsData {
   /** 后端不回显明文；保存后由 penpotMcpKeySet 表示是否已有 Key */
   penpotMcpKey: string;
   penpotMcpKeySet?: boolean;
+  /** HTTPS 证书信任例外站点（设置面板自定义） */
+  tlsExceptions?: TlsException[];
   /** 模型服务全局最大并发数 */
   modelMaxConcurrency: number;
   /** 单模型最大并发数 */
@@ -3955,6 +3957,13 @@ export interface SeafileMapping {
   repo: string;
   path: string;
   dataset: string;
+}
+
+export interface TlsException {
+  id: string;
+  origin: string;
+  mode: 'ca' | 'insecure';
+  ca: string;
 }
 
 export interface SeafileRepoInfo {

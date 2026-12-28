@@ -1,4 +1,11 @@
-import { getSettings, DEFAULT_PENPOT_URL } from './repo.js';
+import http from 'node:http';
+import https from 'node:https';
+import tls from 'node:tls';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { getSettings, DEFAULT_PENPOT_URL, type TlsException } from './repo.js';
+
+const dataDir = resolve(process.env.SBOT_DATA_DIR ?? dirname(process.env.SBOT_DB ?? './data/sbot.db'));
 
 export interface PenpotTestResult {
   ok: boolean;
@@ -99,6 +106,129 @@ function redactUrl(raw: string): string {
     return `${u.origin}${u.pathname}`;
   } catch {
     return String(raw).replace(/userToken=[^&]+/gi, 'userToken=***');
+  }
+}
+
+function originOf(raw: string): string {
+  try { return new URL(raw).origin; } catch { return String(raw); }
+}
+
+function defaultPort(u: URL): string {
+  return u.port || (u.protocol === 'https:' ? '443' : u.protocol === 'http:' ? '80' : '');
+}
+
+/** 按请求地址匹配设置面板里的 HTTPS 受信站点（origin 相同） */
+export function findTlsException(urlStr: string, exceptions: TlsException[] = getSettings().tlsExceptions ?? []): TlsException | null {
+  let u: URL;
+  try { u = new URL(urlStr); } catch { return null; }
+  for (const ex of exceptions) {
+    try {
+      const e = new URL(ex.origin);
+      if (e.protocol === u.protocol
+        && e.hostname.toLowerCase() === u.hostname.toLowerCase()
+        && defaultPort(e) === defaultPort(u)) {
+        return ex;
+      }
+    } catch { /* skip invalid */ }
+  }
+  return null;
+}
+
+function tlsRequestOptions(urlStr: string, exceptions: TlsException[]): Record<string, unknown> {
+  if (!/^https:/i.test(urlStr)) return {};
+  const ex = findTlsException(urlStr, exceptions);
+  if (!ex) return {};
+  if (ex.mode === 'insecure') return { rejectUnauthorized: false };
+  const ca = String(ex.ca ?? '').trim();
+  if (!ca) return {};
+  return { ca: [...tls.rootCertificates, ca] };
+}
+
+interface SimpleHttpResponse {
+  status: number;
+  ok: boolean;
+  headers: { get(name: string): string | null };
+  text(): Promise<string>;
+}
+
+/** 带 TLS 受信站点支持的 HTTP 请求（仅 S-BOT 服务端内部使用） */
+function httpRequest(
+  urlStr: string,
+  init: { method?: string; headers?: Record<string, string>; body?: string; timeoutMs?: number } = {},
+): Promise<SimpleHttpResponse> {
+  const u = new URL(urlStr);
+  const isHttps = u.protocol === 'https:';
+  const mod = isHttps ? https : http;
+  const settings = getSettings();
+  const tlsOpts = isHttps ? tlsRequestOptions(urlStr, settings.tlsExceptions ?? []) : {};
+  return new Promise((resolvePromise, reject) => {
+    const headers: Record<string, string> = { ...(init.headers ?? {}) };
+    if (init.body !== undefined) headers['content-length'] = String(Buffer.byteLength(init.body));
+    const req = mod.request({
+      protocol: u.protocol,
+      hostname: u.hostname,
+      port: u.port || undefined,
+      path: `${u.pathname}${u.search}`,
+      method: init.method ?? 'GET',
+      headers,
+      timeout: init.timeoutMs ?? 15_000,
+      ...tlsOpts,
+    }, (res) => {
+      const chunks: Buffer[] = [];
+      res.on('data', (c) => chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c)));
+      res.on('end', () => {
+        const status = res.statusCode ?? 0;
+        const buf = Buffer.concat(chunks);
+        resolvePromise({
+          status,
+          ok: status >= 200 && status < 300,
+          headers: {
+            get: (name: string) => {
+              const v = res.headers[name.toLowerCase()];
+              return Array.isArray(v) ? v.join(', ') : (v ?? null);
+            },
+          },
+          text: async () => buf.toString('utf8'),
+        });
+      });
+    });
+    req.on('timeout', () => req.destroy(new Error('request timeout')));
+    req.on('error', reject);
+    if (init.body !== undefined) req.write(init.body);
+    req.end();
+  });
+}
+
+function networkErrorMessage(e: unknown, urlStr: string): string {
+  const err = e as { code?: string; message?: string; cause?: { code?: string; message?: string } };
+  const code = err?.code || err?.cause?.code || '';
+  const msg = String(err?.message || err?.cause?.message || e);
+  const raw = code && !msg.includes(code) ? `${code}: ${msg}` : msg;
+  if (/UNABLE_TO_VERIFY_LEAF_SIGNATURE|SELF_SIGNED_CERT|DEPTH_ZERO_SELF_SIGNED_CERT|ERR_TLS_CERT_ALTNAME_INVALID|CERT_|ERR_TLS/i.test(raw)) {
+    return `HTTPS 证书校验失败（${raw}）。请到「设置 → HTTPS 受信站点」添加 ${originOf(urlStr)}，选择「自定义 CA」或「忽略证书校验」后重试。`;
+  }
+  return raw;
+}
+
+/** 给 OpenCode 执行引擎注入 Penpot 站点对应的 TLS 信任环境变量 */
+export function penpotTlsSidecarEnv(): Record<string, string> {
+  const s = getSettings();
+  if (!s.penpotEnabled) return {};
+  const url = penpotMcpUrl(s.penpotUrl, s.penpotMcpKey);
+  if (!/^https:/i.test(url)) return {};
+  const ex = findTlsException(url, s.tlsExceptions ?? []);
+  if (!ex) return {};
+  if (ex.mode === 'insecure') return { NODE_TLS_REJECT_UNAUTHORIZED: '0' };
+  const ca = String(ex.ca ?? '').trim();
+  if (!ca) return {};
+  try {
+    const dir = join(dataDir, 'opencode');
+    mkdirSync(dir, { recursive: true });
+    const file = join(dir, 'penpot-extra-ca.pem');
+    writeFileSync(file, ca, 'utf8');
+    return { NODE_EXTRA_CA_CERTS: file };
+  } catch {
+    return {};
   }
 }
 
@@ -220,11 +350,11 @@ async function runPenpotTestConnection(opts: { url?: string; key?: string } = {}
     const headers: Record<string, string> = { ...commonHeaders };
     if (sessionId) headers['mcp-session-id'] = sessionId;
     if (sessionCreated) headers['mcp-protocol-version'] = protocolVersion;
-    const res = await fetch(url, {
+    const res = await httpRequest(url, {
       method: 'POST',
       headers,
       body: JSON.stringify(body),
-      signal: AbortSignal.timeout(timeout),
+      timeoutMs: timeout,
     });
     const sid = res.headers.get('mcp-session-id') ?? res.headers.get('Mcp-Session-Id');
     if (sid) sessionId = sid;
@@ -233,7 +363,7 @@ async function runPenpotTestConnection(opts: { url?: string; key?: string } = {}
 
   try {
     // 1) initialize
-    let res: Response;
+    let res: SimpleHttpResponse;
     try {
       res = await post({
         jsonrpc: '2.0',
@@ -246,7 +376,7 @@ async function runPenpotTestConnection(opts: { url?: string; key?: string } = {}
         },
       });
     } catch (e) {
-      const msg = String((e as Error)?.message ?? e);
+      const msg = networkErrorMessage(e, url);
       if (/timeout|abort/i.test(msg)) return { ok: false, error: `连接 Penpot MCP 超时：${redactUrl(url)}` };
       return { ok: false, error: `无法连接 Penpot MCP（${redactUrl(url)}）：${msg}` };
     }
@@ -267,11 +397,11 @@ async function runPenpotTestConnection(opts: { url?: string; key?: string } = {}
     } catch { /* 某些实现不强制要求，继续 tools/list */ }
 
     // 3) tools/list
-    let listRes: Response;
+    let listRes: SimpleHttpResponse;
     try {
       listRes = await post({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} });
     } catch (e) {
-      const msg = String((e as Error)?.message ?? e);
+      const msg = networkErrorMessage(e, url);
       return { ok: false, error: `Penpot MCP 工具列表读取失败：${msg}` };
     }
     const listText = await listRes.text().catch(() => '');
@@ -321,7 +451,7 @@ async function runPenpotTestConnection(opts: { url?: string; key?: string } = {}
         }
       } catch (e) {
         sessionConnected = false;
-        sessionError = String((e as Error)?.message ?? e);
+        sessionError = networkErrorMessage(e, url);
       }
     }
 
@@ -337,12 +467,12 @@ async function runPenpotTestConnection(opts: { url?: string; key?: string } = {}
       ...(sessionConnected === true && sessionError ? { warning: `检测到多个或需选择的 Penpot 会话：${sessionError}` } : {}),
     };
   } catch (e) {
-    const msg = String((e as Error)?.message ?? e);
+    const msg = networkErrorMessage(e, url);
     if (/timeout|abort/i.test(msg)) return { ok: false, error: `连接 Penpot MCP 超时：${redactUrl(url)}` };
     return { ok: false, error: `测试 Penpot MCP 失败：${msg}` };
   } finally {
     if (sessionId) {
-      void fetch(url, { method: 'DELETE', headers: { 'mcp-session-id': sessionId }, signal: AbortSignal.timeout(3000) }).catch(() => {});
+      void httpRequest(url, { method: 'DELETE', headers: { 'mcp-session-id': sessionId }, timeoutMs: 3000 }).catch(() => {});
     }
   }
 }
