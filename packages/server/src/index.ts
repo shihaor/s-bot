@@ -193,7 +193,7 @@ import { manifestFromAgent, manifestToPrompt, manifestToYaml, normalizeAgentMani
 import { buildAgentUsage } from './agentUsage.js';
 import { parsePenpotInput, penpotStatusSnapshot, testPenpotMcpConnection } from './penpot.js';
 import { listPluginSummaries, pluginPromptForAgent, samplePluginZip } from './plugins.js';
-import { installPluginFromZip, savePluginConfig, testPluginById, uninstallPluginById } from './pluginManager.js';
+import { ensureDefaultPlugins, installPluginFromZip, savePluginConfig, testPluginById, uninstallPluginById } from './pluginManager.js';
 import { fetchPluginMarket, installPluginFromMarket } from './pluginMarket.js';
 import { sharePluginToCenter } from './pluginShare.js';
 import {
@@ -11794,6 +11794,13 @@ try {
   if (repaired.repaired > 0) console.log(`[s-bot] 已补齐 ${repaired.repaired} 个智能体的效能优化版本记录`);
 } catch (e) {
   console.warn(`[s-bot] 补齐效能优化版本记录失败：${String((e as Error)?.message ?? e)}`);
+}
+
+// 默认插件：Penpot 设计（迁移旧版 Penpot 设置，兼容旧版本 settings 字段镜像）
+try {
+  ensureDefaultPlugins();
+} catch (e) {
+  console.warn(`[s-bot] 初始化默认插件失败：${String((e as Error)?.message ?? e)}`);
 }
 
 // 技术组件中心上报：默认每 10 秒一次

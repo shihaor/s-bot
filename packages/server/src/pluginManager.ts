@@ -4,8 +4,10 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, s
 import { dirname, join, relative, resolve } from 'node:path';
 import {
   PLUGIN_ROOT,
+  DEFAULT_PENPOT_PLUGIN_ID,
   encryptPluginSecret,
   ensurePluginRoot,
+  defaultPenpotManifest,
   getPluginRecord,
   listPluginSummaries,
   parsePluginManifest,
@@ -20,8 +22,10 @@ import {
   type InstalledPluginRecord,
   type PluginClientSummary,
 } from './plugins.js';
-import { createAgent, deleteAgent, listAgents, updateAgent } from './repo.js';
+import { createAgent, deleteAgent, getSettings, listAgents, saveSettings, updateAgent } from './repo.js';
 import { importSkill, refreshConfig, resetSkillInventory, restartSidecar, skillDirOf } from './opencode.js';
+import { parsePenpotInput, testPenpotMcpConnection } from './penpot.js';
+import { decryptSecret } from './secrets.js';
 
 const MAX_PLUGIN_ENTRIES = 2000;
 const MAX_PLUGIN_BYTES = 300 * 1024 * 1024;
@@ -162,6 +166,9 @@ export function installPluginFromZip(buffer: Buffer): PluginClientSummary {
     let rawManifest: unknown;
     try { rawManifest = JSON.parse(readFileSync(manifestFile, 'utf8')); } catch { throw new Error('plugin.json 不是合法 JSON'); }
     const manifest = parsePluginManifest(rawManifest, tempDir);
+    if (manifest.id === DEFAULT_PENPOT_PLUGIN_ID) {
+      throw new Error(`${DEFAULT_PENPOT_PLUGIN_ID} 是 S-BOT 默认插件，不能通过上传插件包覆盖`);
+    }
 
     const records = readPluginRecords();
     const oldRecord = records.find((r) => r.id === manifest.id) ?? null;
@@ -252,6 +259,7 @@ export function savePluginConfig(id: string, patch: SavePluginConfigPatch): Plug
     secretsEnc,
     updatedAt: Date.now(),
   };
+  normalizeDefaultPluginRecord(updated);
   if (updated.enabled) {
     const missing = pluginMissingFields(updated);
     if (missing.length) throw new Error(`请先填写必填配置：${missing.join('、')}`);
@@ -259,6 +267,7 @@ export function savePluginConfig(id: string, patch: SavePluginConfigPatch): Plug
   syncPluginAgents(updated);
   const nextRecords = records.map((r, i) => (i === idx ? updated : r));
   writePluginRecords(nextRecords);
+  syncDefaultPluginLegacySettings(updated);
   refreshConfig();
   restartSidecar();
   return pluginClientSummary(updated);
@@ -269,6 +278,7 @@ export function uninstallPluginById(id: string): { ok: true } {
   const records = readPluginRecords();
   const record = records.find((r) => r.id === id);
   if (!record) throw new Error('插件不存在');
+  if (record.manifest.builtin) throw new Error('S-BOT 默认插件不能卸载，可以在配置抽屉中停用');
   for (const agent of listAgents()) {
     if (String(agent.originAgentId ?? '').startsWith(`plugin:${id}:`)) deleteAgent(agent.id);
   }
@@ -282,9 +292,103 @@ export function uninstallPluginById(id: string): { ok: true } {
   } catch { /* ignore */ }
   resetSkillInventory();
   writePluginRecords(records.filter((r) => r.id !== id));
+  syncDefaultPluginLegacySettings(record);
   refreshConfig();
   restartSidecar();
   return { ok: true };
+}
+
+/** 默认插件（Penpot）配置归一化：支持粘贴完整 MCP 链接自动拆分地址与 Key */
+function normalizePenpotRecord(record: InstalledPluginRecord): void {
+  if (record.id !== DEFAULT_PENPOT_PLUGIN_ID) return;
+  const rawUrl = String(record.values?.penpotUrl ?? '').trim();
+  const currentKey = decryptSecret(record.secretsEnc?.penpotMcpKey ?? '');
+  const parsed = parsePenpotInput(rawUrl || '', currentKey);
+  record.values = { ...record.values, penpotUrl: parsed.url.replace(/\/+$/, '') };
+  if (parsed.key) {
+    record.secretsEnc = { ...record.secretsEnc, penpotMcpKey: encryptPluginSecret(parsed.key) };
+  }
+}
+
+function normalizeDefaultPluginRecord(record: InstalledPluginRecord): void {
+  if (record.id === DEFAULT_PENPOT_PLUGIN_ID) normalizePenpotRecord(record);
+}
+
+/** 把默认 Penpot 插件的配置同步回旧版 settings 字段，兼容旧版本/旧逻辑（测试/提示词/TLS/拓扑） */
+function syncDefaultPluginLegacySettings(record: InstalledPluginRecord | null): void {
+  if (!record || record.id !== DEFAULT_PENPOT_PLUGIN_ID) return;
+  const config = resolvedPluginConfig(record);
+  const parsed = parsePenpotInput(String(config.penpotUrl ?? ''), String(config.penpotMcpKey ?? ''));
+  saveSettings({
+    penpotEnabled: record.enabled && !!parsed.key,
+    penpotUrl: parsed.url,
+    penpotMcpKey: parsed.key,
+  });
+}
+
+/**
+ * 启动时确保 S-BOT 默认插件（Penpot 设计）存在：
+ * - 旧版设置里已配置 Penpot 的用户会自动迁移为默认插件的配置与启用状态；
+ * - 新用户也会看到默认 Penpot 插件（默认地址，待填 MCP Key 后启用）；
+ * - 把插件配置镜像写回旧版 settings 字段，保证旧版字段与其他内置逻辑兼容。
+ */
+export function ensureDefaultPlugins(): void {
+  ensurePluginRoot();
+  const manifest = defaultPenpotManifest();
+  const dir = join(PLUGIN_ROOT, DEFAULT_PENPOT_PLUGIN_ID);
+  mkdirSync(dir, { recursive: true });
+  try { writeFileSync(join(dir, 'plugin.json'), JSON.stringify(manifest, null, 2), 'utf8'); } catch { /* ignore */ }
+
+  const records = readPluginRecords();
+  let record = records.find((r) => r.id === DEFAULT_PENPOT_PLUGIN_ID) ?? null;
+  if (!record) {
+    const s = getSettings();
+    const now = Date.now();
+    const values: Record<string, string | boolean> = {
+      penpotUrl: String(s.penpotUrl || manifest.config.fields[0]?.default || '').replace(/\/+$/, ''),
+    };
+    const secretsEnc: Record<string, string> = {};
+    if (s.penpotMcpKey) secretsEnc.penpotMcpKey = encryptPluginSecret(s.penpotMcpKey);
+    record = {
+      id: DEFAULT_PENPOT_PLUGIN_ID,
+      enabled: s.penpotEnabled === true && !!s.penpotMcpKey,
+      installedAt: now,
+      updatedAt: now,
+      dir,
+      manifest,
+      values,
+      secretsEnc,
+    };
+  } else {
+    record = { ...record, dir, manifest };
+    // 双向兼容：如果旧版本客户端在降级期间修改了旧版 Penpot 设置（与插件配置不一致），优先采用旧版设置迁移回插件
+    const s = getSettings();
+    const legacy = parsePenpotInput(String(s.penpotUrl || ''), String(s.penpotMcpKey || ''));
+    const legacyUrl = legacy.url.replace(/\/+$/, '');
+    const legacyKey = legacy.key;
+    const legacyEnabled = s.penpotEnabled === true && !!legacyKey;
+    const recCfg = resolvedPluginConfig(record);
+    const recUrl = String(recCfg.penpotUrl ?? '').replace(/\/+$/, '');
+    const recKey = String(recCfg.penpotMcpKey ?? '');
+    if (legacyUrl !== recUrl || legacyKey !== recKey || legacyEnabled !== record.enabled) {
+      const nextSecrets: Record<string, string> = { ...record.secretsEnc };
+      if (legacyKey) nextSecrets.penpotMcpKey = encryptPluginSecret(legacyKey);
+      else delete nextSecrets.penpotMcpKey;
+      record = {
+        ...record,
+        enabled: legacyEnabled,
+        values: { ...record.values, penpotUrl: legacyUrl },
+        secretsEnc: nextSecrets,
+      };
+    }
+  }
+  normalizePenpotRecord(record);
+  if (record.enabled && pluginMissingFields(record).length) record.enabled = false;
+  const nextRecords = records.some((r) => r.id === DEFAULT_PENPOT_PLUGIN_ID)
+    ? records.map((r) => (r.id === DEFAULT_PENPOT_PLUGIN_ID ? record! : r))
+    : [...records, record];
+  writePluginRecords(nextRecords);
+  syncDefaultPluginLegacySettings(record);
 }
 
 /** 简单测试：检查插件目录、必填配置与 MCP 声明是否完整，并对远程 MCP 做一次连通性探测 */
@@ -292,6 +396,26 @@ export async function testPluginById(id: string): Promise<{ ok: boolean; detail?
   const record = getPluginRecord(id);
   if (!record) return { ok: false, error: '插件不存在' };
   if (!existsSync(record.dir)) return { ok: false, error: `插件目录不存在：${record.dir}` };
+  if (id === DEFAULT_PENPOT_PLUGIN_ID) {
+    normalizePenpotRecord(record);
+    syncDefaultPluginLegacySettings(record);
+    const missing = pluginMissingFields(record);
+    if (missing.length) return { ok: false, error: `请先填写必填配置：${missing.join('、')}` };
+    const cfg = resolvedPluginConfig(record);
+    const r = await testPenpotMcpConnection({ url: String(cfg.penpotUrl ?? ''), key: String(cfg.penpotMcpKey ?? '') });
+    if (!r.ok) return { ok: false, error: r.error || 'Penpot MCP 连接失败' };
+    if (r.sessionConnected === false) {
+      return {
+        ok: false,
+        error: `MCP 服务已连接（发现 ${r.toolCount ?? 0} 个工具），但还没有已连接的 Penpot 设计文件会话：${r.warning || '请在 Penpot 打开设计文件后点击 MCP → Connect，再重新测试。'}`,
+      };
+    }
+    const tools = (r.tools ?? []).slice(0, 8).join('、');
+    return {
+      ok: true,
+      detail: `${r.sessionConnected === true ? '连接成功：MCP 服务和 Penpot 设计文件会话均已连接' : 'MCP 服务连接成功'}，发现 ${r.toolCount ?? 0} 个工具${tools ? `（${tools}${(r.tools ?? []).length > 8 ? ' 等' : ''}）` : ''}`,
+    };
+  }
   const missing = pluginMissingFields(record);
   if (missing.length) return { ok: false, error: `请先填写必填配置：${missing.join('、')}` };
   const config = resolvedPluginConfig(record);

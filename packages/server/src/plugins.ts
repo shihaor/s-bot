@@ -2,7 +2,7 @@ import AdmZip from 'adm-zip';
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { decryptSecret, encryptSecret } from './secrets.js';
-import { getSettingValue, setSettingValue } from './repo.js';
+import { getSettingValue, setSettingValue, DEFAULT_PENPOT_URL } from './repo.js';
 
 /**
  * S-BOT 插件模式（声明式插件）：
@@ -56,6 +56,8 @@ export interface PluginSkillEntry {
 
 export interface PluginMcpServer {
   key: string;
+  /** 可选：写入 OpenCode MCP servers 时使用的 key（默认 sbot-plugin-<插件id>-<key>；默认插件用原 key 保持工具名前缀兼容） */
+  serverKey?: string;
   type: 'remote' | 'local';
   url?: string;
   headers?: Record<string, string>;
@@ -72,6 +74,8 @@ export interface PluginManifest {
   author: string;
   icon: string;
   minSbotVersion: string;
+  /** S-BOT 默认内置插件（不可卸载） */
+  builtin?: boolean;
   /** 插件市场/共享到技术组件中心时展示的标签与能力说明 */
   tags: string[];
   features: string[];
@@ -106,6 +110,7 @@ export interface PluginClientSummary {
   author: string;
   icon: string;
   minSbotVersion: string;
+  builtin?: boolean;
   tags: string[];
   features: string[];
   configGuide: string;
@@ -248,6 +253,8 @@ function normalizeMcp(raw: unknown): { servers: PluginMcpServer[] } {
     if (seen.has(key)) continue;
     seen.add(key);
     const server: PluginMcpServer = { key, type };
+    const serverKeyRaw = typeof s.serverKey === 'string' ? s.serverKey.trim() : '';
+    if (serverKeyRaw && /^[a-zA-Z0-9_-]+$/.test(serverKeyRaw)) server.serverKey = serverKeyRaw;
     if (type === 'remote') {
       const url = String(s.url ?? '').trim();
       if (!url) continue;
@@ -374,6 +381,7 @@ export function parsePluginManifest(rawInput: unknown, baseDir: string): PluginM
     author: String(raw.author ?? '').trim(),
     icon: String(raw.icon ?? '🧩').trim() || '🧩',
     minSbotVersion: String(raw.minSbotVersion ?? '').trim(),
+    builtin: false,
     tags: toStringList(raw.tags),
     features: toStringList(raw.features),
     configGuide: String(raw.configGuide ?? '').trim(),
@@ -482,6 +490,7 @@ export function pluginClientSummary(record: InstalledPluginRecord): PluginClient
     author: record.manifest.author,
     icon: record.manifest.icon,
     minSbotVersion: record.manifest.minSbotVersion,
+    builtin: record.manifest.builtin === true,
     tags: record.manifest.tags ?? [],
     features: record.manifest.features ?? [],
     configGuide: record.manifest.configGuide ?? '',
@@ -498,12 +507,19 @@ export function pluginClientSummary(record: InstalledPluginRecord): PluginClient
     agents: record.manifest.agents.map((a) => ({ id: a.id, name: a.name, role: a.role, description: a.description ?? '', skills: a.skills })),
     skills: record.manifest.skills.map((s) => pluginSkillId(record.id, s.id)),
     prompts: record.manifest.prompts.length,
-    mcpServers: record.manifest.mcp.servers.map((s) => ({ key: `sbot-plugin-${record.id}-${s.key}`, type: s.type })),
+    mcpServers: record.manifest.mcp.servers.map((s) => ({ key: pluginMcpServerKey(record.id, s), type: s.type })),
   };
 }
 
 export function listPluginSummaries(): PluginClientSummary[] {
   return readPluginRecords().map(pluginClientSummary).sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'));
+}
+
+export function pluginMcpServerKey(pluginId: string, srv: PluginMcpServer): string {
+  const raw = srv.serverKey && /^[a-zA-Z0-9_-]+$/.test(srv.serverKey)
+    ? srv.serverKey
+    : `sbot-plugin-${pluginId}-${srv.key}`;
+  return raw.replace(/[^a-zA-Z0-9_-]/g, '-');
 }
 
 /** 供执行引擎配置合并：只导出「已启用且必填配置完整」的插件 MCP */
@@ -514,7 +530,7 @@ export function pluginMcpServers(): Record<string, unknown> {
     if (pluginMissingFields(record).length) continue;
     const config = resolvedPluginConfig(record);
     for (const srv of record.manifest.mcp.servers) {
-      const key = `sbot-plugin-${record.id}-${srv.key}`.replace(/[^a-zA-Z0-9_-]/g, '-');
+      const key = pluginMcpServerKey(record.id, srv);
       if (srv.type === 'remote') {
         const url = renderPluginTemplate(srv.url ?? '', record, config).trim();
         if (!/^https?:\/\//i.test(url)) continue;
@@ -563,6 +579,68 @@ export function pluginPromptForAgent(agent: { originAgentId?: string }): string 
   }
   if (!parts.length) return '';
   return [`【插件：${record.manifest.name}】`, ...parts].join('\n');
+}
+
+export const DEFAULT_PENPOT_PLUGIN_ID = 'penpot';
+
+/** S-BOT 默认插件：Penpot 设计（把原内置 Penpot 连接迁移为默认插件，兼容旧版本镜像设置） */
+export function defaultPenpotManifest(): PluginManifest {
+  return {
+    id: DEFAULT_PENPOT_PLUGIN_ID,
+    name: 'Penpot 设计',
+    version: '1.0.0',
+    description: 'Penpot 设计 MCP：在聊天或智能体里直接设计页面、只读评审页面，并把设计稿转换为 Vue2 / Vue3 / React 代码。',
+    author: 'S-BOT',
+    icon: 'P',
+    minSbotVersion: '0.2.80',
+    builtin: true,
+    tags: ['设计', 'Penpot', 'MCP', '评审', '转代码'],
+    features: [
+      '连接 Penpot 设计 MCP（自动拆分完整 MCP 链接里的地址与 Key）',
+      '设计页面 / 生成页面：可直接写入设计文件',
+      '评审页面：强制只读，输出结构化评审报告',
+      '设计稿转 Vue2 / Vue3 / React 代码，可配合 Playwright 截图对比',
+      '连接测试：检查 MCP 工具列表并用只读 execute_code 探测设计文件会话',
+    ],
+    configGuide: '在左侧「插件」面板点击 Penpot 设计卡片的「配置」，填写 Penpot 地址或粘贴完整 MCP 链接，再填写/确认 MCP Key，点击「保存并启用」。若 Penpot 是自签 HTTPS，请先在「设置 → HTTPS 受信站点」添加站点；连接后请在 Penpot 打开设计文件并点击 MCP → Connect，可点「测试」验证设计文件会话。',
+    readme: '## Penpot 设计默认插件\n\n原「设置 → 设计（Penpot MCP）」已迁移为 S-BOT 默认插件：\n- 插件配置面板保留 Penpot 地址与 MCP Key（Key 加密保存、不回显）；\n- 支持直接粘贴 Penpot 复制的完整 MCP 链接自动拆分地址和 Key；\n- 升级时会自动迁移旧版设置里的 Penpot 地址、Key 和启用状态；\n- 旧版本（无插件系统）仍读取同步保存的旧版 Penpot 设置，保持向后兼容；\n- 智能体使用 Penpot MCP 时的评审只读、转代码规则保持不变。',
+    homepage: 'https://penpot.app/',
+    config: {
+      fields: [
+        {
+          key: 'penpotUrl',
+          label: 'Penpot 地址或完整 MCP 链接',
+          type: 'text',
+          required: true,
+          default: DEFAULT_PENPOT_URL,
+          placeholder: 'http://10.200.26.183:9001/ 或粘贴 https://.../mcp/stream?userToken=...',
+          help: '可填 Penpot 站点地址，也可直接粘贴 Penpot「账号 → 集成 → MCP Server」复制的完整 MCP 链接（会自动拆分地址和 Key）；HTTPS 自签站点请先在设置 → HTTPS 受信站点 中添加。',
+        },
+        {
+          key: 'penpotMcpKey',
+          label: 'MCP Key',
+          type: 'password',
+          secret: true,
+          required: true,
+          placeholder: '粘贴 MCP Key 或完整 MCP 链接',
+          help: 'Penpot 账号 → 集成 → MCP Server 生成；加密保存在本机，界面不回显。',
+        },
+      ],
+    },
+    agents: [],
+    skills: [],
+    prompts: [],
+    mcp: {
+      servers: [
+        {
+          key: 'penpot',
+          serverKey: 'penpot',
+          type: 'remote',
+          url: '{{config.penpotUrl}}/mcp/stream?userToken={{config.penpotMcpKey}}',
+        },
+      ],
+    },
+  };
 }
 
 /** 生成一个可直接上传试用的示例插件包（内置技能、智能体模板、配置面板、提示词） */

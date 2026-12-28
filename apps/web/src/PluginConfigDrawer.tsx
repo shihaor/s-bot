@@ -210,6 +210,7 @@ export function PluginConfigDrawer({ plugin, onClose, onUpdated, onRemoved, onTo
               </div>
               <div className="plugin-desc">{plugin.description || '（插件没有填写描述）'}</div>
               <div className="plugin-tags">
+                {plugin.builtin && <i>默认插件</i>}
                 {plugin.author && <i>作者 {plugin.author}</i>}
                 {plugin.agents.length > 0 && <i>智能体 {plugin.agents.length}</i>}
                 {plugin.skills.length > 0 && <i>技能 {plugin.skills.length}</i>}
@@ -255,7 +256,9 @@ export function PluginConfigDrawer({ plugin, onClose, onUpdated, onRemoved, onTo
           <div className="plugin-drawer-foot-actions">
             <button className="btn" disabled={!!busy} onClick={runTest}>{busy === 'test' ? '检测中…' : '测试'}</button>
             <button className="btn" disabled={!!busy} onClick={share}>{busy === 'share' ? '共享中…' : '共享到中心'}</button>
-            <button className="btn danger" disabled={!!busy} onClick={remove}>{busy === 'remove' ? '卸载中…' : '卸载'}</button>
+            {!plugin.builtin && (
+              <button className="btn danger" disabled={!!busy} onClick={remove}>{busy === 'remove' ? '卸载中…' : '卸载'}</button>
+            )}
           </div>
           <div className="plugin-drawer-foot-actions main">
             <button className="btn" disabled={!!busy} onClick={() => void save()}>{busy === 'save' ? '保存中…' : '保存配置'}</button>

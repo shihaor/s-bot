@@ -285,6 +285,7 @@ export default function PluginMarketPage({ onToast, onInstalled, onOpenSettings,
                   </div>
                   <div className="market-card-desc">{p.description || '暂无描述'}</div>
                   <div className="market-card-tags">
+                    {p.builtin && <i>默认插件</i>}
                     {p.fields.length > 0 && <i>配置 {p.fields.length} 项</i>}
                     {p.agents.length > 0 && <i>智能体 {p.agents.length}</i>}
                     {p.skills.length > 0 && <i>技能 {p.skills.length}</i>}

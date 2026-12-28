@@ -14,7 +14,7 @@ import { ensureMcpShim, kitChromium } from './browserKit.js';
 import { kbMcpConfig } from './kbMcp.js';
 import { mattermostMcpConfig } from './mattermostMcp.js';
 import { jmeterMcpConfig } from './jmeterMcp.js';
-import { penpotMcpConfig, penpotTlsSidecarEnv } from './penpot.js';
+import { penpotTlsSidecarEnv } from './penpot.js';
 import { pluginMcpServers } from './plugins.js';
 import { LOOP_LIMITS, TextLoopGuard, ToolLoopGuard } from './loopGuard.js';
 import { ensureGitBaseline } from './workspace.js';
@@ -671,14 +671,14 @@ function writeConfig(preferred?: ModelInfo | null) {
     const jmeter = jmeterMcpConfig();
     if (jmeter) servers['sbot-jmeter'] = jmeter;
     else delete servers['sbot-jmeter'];
-    const penpot = penpotMcpConfig();
-    if (penpot) servers.penpot = penpot;
-    else delete servers.penpot;
-    // 插件声明的 MCP 服务（只包含已启用且配置完整的插件）
+    // Penpot 已迁移为默认插件：通过插件声明的 MCP 服务（serverKey=penpot）注入，保持原有 penpot_ 工具前缀
     for (const key of Object.keys(servers)) {
       if (key.startsWith('sbot-plugin-')) delete servers[key];
     }
-    Object.assign(servers, pluginMcpServers());
+    const pluginServers = pluginMcpServers();
+    // 先清理由插件管理的保留 key（默认 penpot 插件停用时需要移除 penpot server）
+    if (!('penpot' in pluginServers)) delete servers.penpot;
+    Object.assign(servers, pluginServers);
     if (Object.keys(servers).length) {
       config.mcp = { ...current, servers };
       delete (config.mcp as Record<string, unknown>).browser;

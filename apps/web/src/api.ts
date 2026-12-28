@@ -3033,6 +3033,7 @@ export interface PluginSummary {
   author: string;
   icon: string;
   minSbotVersion: string;
+  builtin?: boolean;
   tags?: string[];
   features?: string[];
   configGuide?: string;

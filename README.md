@@ -195,15 +195,15 @@ cp .env.example .env
 
 ### 🎨 Penpot 设计（MCP）
 
-- 在「设置 → 设计（Penpot MCP）」可直接粘贴 Penpot「账号 → 集成 → MCP Server」复制的完整 MCP 链接（自动拆出地址和 Key），也可以只填 Penpot 地址（默认 `http://10.200.26.183:9001/`）和 MCP Key；点「保存并等待连接」后 Key 加密保存、界面不回显，执行引擎自动重启并加载远程 MCP 工具；
-- 测试连接会验证两层：MCP 服务/工具列表（如 `execute_code`、`high_level_overview`、`penpot_api_info`、`export_shape`）以及通过只读 `execute_code` 探测代码检查是否已有 Penpot 设计文件会话连接（`high_level_overview` 不依赖插件，不能用于判断会话是否连接）；如果服务连通但还没有设计文件会话，会自动每 2.5 秒轮询（最多 2 分钟），在 Penpot 文件里点击工具栏/右上角的 MCP → Connect（按钮变紫色 / Connected）后自动变绿；也可点「打开 Penpot」直接打开站点或点「立即检测」手动重试。若连接后几秒断开，先硬刷新或清除 Penpot 站点数据，仍不行时检查/升级修复了该 MCP 断连问题的 Penpot 版本；
+- Penpot 已迁移为 S-BOT 默认插件「Penpot 设计」：在左侧「插件」面板的「已加载插件」区域点击 Penpot 设计卡片查看详情，点击「配置」在右侧抽屉中填写 Penpot 地址（默认 `http://10.200.26.183:9001/`）或直接粘贴 Penpot「账号 → 集成 → MCP Server」复制的完整 MCP 链接（自动拆出地址和 Key）以及 MCP Key，点击「保存并启用」后 Key 加密保存、界面不回显，执行引擎自动重启并加载远程 MCP 工具；旧版设置里的 Penpot 地址、Key 和启用状态会在升级启动时自动迁移，并保持旧版 settings 字段镜像以兼容旧版本；
+- 插件配置抽屉的「测试」会验证两层：MCP 服务/工具列表（如 `execute_code`、`high_level_overview`、`penpot_api_info`、`export_shape`）以及通过只读 `execute_code` 探测代码检查是否已有 Penpot 设计文件会话连接（`high_level_overview` 不依赖插件，不能用于判断会话是否连接）；如果服务连通但还没有设计文件会话，请在 Penpot 文件里点击工具栏/右上角的 MCP → Connect（按钮变紫色 / Connected）后再次点「测试」。若连接后几秒断开，先硬刷新或清除 Penpot 站点数据，仍不行时检查/升级修复了该 MCP 断连问题的 Penpot 版本；
 - 设计页面：智能体读取现有组件、颜色、字体、间距 token 和页面结构后直接创建/修改页面，优先复用已有设计规范，大规模改动前先说明；
 - 评审页面：强制只读，只分析不修改设计文件，输出问题清单、严重程度、定位、依据和修改建议；
 - 设计稿转代码：支持 Vue2、Vue3、React，自动识别或遵循目标项目的框架、TypeScript、Tailwind / CSS Modules 等方案；
 - 视觉验证：生成页面后可用现有 Playwright 浏览器插件启动预览并按设计稿视口截图，再与 Penpot `export_shape` 设计图对比并修正差异；模型不支持看图或插件未启用时会明确说明未做截图对比；
 - 设计任务沿用现有任务机制：首页对话中的设计需求会自动识别任务、分配智能体并生成任务；主动与智能体对话时仍可手动选择是否生成任务；
 - HTTPS 自签站点：在「设置 → HTTPS 受信站点」可从设置面板自定义添加/移除站点（如 `https://10.200.26.183:9443`），信任方式支持「忽略 HTTPS 证书校验（仅内网自签）」或粘贴 PEM 格式自定义 CA 证书；添加后 S-BOT 连接测试与执行引擎自动应用，无需浏览器启动参数；
-- 连接拓扑页展示「Penpot 设计」节点、配置状态和地址；S-BOT 使用手册已补充 Penpot MCP 配置与使用说明。
+- 连接拓扑页自动展示「Penpot 设计」默认插件节点、配置状态和说明，点击可直达插件面板配置；S-BOT 使用手册已补充 Penpot 默认插件配置与使用说明。
 
 ### 📚 知识库与文档
 
