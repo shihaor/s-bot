@@ -1,5 +1,6 @@
 import { spawn, execFileSync, type ChildProcess } from 'node:child_process';
 import { release } from 'node:os';
+import { createHash } from 'node:crypto';
 import { createServer } from 'node:net';
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync, chmodSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -14,6 +15,7 @@ import { kbMcpConfig } from './kbMcp.js';
 import { mattermostMcpConfig } from './mattermostMcp.js';
 import { jmeterMcpConfig } from './jmeterMcp.js';
 import { penpotMcpConfig, penpotTlsSidecarEnv } from './penpot.js';
+import { LOOP_LIMITS, TextLoopGuard, ToolLoopGuard } from './loopGuard.js';
 import { ensureGitBaseline } from './workspace.js';
 import { withModelSlot } from './modelScheduler.js';
 
@@ -1503,6 +1505,8 @@ export type OpencodeEvent =
   /** 执行引擎在整理记忆（compaction），界面要提示一下 */
   | { type: 'compacting'; on: boolean }
   | { type: 'done'; interrupted?: boolean }
+  /** 命中循环保护（重复输出 / 工具循环 / 超时 / 输出过长），引擎已请求中断当前会话 */
+  | { type: 'loop-stop'; reason: string }
   | { type: 'error'; message: string };
 
 interface RunInput {
@@ -1550,6 +1554,14 @@ export async function* runAgent(input: RunInput): AsyncGenerator<OpencodeEvent> 
   let aborted = false;
   /** 插话后等待续跑输出的事件超时（毫秒）；0 表示用默认 */
   let steerGrace = 0;
+  /** 循环保护：流式重复 / 输出过长 / 工具重复调用 / 单轮超时 */
+  const textGuard = new TextLoopGuard();
+  const toolGuard = new ToolLoopGuard();
+  const durationTimer = setTimeout(() => {
+    void interruptSession(sessionId);
+    ch.push({ type: '__loop_timeout', token: runToken });
+  }, LOOP_LIMITS.maxRunMs);
+  durationTimer.unref?.();
   const onAbort = () => {
     if (aborted) return;
     aborted = true;
@@ -1611,12 +1623,26 @@ export async function* runAgent(input: RunInput): AsyncGenerator<OpencodeEvent> 
         yield { type: 'done', interrupted: true };
         return;
       }
+      if (raw.type === '__loop_timeout') {
+        if ((raw as { token?: string }).token !== runToken) continue;
+        yield { type: 'loop-stop', reason: `单轮运行超过 ${Math.round(LOOP_LIMITS.maxRunMs / 60_000)} 分钟上限` };
+        return;
+      }
       if (raw.data?.sessionID !== sessionId && raw.data?.form?.sessionID !== sessionId) continue;
 
       switch (raw.type) {
-        case 'session.text.delta':
-          if (raw.data.delta) yield { type: 'delta', text: String(raw.data.delta) };
+        case 'session.text.delta': {
+          if (!raw.data.delta) break;
+          const delta = String(raw.data.delta);
+          const hit = textGuard.push(delta);
+          if (hit.loop) {
+            void interruptSession(sessionId);
+            yield { type: 'loop-stop', reason: hit.reason || '模型重复输出' };
+            return;
+          }
+          yield { type: 'delta', text: delta };
           break;
+        }
         case 'session.tool.input.started': {
           toolNames.set(String(raw.data.id), String(raw.data.name));
           yield { type: 'tool', id: String(raw.data.id), name: String(raw.data.name) };
@@ -1636,11 +1662,20 @@ export async function* runAgent(input: RunInput): AsyncGenerator<OpencodeEvent> 
         case 'session.tool.called': {
           // 工具真正开始执行：入参最完整，用它覆盖摘要（比解析流式片段可靠）
           const id = String(raw.data.id);
+          const name = toolNames.get(id) ?? String(raw.data.name ?? 'tool');
           const input = raw.data.input ?? raw.data.args;
+          // 工具循环保护：同一工具+相同参数反复调用，或单轮工具次数超限
+          const toolHit = toolGuard.record(name, toolFingerprint(input));
+          if (toolHit.loop) {
+            void interruptSession(sessionId);
+            yield { type: 'tool-end', id, ok: false, output: '检测到工具调用循环，已自动中止' };
+            yield { type: 'loop-stop', reason: toolHit.reason || '工具调用循环' };
+            return;
+          }
           const detail = summarizeInput(input);
           const file = extractFile(input);
           if (detail || file) {
-            yield { type: 'tool', id, name: toolNames.get(id) ?? 'tool', detail, file };
+            yield { type: 'tool', id, name, detail, file };
           }
           break;
         }
@@ -1760,7 +1795,23 @@ export async function* runAgent(input: RunInput): AsyncGenerator<OpencodeEvent> 
       }
     }
   } finally {
+    clearTimeout(durationTimer);
     signal.removeEventListener('abort', onAbort);
+  }
+}
+
+/** 工具入参指纹：稳定序列化后哈希，用来判断是否以相同参数重复调用 */
+function toolFingerprint(input: unknown): string {
+  const stable = (v: unknown): string => {
+    if (v === null || typeof v !== 'object') return JSON.stringify(v) ?? 'null';
+    if (Array.isArray(v)) return `[${v.map(stable).join(',')}]`;
+    const obj = v as Record<string, unknown>;
+    return `{${Object.keys(obj).sort().map((k) => `${JSON.stringify(k)}:${stable(obj[k])}`).join(',')}}`;
+  };
+  try {
+    return createHash('sha256').update(stable(input ?? null)).digest('hex').slice(0, 16);
+  } catch {
+    return createHash('sha256').update(String(input ?? '')).digest('hex').slice(0, 16);
   }
 }
 

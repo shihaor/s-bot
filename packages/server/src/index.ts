@@ -123,6 +123,7 @@ import {
   rewindMessages,
 } from './repo.js';
 import { generateReply, completeChat, probeModelCapabilities, type ChatTurn, type ModelCapabilities, type ModelConfig } from './runtime.js';
+import { loopStopNotice } from './loopGuard.js';
 import { pickModelFor, markModelFailure, isCooling, listCoolingModels, listRouteLog, recordRouteEvent } from './router.js';
 import { modelSchedulerStatus, notifyModelSchedulerChange, withModelSlot } from './modelScheduler.js';
 import {
@@ -8930,7 +8931,7 @@ function buildOpencodePrompt(
       '2. 设计页面 / 生成页面：可以直接写入，但先读取现有组件、颜色、字体、间距 token 和页面结构，优先复用已有组件与 token；大规模修改、删除、重排前先向用户说明并确认；分小步创建，完成后概述改动并尽量导出预览图确认。',
       '3. 设计稿转代码：支持 Vue2、Vue3、React。先确认目标项目和框架/样式方案（用户未指定则先问）；Vue2 优先 Options API + 项目现有样式方案，Vue3 可用 Composition API / <script setup>，React 用函数组件 + Hooks，并跟随项目是否使用 TypeScript、Tailwind 或 CSS Modules。读取页面结构、文本、组件和 token，导出所需图标/图片；按目标项目已有规范生成组件与样式；写入工作区后尽量运行构建、类型检查或测试。',
       '4. 设计稿转代码的视觉验证：如果当前工具里有 Playwright / 浏览器工具（browser_navigate、browser_resize、browser_take_screenshot 等），启动生成的页面并用与设计稿一致的视口截图，再与 Penpot 的 export_shape 设计图对比，优先修正布局、颜色、字体、间距差异，修正后重新截图确认；如果没有浏览器工具或模型不支持看图，至少完成构建、类型检查或测试，并明确说明未做截图对比。不要把 Playwright 当作 Penpot 的连接通道，浏览器只用于预览和对比生成的页面。',
-      '5. Penpot 会话连接错误处理：如果工具返回 "No Penpot sessions are connected" / 会话未连接 / 会话失效 / 无权限，说明 MCP 服务和 Key 可能已经连通，但当前没有已连接的 Penpot 设计文件会话。请立即用清晰步骤告诉用户，不要在未连接时继续设计或假装成功：① 在浏览器打开 Penpot 并进入一个设计文件（不是仪表盘）；② 点击文件工具栏或右上角的 MCP 按钮，选择 MCP → Connect，确认按钮变为紫色 / 显示 Connected；③ 保持该 Penpot 标签页开启，不要让它休眠或长时间切到后台（2.20 支持多文件时可分别为每个标签页连接）；④ 如果连接后几秒按钮又变灰或断开，先硬刷新（Ctrl+Shift+R）或清除 Penpot 站点数据；仍不行则可能是 Penpot 2.20 的 MCP 断连已知问题，建议升级 Penpot 修复版本；⑤ 请用户确认已连接后，调用 execute_code 执行一段只读探测代码（例如 `return { connected: true }`，不要修改任何设计数据）验证并继续任务。注意 high_level_overview 只返回工具说明，不依赖插件会话，不能用它判断是否已连接。若用户回复「已连接 / 连好了 / 重试」等，立即重新用只读 execute_code 探测验证，确认成功后直接继续原设计 / 评审 / 转代码任务，不要让用户重说需求；若工具本身不可用或无权限，再检查设置里的地址和 MCP Key。',
+      '5. Penpot 会话短暂断连的自动重试：如果 Penpot 工具或 execute_code 返回 "No Penpot sessions are connected" / `Penpot session "xxx" is not connected for this user` 这类会话未连接错误，通常只是浏览器里的 Penpot 插件正在重连（切换页面/HTTPS、标签页休眠或刷新后的几秒窗口），不要立刻下结论，也不要马上让用户手动去点 Connect。请先自动重试：最多重试 3 次，每次重试前等待约 5 秒（用 shell 工具执行 `Start-Sleep -Seconds 5`；若当前智能体没有 shell 工具则直接重新调用工具），然后重新调用同一个 Penpot 工具（重试时不要指定旧 sessionId，让服务端自动选择当前会话）；只读探测可执行 `return { connected: true }`，不要修改设计数据。任一次重试成功就立即继续原设计 / 评审 / 转代码任务，并在最终回复中简短说明「检测到 Penpot 会话短暂重连，已自动重试成功」。只有连续约 3 次重试（约 15 秒）后仍然报会话未连接，才按以下步骤提示用户，不要在未连接时继续设计或假装成功：① 在浏览器打开 Penpot 并进入一个设计文件（不是仪表盘）；② 点击文件工具栏或右上角的 MCP 按钮，选择 MCP → Connect，确认按钮变为紫色 / 显示 Connected；③ 保持该 Penpot 标签页开启，不要让它休眠或长时间切到后台（2.20 支持多文件时可分别为每个标签页连接）；④ 如果连接后几秒按钮又变灰或断开，先硬刷新（Ctrl+Shift+R）或清除 Penpot 站点数据；仍不行则可能是 Penpot 2.20 的 MCP 断连已知问题，建议升级 Penpot 修复版本；⑤ 请用户确认已连接后，调用 execute_code 执行一段只读探测代码（例如 `return { connected: true }`，不要修改任何设计数据）验证并继续任务。注意：会话未连接错误属于瞬时断连，不是地址或 MCP Key 错误，不要因此修改设置或重启执行引擎；high_level_overview 只返回工具说明，不依赖插件会话，不能用它判断是否已连接。若用户回复「已连接 / 连好了 / 重试」等，立即重新用只读 execute_code 探测验证，确认成功后直接继续原设计 / 评审 / 转代码任务，不要让用户重说需求；若工具本身不可用、无权限或返回 401/403 等，再检查设置里的地址和 MCP Key。',
     ].join('\n')
     : '';
 
@@ -9321,7 +9322,7 @@ async function runExecution(plan: ExecutionPlanPart, allowTools: boolean): Promi
               signal: new AbortController().signal,
               autoApprove: true,
             })) {
-              if (ev.type === 'error') break;
+              if (ev.type === 'error' || ev.type === 'loop-stop') break;
             }
           },
         );
@@ -11151,6 +11152,7 @@ app.post('/api/conversations/:id/messages', async (c) => {
           // 模型有时只回一句「我这就去查」就停了：自动补一轮「继续，直接动手」
           // 模型声称“文件已生成/保存”但没实际写文件时：补一轮纠正提示，让它真的写入磁盘
           let claimNudge = false;
+          let loopStopped = false;
           for (let attempt = 0; attempt < 2; attempt++) {
           const toolsBefore = tools.length;
           const textBefore = full.length;
@@ -11270,6 +11272,16 @@ app.post('/api/conversations/:id/messages', async (c) => {
               pendingForms.set(ev.formID, { ...payload, at: Date.now() });
               broadcast('form.ask', payload, id);
               await stream.writeSSE({ event: 'form.ask', data: JSON.stringify(payload) });
+            } else if (ev.type === 'loop-stop') {
+              // 循环保护：重复输出 / 工具循环 / 超时 / 输出过长，引擎已中断当前会话
+              loopStopped = true;
+              const notice = loopStopNotice(ev.reason || '模型重复输出');
+              full += notice;
+              const lr = liveRuns.get(id);
+              if (lr) lr.text = full;
+              effSteps.push({ name: '循环保护', detail: `${ev.reason || '模型重复输出'}，已自动停止`, status: 'warn', at: Date.now() });
+              await stream.writeSSE({ event: 'message.delta', data: JSON.stringify({ id: messageId, delta: notice }) });
+              break;
             } else if (ev.type === 'error') {
               if (!full && !sawEvent) {
                 // 一个字都没出、也没动过工具就失败 → 回退到普通模型候选链
@@ -11291,6 +11303,7 @@ app.post('/api/conversations/:id/messages', async (c) => {
             }
           }
 
+          if (loopStopped) break;
           const attemptText = full.slice(textBefore);
           const fakeFileClaim = !failed && !aborted && unverifiedFileClaim(attemptText, workspaceDirFor(id), writeSuccess.length - writesBefore);
           if (attempt === 0 && fakeFileClaim) {

@@ -1,4 +1,5 @@
 import { acquireModelSlot, slotMetaFromConfig, withModelSlot } from './modelScheduler.js';
+import { TextLoopGuard, loopStopNotice } from './loopGuard.js';
 
 export interface ModelConfig {
   baseUrl: string;
@@ -100,6 +101,7 @@ async function* llmStream(ctx: StreamContext, cfg: ModelConfig): AsyncGenerator<
   ];
 
   const release = await acquireModelSlot(slotMetaFromConfig(cfg, 'chat', ctx.agentName), { signal: ctx.signal });
+  let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
   try {
     const res = await fetch(`${cfg.baseUrl.replace(/\/$/, '')}/chat/completions`, {
       method: 'POST',
@@ -113,7 +115,7 @@ async function* llmStream(ctx: StreamContext, cfg: ModelConfig): AsyncGenerator<
       throw new Error(`模型请求失败 ${res.status} ${body.slice(0, 200)}`);
     }
 
-    const reader = res.body.getReader();
+    reader = res.body.getReader();
     const decoder = new TextDecoder();
     let buf = '';
 
@@ -146,17 +148,26 @@ async function* llmStream(ctx: StreamContext, cfg: ModelConfig): AsyncGenerator<
       }
     }
   } finally {
+    // 循环保护提前打断时，主动取消底层流，避免模型继续在后台生成
+    try { await reader?.cancel(); } catch { /* ignore */ }
     release();
   }
 }
 
 export async function* generateReply(ctx: StreamContext, fallback: ModelConfig | null): AsyncGenerator<string> {
   const cfg = ctx.modelConfig ?? fallback;
-  if (cfg && cfg.baseUrl.trim() && cfg.apiKey.trim()) {
-    yield* llmStream(ctx, cfg);
-    return;
+  const src = cfg && cfg.baseUrl.trim() && cfg.apiKey.trim()
+    ? llmStream(ctx, cfg)
+    : mockStream(ctx);
+  const guard = new TextLoopGuard();
+  for await (const delta of src) {
+    const hit = guard.push(delta);
+    if (hit.loop) {
+      yield loopStopNotice(hit.reason || '模型重复输出');
+      return;
+    }
+    yield delta;
   }
-  yield* mockStream(ctx);
 }
 
 export interface ChatTurn {

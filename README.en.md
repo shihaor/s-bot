@@ -128,6 +128,7 @@ You can also add models directly in **Settings → Model Services**. Once config
 - Group chats with member management, speaking rules, AI task-completion judgment and linked tasks;
 - Post-run detection of tasks plus ongoing task summaries from follow-up conversations;
 - Streaming replies, message quotes, file/code-snippet references, draft persistence and a left-aligned message list.
+- **Model loop protection**: automatically stops a turn when streamed output repeats a block (long block 3 times / medium 6 times / short 24 times), exceeds ~120k characters, runs longer than 30 minutes, calls the same tool with identical arguments repeatedly (3 consecutive / 6 total) or exceeds 80 tool calls in one turn; generated content is kept with a clear notice so the user can reply “continue”; limits can be tuned via `SBOT_MAX_OUTPUT_CHARS` / `SBOT_MAX_TOOL_CALLS` / `SBOT_MAX_RUN_MS`.
 
 ### 🔔 Message Center (GitLab + Component Notices)
 

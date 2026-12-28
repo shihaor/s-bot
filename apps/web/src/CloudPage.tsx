@@ -189,23 +189,9 @@ export default function CloudPage({ onToast, onSynced }: Props) {
                 {view && tab === 'agents' && (
                   view.agents.length === 0
                     ? <div className="cloud-empty">这台终端没有共享智能体</div>
-                    : view.agents.map((a) => (
-                      <div
-                        key={a.id}
-                        className="cloud-asset clickable"
-                        onClick={() => setDetailAsset({ kind: 'agent', data: a })}
-                        title="点击查看提示词"
-                      >
-                        <div className="cloud-asset-main">
-                          <div className="cloud-asset-title">
-                            {a.name} <span className="cloud-asset-role">{a.role}</span>
-                          </div>
-                          <div className="cloud-asset-desc">{a.description || a.systemPrompt?.slice(0, 120) || '没有描述'}</div>
-                          <div className="cloud-asset-tags">
-                            {(a.skills ?? []).slice(0, 6).map((s) => <i key={s}>{s}</i>)}
-                            {(a.tags ?? []).slice(0, 4).map((s) => <i key={`t-${s}`} className="tag">{s}</i>)}
-                          </div>
-                        </div>
+                    : view.agents.map((a) => {
+                      const eff = normalizeEfficiencyCard(a.efficiency);
+                      const syncBtn = (
                         <button
                           className="btn primary"
                           disabled={!!syncKey}
@@ -213,8 +199,50 @@ export default function CloudPage({ onToast, onSynced }: Props) {
                         >
                           {syncKey === `agent:${a.id}` ? '同步中…' : '同步到本机'}
                         </button>
-                      </div>
-                    ))
+                      );
+                      if (eff) {
+                        return (
+                          <div
+                            key={a.id}
+                            className="cloud-asset clickable cloud-asset-eff"
+                            onClick={() => setDetailAsset({ kind: 'agent', data: a })}
+                            title="点击查看提示词"
+                          >
+                            <div className="cloud-asset-main">
+                              <EfficiencyShareCard agent={eff} />
+                              {a.description && <div className="cloud-asset-desc">{a.description}</div>}
+                              {((a.skills ?? []).length > 0 || (a.tags ?? []).length > 0) && (
+                                <div className="cloud-asset-tags">
+                                  {(a.skills ?? []).slice(0, 6).map((s) => <i key={s}>{s}</i>)}
+                                  {(a.tags ?? []).slice(0, 4).map((s) => <i key={`t-${s}`} className="tag">{s}</i>)}
+                                </div>
+                              )}
+                            </div>
+                            {syncBtn}
+                          </div>
+                        );
+                      }
+                      return (
+                        <div
+                          key={a.id}
+                          className="cloud-asset clickable"
+                          onClick={() => setDetailAsset({ kind: 'agent', data: a })}
+                          title="点击查看提示词"
+                        >
+                          <div className="cloud-asset-main">
+                            <div className="cloud-asset-title">
+                              {a.name} <span className="cloud-asset-role">{a.role}</span>
+                            </div>
+                            <div className="cloud-asset-desc">{a.description || a.systemPrompt?.slice(0, 120) || '没有描述'}</div>
+                            <div className="cloud-asset-tags">
+                              {(a.skills ?? []).slice(0, 6).map((s) => <i key={s}>{s}</i>)}
+                              {(a.tags ?? []).slice(0, 4).map((s) => <i key={`t-${s}`} className="tag">{s}</i>)}
+                            </div>
+                          </div>
+                          {syncBtn}
+                        </div>
+                      );
+                    })
                 )}
                 {view && tab === 'skills' && (
                   view.skills.length === 0

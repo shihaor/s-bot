@@ -2713,6 +2713,10 @@ html { transition: background-color 0.16s ease, color 0.16s ease; }
 .cloud-eff-sub { font-size: 10px; font-weight: 400; color: var(--text-faint); margin-left: 6px; }
 .cloud-eff-block { margin: 4px 0 14px; }
 .cloud-eff-block .eff-share-card { margin-top: 0; }
+.cloud-asset-eff { align-items: flex-start; }
+.cloud-asset-eff .eff-share-card { width: 100%; max-width: none; margin: 0; }
+.cloud-asset-eff .cloud-asset-desc { margin-top: 8px; }
+.cloud-asset-eff .btn { white-space: nowrap; }
 .cloud-eff-empty { padding: 10px 12px; border: 1px dashed var(--border-soft); border-radius: 10px; background: var(--bg-soft); margin-bottom: 12px; }
 
 

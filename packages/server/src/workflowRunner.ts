@@ -3,6 +3,7 @@ import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { addAgentRun, addMessage, addWorkflowStep, createWorkflowRun, getAgent, getModel, setWorkflowDone, tasksForConversation, updateWorkflowRun, type AgentRunStep } from './repo.js';
 import { ensureSession, runAgent, workspaceDirFor } from './opencode.js';
+import { loopStopNotice } from './loopGuard.js';
 import { generateReply, type ModelConfig } from './runtime.js';
 import { pickModelFor, markModelFailure, isCooling, recordRouteEvent } from './router.js';
 import { withModelSlot } from './modelScheduler.js';
@@ -196,6 +197,7 @@ export async function runWorkflow(input: WorkflowRunInput): Promise<{ produced: 
     const toolStartAt = new Map<string, number>();
 
     let opencodeFailedId = '';
+    let loopStopped = false;
     if (input.opencodeOn) {
       try {
         const sess = await ensureSession(conv.id, agent, picked);
@@ -265,6 +267,12 @@ export async function runWorkflow(input: WorkflowRunInput): Promise<{ produced: 
                   event: 'form.ask',
                   data: JSON.stringify({ agentId: agent.id, messageId, formID: ev.formID, title: ev.title, fields: ev.fields }),
                 });
+              } else if (ev.type === 'loop-stop') {
+                loopStopped = true;
+                const notice = loopStopNotice(ev.reason || '模型重复输出');
+                full += notice;
+                await stream.writeSSE({ event: 'message.delta', data: JSON.stringify({ id: messageId, delta: notice }) });
+                break;
               } else if (ev.type === 'error') {
                 if (!full) {
                   usedOpencode = false;
@@ -292,7 +300,7 @@ export async function runWorkflow(input: WorkflowRunInput): Promise<{ produced: 
       }
     }
 
-    if (!usedOpencode) {
+    if (!usedOpencode && !loopStopped) {
       const seen = new Set<string>(opencodeFailedId ? [opencodeFailedId] : []);
       const raw = [...route.candidates, ...(picked ? [picked] : [])]
         .filter((m) => m && !seen.has(m.id) && (seen.add(m.id), true));
