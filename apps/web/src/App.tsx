@@ -1040,8 +1040,6 @@ export default function App() {
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
   const [view, setView] = useState<'chat' | 'home' | 'agents' | 'skills' | 'models' | 'plugins' | 'gitlab' | 'work' | 'tasks' | 'efficiency' | 'lab' | 'servers' | 'network' | 'cloud' | 'settings'>('home');
-  /** 从插件面板加载插件后跳转设置页要定位的插件 id */
-  const [settingsPluginFocus, setSettingsPluginFocus] = useState<string | null>(null);
   const [homeResetKey, setHomeResetKey] = useState(0);
   /** 首页任务链：AI 拆解 → 拆成任务 → 按步骤顺序派发给智能体 → 用户选择跟踪方式 */
   const [homeChain, setHomeChain] = useState<HomeChainView | null>(null);
@@ -6429,8 +6427,6 @@ export default function App() {
                 if (canSso) void startMattermostSsoLogin();
               }}
               onConfirm={(opts) => setConfirmState(opts)}
-              focusPluginId={settingsPluginFocus}
-              onPluginFocusHandled={() => setSettingsPluginFocus(null)}
             />
           ) : !active ? (
             <div className="empty">选一个会话开始</div>

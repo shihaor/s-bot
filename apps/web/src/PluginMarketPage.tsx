@@ -3,10 +3,8 @@ import {
   downloadSamplePluginZip,
   fetchPluginMarket,
   fetchPlugins,
-  fetchSettings,
   installPluginFile,
   installPluginFromMarket,
-  patchSettings,
   type MarketPluginItem,
   type PluginMarketIndex,
   type PluginSummary,
@@ -40,11 +38,9 @@ function formatSize(n: number): string {
 }
 
 export default function PluginMarketPage({ onToast, onInstalled, onOpenSettings, onConfirm }: Props) {
-  const [marketUrl, setMarketUrl] = useState('');
   const [market, setMarket] = useState<PluginMarketIndex | null>(null);
   const [localPlugins, setLocalPlugins] = useState<PluginSummary[]>([]);
   const [loading, setLoading] = useState(false);
-  const [savingUrl, setSavingUrl] = useState(false);
   const [query, setQuery] = useState('');
   const [selected, setSelected] = useState<MarketPluginItem | null>(null);
   const [detailPlugin, setDetailPlugin] = useState<PluginSummary | null>(null);
@@ -77,32 +73,9 @@ export default function PluginMarketPage({ onToast, onInstalled, onOpenSettings,
   }, [onToast]);
 
   useEffect(() => {
-    void fetchSettings()
-      .then((s) => setMarketUrl(s.pluginMarketUrl ?? ''))
-      .catch(() => { /* ignore */ })
-      .finally(() => { void loadMarket(); });
+    void loadMarket();
     void loadLocal();
   }, [loadLocal, loadMarket]);
-
-  async function saveMarketAddress() {
-    if (savingUrl) return;
-    const url = marketUrl.trim();
-    if (url && !/^https?:\/\//i.test(url)) {
-      onToast('插件市场地址需要以 http:// 或 https:// 开头');
-      return;
-    }
-    setSavingUrl(true);
-    try {
-      await patchSettings({ pluginMarketUrl: url });
-      setMarketUrl(url);
-      onToast(url ? '插件市场地址已保存' : '已清空插件市场地址');
-      await loadMarket();
-    } catch (e) {
-      onToast(String((e as Error)?.message ?? e));
-    } finally {
-      setSavingUrl(false);
-    }
-  }
 
   const installedById = useMemo(() => new Map(localPlugins.map((p) => [p.id, p])), [localPlugins]);
 
@@ -241,8 +214,8 @@ export default function PluginMarketPage({ onToast, onInstalled, onOpenSettings,
           <h2>插件</h2>
           <p>
             {market?.configured
-              ? `${market.name || '插件市场'}${market.indexUrl ? ` · ${market.indexUrl}` : ''}`
-              : '还没有配置插件市场地址'}
+              ? (market.name || '插件市场')
+              : '还没有配置插件市场地址，请到「设置 → 扩展插件」配置'}
           </p>
         </div>
         <div className="market-head-actions">
@@ -271,24 +244,6 @@ export default function PluginMarketPage({ onToast, onInstalled, onOpenSettings,
         </div>
       </div>
       <p className="plugin-drag-hint">提示：把本地插件包（.zip）直接拖到这个页面任意位置即可导入，导入后点击卡片上的「配置」完成配置。</p>
-
-      <div className="market-config-bar">
-        <div className="market-config-input">
-          <span className="sub">插件市场地址</span>
-          <input
-            className="input"
-            value={marketUrl}
-            onChange={(e) => setMarketUrl(e.target.value)}
-            placeholder="例如 http://10.201.2.38:8090/plugins/index.json 或 http://10.201.2.38:8090/plugins"
-          />
-        </div>
-        <button className="btn primary" disabled={savingUrl} onClick={() => void saveMarketAddress()}>
-          {savingUrl ? '保存中…' : '保存并加载'}
-        </button>
-        {onOpenSettings && (
-          <button className="btn" onClick={onOpenSettings}>详细设置</button>
-        )}
-      </div>
 
       {market && (market.urlError || market.error) && (
         <div className="cloud-error">
@@ -360,12 +315,12 @@ export default function PluginMarketPage({ onToast, onInstalled, onOpenSettings,
         <div className="market-empty">
           <div className="market-empty-icon">🧩</div>
           <h3>先配置插件市场地址</h3>
-          <p>在上方填写插件市场的索引地址（如 <code>http://host/plugins/index.json</code>）或站点根地址并保存，即可在这里浏览和加载插件；也可以点右上角「上传插件包」直接导入本地插件 zip。</p>
+          <p>请到「设置 → 扩展插件」配置插件市场地址后回到本页面刷新，即可浏览和加载插件；也可以点右上角「上传插件包」或把插件 zip 拖到本页面直接导入。</p>
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', justifyContent: 'center' }}>
             <button className="btn primary" disabled={uploading} onClick={() => fileRef.current?.click()}>
               {uploading ? '导入中…' : '上传本地插件包'}
             </button>
-            {onOpenSettings && <button className="btn" onClick={onOpenSettings}>打开设置</button>}
+            {onOpenSettings && <button className="btn" onClick={onOpenSettings}>去设置配置市场地址</button>}
           </div>
         </div>
       )}
