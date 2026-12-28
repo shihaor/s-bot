@@ -336,7 +336,7 @@ export default function EfficiencyCenterPage({ onToast }: { onToast: (m: string)
                 <div className="eff-pie-box">
                   <svg viewBox="0 0 220 220" aria-label="智能体任务分布饼图">
                     {pieItems.length === 0 ? (
-                      <circle cx="110" cy="110" r="76" fill="none" stroke="#1b2637" strokeWidth="25" />
+                      <circle className="eff-pie-bg" cx="110" cy="110" r="76" fill="none" stroke="var(--border-soft)" strokeWidth="25" />
                     ) : (() => {
                       const r = 76; const C = 2 * Math.PI * r; let offset = 0;
                       return pieItems.map((item) => {
@@ -516,7 +516,7 @@ export default function EfficiencyCenterPage({ onToast }: { onToast: (m: string)
                       <div key={d.key} className="eff-dim-row" title={d.desc}>
                         <div className="eff-dim-label">{d.label} <i>{d.weight}%</i></div>
                         <div className="eff-dim-track"><div className="eff-dim-fill" style={{ width: `${sc}%`, background: `linear-gradient(90deg, ${d.color}88, ${d.color})` }} /></div>
-                        <div className="eff-dim-score" style={{ color: sc < 60 ? '#ff9d8c' : sc < 80 ? '#f3c06f' : 'var(--text)' }}>{sc}</div>
+                        <div className="eff-dim-score" style={{ color: sc < 60 ? 'var(--eff-warn-text)' : sc < 80 ? 'var(--eff-mid-text)' : 'var(--text)' }}>{sc}</div>
                       </div>
                     );
                   })}
@@ -719,7 +719,7 @@ function CheckupDrawer({ items, running, onClose, onOpenAgent }: {
                         <div key={dim.key} className="eff-check-dim" title={`${dim.label} ${sc}`}>
                           <span>{dim.label}</span>
                           <div className="eff-check-dim-track"><i style={{ width: `${sc}%`, background: dim.color }} /></div>
-                          <b style={{ color: sc < 60 ? '#ff9d8c' : sc < 80 ? '#f3c06f' : undefined }}>{sc}</b>
+                          <b style={{ color: sc < 60 ? 'var(--eff-warn-text)' : sc < 80 ? 'var(--eff-mid-text)' : undefined }}>{sc}</b>
                         </div>
                       );
                     })}
