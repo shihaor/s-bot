@@ -1458,10 +1458,84 @@ export interface CompanionChatResult {
   suggestions?: string[];
 }
 
-export type HomePromptResult = TaskChainPlan | CompanionChatResult;
+export interface HomeActionField {
+  key: string;
+  label: string;
+  type: 'text' | 'password' | 'number' | 'textarea' | 'select';
+  placeholder?: string;
+  hint?: string;
+  required?: boolean;
+  value?: string;
+  hasValue?: boolean;
+  options?: Array<{ value: string; label: string; hint?: string }>;
+}
+
+export interface HomeActionView {
+  kind: 'workbench';
+  id: string;
+  actionId: 'theme.configure' | 'ragflow.configure' | 'server.connect';
+  title: string;
+  reply: string;
+  status: 'collecting' | 'error' | 'select_kb' | 'completed';
+  fields: HomeActionField[];
+  values?: Record<string, string>;
+  error?: string;
+  result?: Record<string, any> | null;
+  datasets?: Array<{ id: string; name: string; description?: string; documentCount?: number; enabled?: boolean }>;
+  selectedKbIds?: string[];
+}
+
+export type HomePromptResult = TaskChainPlan | CompanionChatResult | HomeActionView;
+
+export async function replyHomeAction(id: string, input: { text?: string; values?: Record<string, string> }): Promise<HomeActionView> {
+  const res = await apiFetch(`/api/home/actions/${encodeURIComponent(id)}/reply`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(input),
+  });
+  const body = (await res.json().catch(() => ({}))) as { data?: HomeActionView; error?: string };
+  if (!res.ok || !body.data) throw new Error(body.error || `配置回复失败（${res.status}）`);
+  return body.data;
+}
+
+export async function executeHomeAction(id: string, input: { values?: Record<string, string> }): Promise<HomeActionView> {
+  const res = await apiFetch(`/api/home/actions/${encodeURIComponent(id)}/execute`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(input),
+  });
+  const body = (await res.json().catch(() => ({}))) as { data?: HomeActionView; error?: string };
+  if (!res.ok || !body.data) throw new Error(body.error || `执行配置失败（${res.status}）`);
+  return body.data;
+}
+
+export async function selectHomeActionKb(id: string, ids: string[]): Promise<HomeActionView> {
+  const res = await apiFetch(`/api/home/actions/${encodeURIComponent(id)}/kb`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ ids }),
+  });
+  const body = (await res.json().catch(() => ({}))) as { data?: HomeActionView; error?: string };
+  if (!res.ok || !body.data) throw new Error(body.error || `保存知识库选择失败（${res.status}）`);
+  return body.data;
+}
+
+export async function cancelHomeAction(id: string): Promise<void> {
+  await apiFetch(`/api/home/actions/${encodeURIComponent(id)}/cancel`, { method: 'POST' }).catch(() => undefined);
+}
+
+export interface HomePromptHistoryItem {
+  role: 'user' | 'assistant';
+  content: string;
+}
 
 /** 首页一句话：AI 先判断是闲聊陪伴（直接回复）还是任务需求（拆解成任务链并创建任务） */
-export async function createTaskChain(input: { prompt: string; creatorName?: string }): Promise<HomePromptResult> {
+export async function createTaskChain(input: {
+  prompt: string;
+  creatorName?: string;
+  /** 首页当前会话的上文（陪伴对话历史），让 AI 连续理解追问与指代 */
+  history?: HomePromptHistoryItem[];
+}): Promise<HomePromptResult> {
   const res = await apiFetch('/api/task-chains', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
@@ -1508,6 +1582,10 @@ export async function fetchHomeGreeting(input: {
   name: string;
   now: number;
   stats: HomeGreetingStats;
+  /** 跳过缓存，让 AI 现场生成一条新的关心内容 */
+  fresh?: boolean;
+  /** 上一句内容，让 AI 换一个角度写，避免重复 */
+  previous?: string;
 }): Promise<HomeGreetingResult> {
   const res = await apiFetch('/api/home-greeting', {
     method: 'POST',

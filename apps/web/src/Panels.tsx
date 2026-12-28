@@ -2066,6 +2066,7 @@ export function UpdateDialog({ info, onClose }: { info: UpdateInfo; onClose: () 
   const [file, setFile] = useState('');
   const [progress, setProgress] = useState<{ received: number; total: number } | null>(null);
   const [error, setError] = useState('');
+  const isUpdate = !!info.hasUpdate;
 
   useEffect(() => {
     const sbot = (window as unknown as { sbot?: any }).sbot;
@@ -2111,11 +2112,17 @@ export function UpdateDialog({ info, onClose }: { info: UpdateInfo; onClose: () 
     <div className="overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
       <div className="sheet update-sheet">
         <div className="sheet-head">
-          <h3>发现新版本 v{info.latest}</h3>
+          <h3>{isUpdate ? `发现新版本 v${info.latest}` : `版本更新信息 v${info.current}`}</h3>
           <p>
-            当前 v{info.current}
-            {info.size ? ` · 安装包 ${fmtBytes(info.size)}` : ''}
-            {' · 下载完成后会启动安装程序并退出当前客户端'}
+            {isUpdate ? (
+              <>
+                当前 v{info.current}
+                {info.size ? ` · 安装包 ${fmtBytes(info.size)}` : ''}
+                {' · 下载完成后会启动安装程序并退出当前客户端'}
+              </>
+            ) : (
+              <>当前版本 v{info.current} · 以下是这个版本的更新内容</>
+            )}
           </p>
         </div>
         <div className="sheet-body">
@@ -2125,7 +2132,7 @@ export function UpdateDialog({ info, onClose }: { info: UpdateInfo; onClose: () 
             </p>
           )}
           <div className="update-notes">
-            <Markdown text={info.notes || '这一版没有写更新说明。'} />
+            <Markdown text={info.notes || (isUpdate ? '这一版没有写更新说明。' : '当前版本没有写入更新说明。')} />
           </div>
           {progress && (
             <div className="update-progress">
@@ -2140,13 +2147,19 @@ export function UpdateDialog({ info, onClose }: { info: UpdateInfo; onClose: () 
           {error && <p className="sub" style={{ color: 'var(--warn)', margin: '8px 0 0' }}>{error}</p>}
         </div>
         <div className="sheet-foot">
-          <button className="btn" onClick={onClose}>稍后</button>
-          {file ? (
-            <button className="btn primary" onClick={() => void install()}>立即安装并重启</button>
+          {isUpdate ? (
+            <>
+              <button className="btn" onClick={onClose}>稍后</button>
+              {file ? (
+                <button className="btn primary" onClick={() => void install()}>立即安装并重启</button>
+              ) : (
+                <button className="btn primary" disabled={busy} onClick={() => void download()}>
+                  {busy ? '下载中…' : '下载并安装'}
+                </button>
+              )}
+            </>
           ) : (
-            <button className="btn primary" disabled={busy} onClick={() => void download()}>
-              {busy ? '下载中…' : '下载并安装'}
-            </button>
+            <button className="btn primary" onClick={onClose}>知道了</button>
           )}
         </div>
       </div>

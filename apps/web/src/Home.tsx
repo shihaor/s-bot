@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Agent, Conversation, Message, Task } from '@sbot/shared';
-import { fetchHomeGreeting, fetchMessageCenter, fetchMessages, type HomeGreetingResult, type UnifiedMessage } from './api';
+import { fetchHomeGreeting, fetchMessageCenter, fetchMessages, type HomeActionView, type HomeGreetingResult, type HomeGreetingStats, type UnifiedMessage } from './api';
 import { EmojiPicker } from './EmojiPicker';
 import { Markdown } from './markdown';
 
@@ -98,6 +98,11 @@ interface Props {
   resetKey?: number;
   chain: HomeChainView | null;
   companion: HomeCompanionMessage[];
+  action: HomeActionView | null;
+  onActionExecute: (values: Record<string, string>) => Promise<void>;
+  onActionSelectKb: (ids: string[]) => Promise<void>;
+  onActionCancel: () => void;
+  onActionDismiss: () => void;
   history: HomeSession[];
   activeSessionId: string | null;
   runningIds: string[];
@@ -124,6 +129,7 @@ interface Props {
   onDismissHandoff: (key: string) => void;
   onGoAgents: () => void;
   onToggleTask: (task: Task) => void;
+  onDeleteTasks: (taskIds: string[], title?: string) => void;
   onNewTask: () => void;
   onGoTasks: () => void;
   onGoMessages: () => void;
@@ -158,6 +164,7 @@ interface ProjectCard {
   updated: string;
   prompt: string;
   stalled: boolean;
+  taskIds: string[];
 }
 
 const IDLE_MS = 10_000;
@@ -415,6 +422,248 @@ function chainStepStatusText(s: HomeChainStepView): string {
   }
 }
 
+function useTypewriter(text: string, speed = 40): { typed: string; done: boolean } {
+  const [typed, setTyped] = useState('');
+  const [done, setDone] = useState(!text);
+  useEffect(() => {
+    setTyped('');
+    setDone(!text);
+    if (!text) return;
+    let i = 0;
+    const timer = window.setInterval(() => {
+      i += 1;
+      setTyped(text.slice(0, i));
+      if (i >= text.length) {
+        window.clearInterval(timer);
+        setDone(true);
+      }
+    }, speed);
+    return () => window.clearInterval(timer);
+  }, [text, speed]);
+  return { typed, done };
+}
+
+function HomeActionCard({
+  action,
+  onExecute,
+  onSelectKb,
+  onCancel,
+  onDismiss,
+}: {
+  action: HomeActionView;
+  onExecute: (values: Record<string, string>) => Promise<void>;
+  onSelectKb: (ids: string[]) => Promise<void>;
+  onCancel: () => void;
+  onDismiss: () => void;
+}) {
+  const [values, setValues] = useState<Record<string, string>>({});
+  const [selectedKb, setSelectedKb] = useState<string[]>([]);
+  const [busy, setBusy] = useState(false);
+  const valuesKey = JSON.stringify(action.values ?? {});
+  const datasets = action.datasets ?? [];
+  const datasetsKey = datasets.map((d) => d.id).join(',');
+
+  useEffect(() => {
+    const next: Record<string, string> = {};
+    for (const f of action.fields) next[f.key] = action.values?.[f.key] ?? f.value ?? '';
+    setValues(next);
+    setBusy(false);
+  }, [action.id, action.status, valuesKey]);
+
+  useEffect(() => {
+    if (action.status === 'select_kb') {
+      const saved = action.selectedKbIds ?? datasets.filter((d) => d.enabled).map((d) => d.id);
+      setSelectedKb(saved);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [action.id, action.status, datasetsKey]);
+
+  async function submit() {
+    if (busy) return;
+    setBusy(true);
+    const payload: Record<string, string> = {};
+    for (const f of action.fields) {
+      const val = values[f.key] ?? '';
+      if ((f.type === 'password' || f.type === 'textarea') && !val && f.hasValue) continue;
+      payload[f.key] = val;
+    }
+    try {
+      await onExecute(payload);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function pickTheme(theme: string) {
+    if (busy) return;
+    setValues((prev) => ({ ...prev, theme }));
+    setBusy(true);
+    try {
+      await onExecute({ theme });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function saveKb() {
+    if (busy) return;
+    setBusy(true);
+    try {
+      await onSelectKb(selectedKb);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function toggleKb(id: string) {
+    setSelectedKb((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  }
+
+  const statusText = action.status === 'completed'
+    ? '已完成'
+    : action.status === 'select_kb'
+      ? '选择知识库'
+      : action.status === 'error'
+        ? '需要修正'
+        : '待填写';
+  const primaryLabel = action.actionId === 'theme.configure'
+    ? '应用主题'
+    : action.actionId === 'ragflow.configure'
+      ? '保存并测试连接'
+      : '测试连接并生成密钥';
+  const allSelected = datasets.length > 0 && selectedKb.length >= datasets.length;
+  const themeOptions = action.fields.find((f) => f.key === 'theme')?.options ?? [];
+
+  return (
+    <div className="hp-action-card">
+      <div className="hp-action-head">
+        <div className="hp-action-title-wrap">
+          <span className="hp-action-tag">工作台</span>
+          <b>{action.title}</b>
+          <span className={`hp-action-state ${action.status}`}>{statusText}</span>
+        </div>
+        {action.status === 'completed' && (
+          <button type="button" className="hp-chain-close" onClick={onDismiss} title="收起">×</button>
+        )}
+      </div>
+      <p className="hp-action-reply">{action.reply}</p>
+
+      {action.status !== 'completed' && action.status !== 'select_kb' && (
+        <>
+          {action.actionId === 'theme.configure' ? (
+            <div className="hp-action-themes">
+              {themeOptions.map((opt) => (
+                <button
+                  key={opt.value}
+                  type="button"
+                  className={`hp-theme-option${values.theme === opt.value ? ' active' : ''}`}
+                  disabled={busy}
+                  onClick={() => void pickTheme(opt.value)}
+                >
+                  <span className={`hp-theme-swatch ${opt.value}`} />
+                  <span><b>{opt.label}</b><em>{opt.hint}</em></span>
+                </button>
+              ))}
+            </div>
+          ) : (
+            <div className="hp-action-fields">
+              {action.fields.map((f) => (
+                <label key={f.key} className={`hp-action-field${f.key === 'keyContent' ? ' wide' : ''}`}>
+                  <span>{f.label}{f.required && !f.hasValue ? ' *' : ''}</span>
+                  {f.type === 'textarea' ? (
+                    <textarea
+                      className="input hp-action-textarea"
+                      value={values[f.key] ?? ''}
+                      placeholder={f.hasValue ? '已填写，留空保持不变' : f.placeholder}
+                      onChange={(e) => setValues((prev) => ({ ...prev, [f.key]: e.target.value }))}
+                    />
+                  ) : (
+                    <input
+                      className="input"
+                      type={f.type === 'password' ? 'password' : f.type === 'number' ? 'number' : 'text'}
+                      value={values[f.key] ?? ''}
+                      placeholder={f.hasValue ? '已填写，留空保持不变' : f.placeholder}
+                      onChange={(e) => setValues((prev) => ({ ...prev, [f.key]: e.target.value }))}
+                    />
+                  )}
+                  {f.hint && <em className="hp-action-hint">{f.hint}</em>}
+                </label>
+              ))}
+            </div>
+          )}
+          {action.error && <div className="hp-action-error">{action.error}</div>}
+          <div className="hp-action-foot">
+            {action.actionId !== 'theme.configure' && (
+              <button type="button" className="hp-care-btn primary" disabled={busy} onClick={() => void submit()}>
+                {busy ? '处理中…' : primaryLabel}
+              </button>
+            )}
+            <button type="button" className="hp-care-btn ghost" disabled={busy} onClick={onCancel}>取消</button>
+          </div>
+        </>
+      )}
+
+      {action.status === 'select_kb' && (
+        <>
+          <div className="hp-kb-select-head">
+            <span>共 {datasets.length} 个知识库，已选 {selectedKb.length} 个</span>
+            <button
+              type="button"
+              className="hp-link"
+              onClick={() => setSelectedKb(allSelected ? [] : datasets.map((d) => d.id))}
+            >
+              {allSelected ? '取消全选' : '全选'}
+            </button>
+          </div>
+          <div className="hp-kb-list">
+            {datasets.length === 0 && <div className="hp-empty">RAGFlow 里还没有知识库，可直接完成或先去创建</div>}
+            {datasets.map((d) => {
+              const on = selectedKb.includes(d.id);
+              return (
+                <button
+                  key={d.id}
+                  type="button"
+                  className={`hp-kb-item${on ? ' on' : ''}`}
+                  onClick={() => toggleKb(d.id)}
+                >
+                  <span className="hp-kb-check">{on ? '✓' : ''}</span>
+                  <span className="hp-kb-info">
+                    <b>{d.name}</b>
+                    <em>{d.description || `${d.documentCount ?? 0} 个文档`}</em>
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+          <div className="hp-action-foot">
+            <button type="button" className="hp-care-btn primary" disabled={busy} onClick={() => void saveKb()}>
+              {busy ? '保存中…' : '保存知识库选择并完成'}
+            </button>
+            <button type="button" className="hp-care-btn ghost" disabled={busy} onClick={onCancel}>取消</button>
+          </div>
+        </>
+      )}
+
+      {action.status === 'completed' && (
+        <div className="hp-action-result">
+          {action.actionId === 'theme.configure' && (
+            <>已应用主题：<b>{String(action.result?.themeLabel ?? action.result?.theme ?? '')}</b></>
+          )}
+          {action.actionId === 'ragflow.configure' && (
+            <>RAGFlow 已配置完成 · 已启用 <b>{String(action.result?.enabledCount ?? action.selectedKbIds?.length ?? 0)}</b> 个知识库</>
+          )}
+          {action.actionId === 'server.connect' && action.result?.server && (
+            <>
+              已保存服务器 <b>{String(action.result.server.name)}</b>（{String(action.result.server.username)}@{String(action.result.server.host)}:{String(action.result.server.port)}）
+              {action.result.agentKeyInstalled ? ' · 智能体免密密钥已生成并验证' : ''}
+            </>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function chainStepState(s: HomeChainStepView, task?: Task): { key: string; label: string; cls: string; no: string } {
   if (s.dispatchState === 'unassigned' || !s.agentId) return { key: 'unassigned', label: '未指派', cls: '', no: String(s.index) };
   if (s.dispatchState === 'done') return { key: 'done', label: '已完成', cls: 'green', no: '✓' };
@@ -440,6 +689,11 @@ export default function Home({
   resetKey = 0,
   chain,
   companion,
+  action,
+  onActionExecute,
+  onActionSelectKb,
+  onActionCancel,
+  onActionDismiss,
   history,
   activeSessionId,
   runningIds,
@@ -463,6 +717,7 @@ export default function Home({
   onDismissHandoff,
   onGoAgents,
   onToggleTask,
+  onDeleteTasks,
   onNewTask,
   onGoTasks,
   onGoMessages,
@@ -478,11 +733,23 @@ export default function Home({
   const [carePlan, setCarePlan] = useState<CarePlan | null>(null);
   const [aiGreeting, setAiGreeting] = useState<HomeGreetingResult | null>(null);
   const [dutyOpen, setDutyOpen] = useState(false);
+  const [ignoredAlerts, setIgnoredAlerts] = useState<Set<string>>(() => {
+    try {
+      const raw = localStorage.getItem('sbot.home.ignoredAlerts.v1');
+      const arr = raw ? JSON.parse(raw) : [];
+      return new Set(Array.isArray(arr) ? arr.filter((x: unknown) => typeof x === 'string') : []);
+    } catch {
+      return new Set<string>();
+    }
+  });
   const [openLeft, setOpenLeft] = useState<'todo' | 'projects' | 'history' | null>(null);
   const [emojiOpen, setEmojiOpen] = useState(false);
   const [agentThreads, setAgentThreads] = useState<Record<string, Message[]>>({});
   const [agentDrafts, setAgentDrafts] = useState<Record<string, string>>({});
   const [agentSending, setAgentSending] = useState<Record<string, boolean>>({});
+  useEffect(() => {
+    try { localStorage.setItem('sbot.home.ignoredAlerts.v1', JSON.stringify([...ignoredAlerts])); } catch { /* ignore */ }
+  }, [ignoredAlerts]);
   // 任务链手动指派 / 更换 / 新建智能体弹窗
   const [pickerTaskId, setPickerTaskId] = useState<string | null>(null);
   const [pickerMode, setPickerMode] = useState<'pick' | 'create'>('pick');
@@ -494,6 +761,10 @@ export default function Home({
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const emojiWrapRef = useRef<HTMLDivElement | null>(null);
   const agentThreadRefs = useRef<Record<string, HTMLDivElement | null>>({});
+  const lastGreetingSubRef = useRef('');
+  const greetingStatsRef = useRef<HomeGreetingStats>({
+    activeCount: 0, highCount: 0, projectCount: 0, alertsCount: 0, topTaskTitle: '', topProjectTitle: '',
+  });
   const careVisibleRef = useRef(false);
   const careDismissedRef = useRef(false);
   const careSeqRef = useRef(0);
@@ -723,8 +994,8 @@ export default function Home({
         prompt: `检查依赖的 Agent 任务是否卡死：${agent?.name ?? '智能体'} 的任务「${stalled.title}」已 ${mins} 分钟无进展，帮我判断原因并决定是否重启任务、通知负责人`,
       });
     }
-    return out.slice(0, 3);
-  }, [gitlabMessages, activeTasks, isStalled, taskActivityAt, agentById, nowTs]);
+    return out.filter((a) => !ignoredAlerts.has(a.id)).slice(0, 3);
+  }, [gitlabMessages, activeTasks, isStalled, taskActivityAt, agentById, nowTs, ignoredAlerts]);
 
   const projectCards = useMemo<ProjectCard[]>(() => {
     const groups = new Map<string, Task[]>();
@@ -771,6 +1042,7 @@ export default function Home({
         updated: fmtAgo(taskActivityAt(main), nowTs),
         stalled,
         prompt: `继续推进「${title}」：${main.title}。${next}，完成后汇报进展`,
+        taskIds: active.map((t) => t.id),
       });
     }
     cards.sort((a, b) => Number(b.stalled) - Number(a.stalled) || b.progress - a.progress);
@@ -990,49 +1262,56 @@ export default function Home({
 
   const dateText = now.toLocaleDateString('zh-CN', { year: 'numeric', month: 'long', day: 'numeric', weekday: 'long' });
 
-  // 首页 AI 问候：按日期 + 时段 + 任务概况缓存，先展示本地兜底再平滑替换为 AI 文案
+  // 首页 AI 关怀问候：每次打开首页现场生成；停留在首页时每分钟换一句；打字机展示
   const greetingPeriod = homeGreetingBucket(hour);
-  const greetingKey = `${now.getFullYear()}-${now.getMonth() + 1}-${now.getDate()}|${greetingPeriod}|${name}|${activeTasks.length}|${highActiveCount}|${projectCards.length}|${alerts.length}`;
+  const greetingDateKey = `${now.getFullYear()}-${now.getMonth() + 1}-${now.getDate()}`;
+  const greetingCacheKey = `${greetingDateKey}|${greetingPeriod}|${name}`;
+  greetingStatsRef.current = {
+    activeCount: activeTasks.length,
+    highCount: highActiveCount,
+    projectCount: projectCards.length,
+    alertsCount: alerts.length,
+    topTaskTitle: activeTasks[0]?.title ?? '',
+    topProjectTitle: projectCards[0]?.title ?? '',
+  };
   useEffect(() => {
     let cancelled = false;
-    const cached = readCachedHomeGreeting(greetingKey);
+    const cached = readCachedHomeGreeting(greetingCacheKey);
     if (cached) {
-      setAiGreeting(cached);
-      return;
+      setAiGreeting((prev) => prev ?? cached);
+      if (cached.sub) lastGreetingSubRef.current = cached.sub;
     }
-    setAiGreeting(null);
-    const timer = window.setTimeout(() => {
-      void fetchHomeGreeting({
-        name,
-        now: Date.now(),
-        stats: {
-          activeCount: activeTasks.length,
-          highCount: highActiveCount,
-          projectCount: projectCards.length,
-          alertsCount: alerts.length,
-          topTaskTitle: activeTasks[0]?.title ?? '',
-          topProjectTitle: projectCards[0]?.title ?? '',
-        },
-      })
-        .then((res) => {
-          if (cancelled) return;
-          setAiGreeting(res);
-          writeCachedHomeGreeting(greetingKey, res);
-        })
-        .catch(() => {
-          /* 接口不可用时保留本地兜底问候 */
+    const loadGreeting = async () => {
+      try {
+        const res = await fetchHomeGreeting({
+          name,
+          now: Date.now(),
+          stats: greetingStatsRef.current,
+          fresh: true,
+          previous: lastGreetingSubRef.current,
         });
-    }, 120);
+        if (cancelled || !res?.sub) return;
+        lastGreetingSubRef.current = res.sub;
+        setAiGreeting(res);
+        writeCachedHomeGreeting(greetingCacheKey, res);
+      } catch {
+        /* 接口不可用时保留本地兜底问候 */
+      }
+    };
+    const firstTimer = window.setTimeout(() => { void loadGreeting(); }, 60);
+    const minuteTimer = window.setInterval(() => { void loadGreeting(); }, 60_000);
     return () => {
       cancelled = true;
-      window.clearTimeout(timer);
+      window.clearTimeout(firstTimer);
+      window.clearInterval(minuteTimer);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [greetingKey]);
+  }, [greetingCacheKey, resetKey]);
 
   const heroGreet = aiGreeting?.greet || greet;
   const heroSub = aiGreeting?.sub || summary;
   const heroFestival = aiGreeting?.moment?.festivals?.find((f) => f.daysUntil <= 15);
+  const { typed: typedHeroSub, done: heroSubDone } = useTypewriter(heroSub, 40);
 
   // 结合近期任务数量/优先级/异常生成可点击气泡；AI 也会收到同样的上下文
   const careBubbles: Array<{ label: string; prompt: string }> = [];
@@ -1082,7 +1361,7 @@ export default function Home({
 
   return (
     <div
-      className={`page home-new${typing ? ' typing' : ''}${chain ? ' has-chain' : ''}${companion.length > 0 ? ' has-companion' : ''}`}
+      className={`page home-new${typing ? ' typing' : ''}${chain ? ' has-chain' : ''}${companion.length > 0 ? ' has-companion' : ''}${action ? ' has-action' : ''}`}
       onPointerDown={bumpActivity}
       onKeyDown={bumpActivity}
       onInput={bumpActivity}
@@ -1159,28 +1438,37 @@ export default function Home({
                     const tagCls = t.status === 'awaiting' ? 'orange' : t.status === 'doing' ? 'blue' : high ? 'high' : '';
                     const meta = [t.projectTitle, t.dueDate ? `截止 ${fmtDue(t.dueDate, nowTs)}` : `${fmtAgo(t.createdAt, nowTs)}创建`].filter(Boolean).join(' · ');
                     return (
-                      <button
-                        key={t.id}
-                        type="button"
-                        className="hp-todo-item"
-                        onClick={() => fillInput(
-                          t.status === 'awaiting'
-                            ? `帮我查看任务「${t.title}」的待确认内容并处理`
-                            : `帮我推进任务「${t.title}」，先确认当前进展并完成下一步`,
-                        )}
-                      >
-                        <span
-                          className="hp-check"
-                          role="checkbox"
-                          aria-checked={false}
-                          onClick={(e) => { e.stopPropagation(); onToggleTask(t); bumpActivity(); }}
-                          title="标记完成"
-                        />
-                        <span className="hp-todo-main">
-                          <span className="hp-todo-title">{t.title}</span>
-                          <span className="hp-todo-meta"><span className={`hp-tag ${tagCls}`}>{tag}</span><span>{meta}</span></span>
-                        </span>
-                      </button>
+                      <div key={t.id} className="hp-todo-row">
+                        <button
+                          type="button"
+                          className="hp-todo-item"
+                          onClick={() => fillInput(
+                            t.status === 'awaiting'
+                              ? `帮我查看任务「${t.title}」的待确认内容并处理`
+                              : `帮我推进任务「${t.title}」，先确认当前进展并完成下一步`,
+                          )}
+                        >
+                          <span
+                            className="hp-check"
+                            role="checkbox"
+                            aria-checked={false}
+                            onClick={(e) => { e.stopPropagation(); onToggleTask(t); bumpActivity(); }}
+                            title="标记完成"
+                          />
+                          <span className="hp-todo-main">
+                            <span className="hp-todo-title">{t.title}</span>
+                            <span className="hp-todo-meta"><span className={`hp-tag ${tagCls}`}>{tag}</span><span>{meta}</span></span>
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          className="hp-task-del"
+                          title="删除任务"
+                          onClick={(e) => { e.stopPropagation(); onDeleteTasks([t.id], t.title); }}
+                        >
+                          ×
+                        </button>
+                      </div>
                     );
                   })}
                 </div>
@@ -1204,7 +1492,17 @@ export default function Home({
                     >
                       <div className="hp-pc-top">
                         <span className="hp-pc-title">{p.title}</span>
-                        <span className={`hp-tag ${p.tagClass}`}>{p.tag}</span>
+                        <span className="hp-pc-top-right">
+                          <span className={`hp-tag ${p.tagClass}`}>{p.tag}</span>
+                          <button
+                            type="button"
+                            className="hp-task-del"
+                            title={p.taskIds.length > 1 ? `删除该项目下 ${p.taskIds.length} 个进行中任务` : '删除进行中任务'}
+                            onClick={(e) => { e.stopPropagation(); onDeleteTasks(p.taskIds, p.title); }}
+                          >
+                            ×
+                          </button>
+                        </span>
                       </div>
                       <div className="hp-pc-progress">
                         <span className="hp-pc-track"><i style={{ width: `${p.progress}%` }} /></span>
@@ -1295,9 +1593,22 @@ export default function Home({
               )}
             </div>
             <h1>{heroGreet}，<em>{name}</em></h1>
-            <p className="hp-hero-sub">{heroSub}</p>
+            <p className={`hp-hero-sub${heroSubDone ? '' : ' hp-typewriter'}`} title={heroSub}>
+              {typedHeroSub}
+              {!heroSubDone && <i className="hp-type-caret" aria-hidden="true" />}
+            </p>
 
-            {!chain && companion.length === 0 && !careVisible && careBubbles.length > 0 && (
+            {action && (
+              <HomeActionCard
+                action={action}
+                onExecute={onActionExecute}
+                onSelectKb={onActionSelectKb}
+                onCancel={onActionCancel}
+                onDismiss={onActionDismiss}
+              />
+            )}
+
+            {!chain && companion.length === 0 && !action && !careVisible && careBubbles.length > 0 && (
               <div className="hp-quick-tips">
                 <span className="hp-tip-label">试试</span>
                 {careBubbles.slice(0, 3).map((b) => (
@@ -1707,7 +2018,7 @@ export default function Home({
               </div>
             )}
 
-            {!chain && companion.length === 0 && careVisible && carePlan && (
+            {!chain && companion.length === 0 && !action && careVisible && carePlan && (
               <div className="hp-care-slot">
                 <div className="hp-care-card">
                   <div className="hp-care-avatar">S</div>
@@ -2074,7 +2385,7 @@ export default function Home({
 
               <div className="hp-duty-section">
                 <h4>监控与异常 <span>{alerts.length}</span></h4>
-                <p className="hp-duty-note">持续监控 CI 失败、接口超时、依赖 Agent 任务卡死；点击可交给 AI 处理。</p>
+                <p className="hp-duty-note">持续监控 CI 失败、接口超时、依赖 Agent 任务卡死；点击可交给 AI 处理，不需要处理的提醒可点「忽略」。</p>
                 {alerts.length === 0 && (
                   <div className="hp-alert-empty">
                     <span className="hp-ok-dot" />
@@ -2083,20 +2394,32 @@ export default function Home({
                 )}
                 <div className="hp-duty-alert-list">
                   {alerts.map((a) => (
-                    <button
-                      key={a.id}
-                      type="button"
-                      className={`hp-alert-item ${a.cls}`}
-                      onClick={() => { setDutyOpen(false); fillInput(a.prompt); }}
-                    >
-                      <div className="hp-ai-top">
-                        <span className="hp-sev">{a.sev}</span>
-                        <span className="hp-ai-title">{a.title}</span>
-                        <span className="hp-ai-time">{a.time}</span>
-                      </div>
-                      <div className="hp-ai-desc">{a.desc}</div>
-                      <div className="hp-ai-act"><span>点击填入输入框并交给 AI 处理</span><span>处理 →</span></div>
-                    </button>
+                    <div key={a.id} className={`hp-alert-row ${a.cls}`}>
+                      <button
+                        type="button"
+                        className={`hp-alert-item ${a.cls}`}
+                        onClick={() => { setDutyOpen(false); fillInput(a.prompt); }}
+                      >
+                        <div className="hp-ai-top">
+                          <span className="hp-sev">{a.sev}</span>
+                          <span className="hp-ai-title">{a.title}</span>
+                          <span className="hp-ai-time">{a.time}</span>
+                        </div>
+                        <div className="hp-ai-desc">{a.desc}</div>
+                        <div className="hp-ai-act"><span>点击填入输入框并交给 AI 处理</span><span>处理 →</span></div>
+                      </button>
+                      <button
+                        type="button"
+                        className="hp-alert-ignore"
+                        title="忽略这条异常提醒"
+                        onClick={() => {
+                          setIgnoredAlerts((prev) => new Set(prev).add(a.id));
+                          onToast('已忽略该异常提醒');
+                        }}
+                      >
+                        忽略
+                      </button>
+                    </div>
                   ))}
                 </div>
               </div>

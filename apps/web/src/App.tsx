@@ -37,6 +37,11 @@ import {
   searchAll as searchAllApi,
   fetchTaskSuggestion,
   registerCenterTask,
+  replyHomeAction,
+  executeHomeAction,
+  selectHomeActionKb,
+  cancelHomeAction,
+  type HomeActionView,
   type TaskSuggestion,
   parseGitRemotePath,
   fetchLanPeers,
@@ -101,6 +106,7 @@ import {
 import { droppedPath, hasFileDrag, hasMemberDrag, isDirectoryDrag, readFileDrag, readMemberDrag, setFileDrag, setMemberDrag, type MemberPayload } from './drag';
 import { matchCopied } from './clip';
 import Home, { type ChainAgentDraft, type HomeChainStepView, type HomeChainView, type HomeCompanionMessage, type HomeSession } from './Home';
+import { setThemeMode } from './theme';
 import Intro from './Intro';
 import AgentsPage from './AgentsPage';
 import SkillsPage from './SkillsPage';
@@ -1039,6 +1045,8 @@ export default function App() {
   }>>(new Map());
   /** 首页陪伴对话：天气、心情等非任务闲聊的简短对话 */
   const [homeCompanion, setHomeCompanion] = useState<HomeCompanionMessage[]>([]);
+  /** 首页工作台配置卡片：主题 / RAGFlow / 服务器连接 */
+  const [homeAction, setHomeAction] = useState<HomeActionView | null>(null);
   /** 首页历史会话：陪伴对话与任务链都留存，拆完任务后仍可回看 */
   const [homeSessions, setHomeSessions] = useState<HomeSession[]>(() => {
     try {
@@ -1099,7 +1107,9 @@ export default function App() {
   /** 有新版本时右上角出现的更新入口 */
   const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
   const [updateOpen, setUpdateOpen] = useState(false);
+  const [versionOpen, setVersionOpen] = useState(false);
   const [appVersion, setAppVersion] = useState('');
+  const [appChangelog, setAppChangelog] = useState('');
   const updateCheckAtRef = useRef(0);
   /** 消息级人工反馈（采纳/未采纳），用于智能体效能诊断 */
   const [msgFeedback, setMsgFeedback] = useState<Record<string, 'adopt' | 'reject'>>({});
@@ -1900,9 +1910,10 @@ export default function App() {
     if (!sbot?.appInfo) return;
     let alive = true;
     void sbot.appInfo()
-      .then((info: { version?: string } | undefined) => {
+      .then((info: { version?: string; changelog?: string } | undefined) => {
         if (!alive || !info?.version) return;
         setAppVersion(info.version);
+        if (typeof info.changelog === 'string') setAppChangelog(info.changelog);
         try {
           const seen = localStorage.getItem('sbot.app.lastVersion');
           if (seen && seen !== info.version) showToast(`已升级到 v${info.version}`);
@@ -2671,26 +2682,21 @@ export default function App() {
     setUpdateOpen(false);
   }
 
-  /** 点版本号/手动触发检查更新 */
-  async function checkUpdateNow() {
-    const sbot = (window as unknown as { sbot?: any }).sbot;
-    if (!sbot?.checkUpdate) {
-      showToast(appVersion ? `当前版本 v${appVersion}` : '只有桌面客户端支持检查更新');
+  /** 点版本号：有新版时查看新版说明，否则查看当前版本更新信息 */
+  async function openVersionInfo() {
+    if (updateInfo?.hasUpdate) {
+      setUpdateOpen(true);
       return;
     }
-    try {
-      const r = (await sbot.checkUpdate()) as UpdateInfo | undefined;
-      if (r?.error) {
-        showToast(r.error);
-      } else if (r?.hasUpdate) {
-        setUpdateInfo(r);
-        setUpdateOpen(true);
-      } else {
-        showToast(`当前已是最新版本 v${r?.current ?? appVersion}`.trim());
-      }
-    } catch (e) {
-      showToast(String((e as Error)?.message ?? e));
+    const sbot = (window as unknown as { sbot?: any }).sbot;
+    if (sbot?.appInfo) {
+      try {
+        const info = (await sbot.appInfo()) as { version?: string; changelog?: string } | undefined;
+        if (info?.version) setAppVersion(info.version);
+        if (typeof info?.changelog === 'string') setAppChangelog(info.changelog);
+      } catch { /* 读取失败时沿用已缓存的说明 */ }
     }
+    setVersionOpen(true);
   }
 
   function copyMessage(text: string) {
@@ -3695,17 +3701,21 @@ export default function App() {
     }
   }
 
-  function handleDeleteTask(id: string) {
+  function handleDeleteTasks(ids: string[], title?: string) {
+    const unique = [...new Set(ids.filter(Boolean))];
+    if (!unique.length) return;
     setConfirmState({
-      title: '删除任务',
-      message: '删除这个任务？',
+      title: unique.length > 1 ? '删除进行中任务' : '删除任务',
+      message: unique.length > 1
+        ? `删除${title ? `「${title}」下的` : ''} ${unique.length} 个进行中任务？删除后不可恢复。`
+        : title ? `删除任务「${title}」？删除后不可恢复。` : '删除这个任务？删除后不可恢复。',
       danger: true,
       onConfirm: () => {
         void (async () => {
           try {
-            await deleteTaskApi(id);
+            for (const id of unique) await deleteTaskApi(id);
             await refreshTasks();
-            showToast('任务已删除');
+            showToast(unique.length > 1 ? `已删除 ${unique.length} 个任务` : '任务已删除');
           } catch (e) {
             showToast(String(e));
           }
@@ -5241,10 +5251,73 @@ export default function App() {
     return { id: agent.id, name: agent.name };
   }
 
+  function applyHomeActionTheme(action: HomeActionView) {
+    if (action.status !== 'completed' || action.actionId !== 'theme.configure') return;
+    const theme = String(action.result?.theme ?? '');
+    if (theme === 'dark' || theme === 'light' || theme === 'system') {
+      setThemeMode(theme);
+      showToast(`已切换为${theme === 'dark' ? '深色' : theme === 'light' ? '浅色' : '跟随系统'}主题`);
+    }
+  }
+
+  async function handleHomeActionExecute(values: Record<string, string>) {
+    if (!homeAction) return;
+    try {
+      const next = await executeHomeAction(homeAction.id, { values });
+      setHomeAction(next);
+      applyHomeActionTheme(next);
+      if (next.status === 'error' && next.error) showToast(next.error);
+      else if (next.status === 'select_kb') showToast('RAGFlow 连接成功，请勾选要启用的知识库');
+      else if (next.status === 'completed') {
+        showToast(next.actionId === 'ragflow.configure'
+          ? 'RAGFlow 已配置完成'
+          : next.actionId === 'server.connect'
+            ? '服务器已连接，智能体免密密钥已生成'
+            : '配置已完成');
+      }
+    } catch (e) {
+      showToast(String((e as Error)?.message ?? e));
+    }
+  }
+
+  async function handleHomeActionSelectKb(ids: string[]) {
+    if (!homeAction) return;
+    try {
+      const next = await selectHomeActionKb(homeAction.id, ids);
+      setHomeAction(next);
+      showToast(`已保存，启用 ${ids.length} 个知识库`);
+    } catch (e) {
+      showToast(String((e as Error)?.message ?? e));
+    }
+  }
+
+  async function handleHomeActionCancel() {
+    if (!homeAction) return;
+    const id = homeAction.id;
+    setHomeAction(null);
+    await cancelHomeAction(id);
+  }
+
   /** 首页一句话输入：AI 拆解任务链 → 创建任务 → 按步骤顺序派发给智能体，不跳离首页，由用户决定是否进入智能体跟踪 */
   async function handleHomeChainPrompt(text: string): Promise<void> {
     const promptText = String(text ?? '').trim();
     if (!promptText) return;
+
+    // 正在配置工作台：输入框里的内容作为配置回复（补全字段、选择主题等）
+    if (homeAction && homeAction.status !== 'completed') {
+      try {
+        const next = await replyHomeAction(homeAction.id, { text: promptText });
+        setHomeAction(next);
+        applyHomeActionTheme(next);
+        if (next.status === 'error' && next.error) showToast(next.error);
+        else if (next.status === 'select_kb') showToast('RAGFlow 连接成功，请勾选要启用的知识库');
+      } catch (e) {
+        showToast(String((e as Error)?.message ?? e));
+      }
+      return;
+    }
+    if (homeAction && homeAction.status === 'completed') setHomeAction(null);
+
     const creatorName = (profile.name && profile.name !== '未知') ? profile.name : (user?.name ?? '未知');
     const planningId = `chain_planning_${Date.now()}`;
     setHomeChain({
@@ -5259,12 +5332,27 @@ export default function App() {
       createdAt: Date.now(),
     });
 
+    // 首页当前对话的上文：让 AI 理解追问、指代和情绪变化（重新开新会话时为空）
+    const priorHistory = homeCompanion
+      .slice(-16)
+      .filter((m) => m.text.trim())
+      .map((m) => ({ role: (m.role === 'bot' ? 'assistant' : 'user') as 'user' | 'assistant', content: m.text.slice(0, 4000) }));
+
     let plan;
     try {
-      plan = await createTaskChain({ prompt: promptText, creatorName });
+      plan = await createTaskChain({ prompt: promptText, creatorName, history: priorHistory });
     } catch (e) {
       setHomeChain(null);
       throw e;
+    }
+
+    // 工作台配置：展示交互式配置卡片
+    if (plan.kind === 'workbench') {
+      setHomeChain(null);
+      setHomeCompanion([]);
+      setHomeAction(plan);
+      applyHomeActionTheme(plan);
+      return;
     }
 
     // 闲聊 / 心情 / 天气等：不走任务链，直接在首页陪伴对话里回复
@@ -5320,6 +5408,7 @@ export default function App() {
     const s = homeSessions.find((x) => x.id === id);
     if (!s) return;
     setHomeCurrentSessionId(s.id);
+    setHomeAction(null);
     if (s.kind === 'chain' && s.chain) {
       setHomeCompanion([]);
       const stored: HomeChainView = { ...s.chain, choiceOpen: false };
@@ -5350,6 +5439,7 @@ export default function App() {
   function startNewHomeSession() {
     setHomeChain(null);
     setHomeCompanion([]);
+    setHomeAction(null);
     setHomeCurrentSessionId(null);
   }
 
@@ -5555,8 +5645,8 @@ export default function App() {
           {appVersion && (
             <span
               className="ver-chip"
-              title={`当前版本 v${appVersion}，点击检查更新`}
-              onClick={() => void checkUpdateNow()}
+              title={`当前版本 v${appVersion}，点击查看版本更新信息`}
+              onClick={() => void openVersionInfo()}
             >
               v{appVersion}
             </span>
@@ -6070,6 +6160,11 @@ export default function App() {
               resetKey={homeResetKey}
               chain={homeChain}
               companion={homeCompanion}
+              action={homeAction}
+              onActionExecute={handleHomeActionExecute}
+              onActionSelectKb={handleHomeActionSelectKb}
+              onActionCancel={() => void handleHomeActionCancel()}
+              onActionDismiss={() => setHomeAction(null)}
               history={homeSessions}
               activeSessionId={homeCurrentSessionId}
               runningIds={runningIds}
@@ -6105,6 +6200,7 @@ export default function App() {
               onDismissHandoff={dismissHandoff}
               onGoAgents={() => setView('agents')}
               onToggleTask={(t) => void toggleTaskDone(t)}
+              onDeleteTasks={handleDeleteTasks}
               onNewTask={() => setTaskDialog({ task: null })}
               onGoTasks={() => setView('tasks')}
               onGoMessages={() => setView('gitlab')}
@@ -7171,6 +7267,12 @@ export default function App() {
       )}
       {updateOpen && updateInfo && (
         <UpdateDialog info={updateInfo} onClose={closeUpdateDialog} />
+      )}
+      {versionOpen && (
+        <UpdateDialog
+          info={{ current: appVersion || '—', hasUpdate: false, notes: appChangelog }}
+          onClose={() => setVersionOpen(false)}
+        />
       )}
       {humanMenu && (
         <ContextMenu

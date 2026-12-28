@@ -1085,13 +1085,12 @@ app.delete('/api/servers/:id', (c) => {
  * 只有密码的服务器：用密码登录一次，自动生成密钥对并把公钥写进 authorized_keys，
  * 这样智能体就能用私钥非交互连接（密码不会交给模型）。
  */
-app.post('/api/servers/:id/agent-key', async (c) => {
-  const id = c.req.param('id');
+async function installAgentKeyForServer(id: string): Promise<{ ok: true; server: NonNullable<ReturnType<typeof getServer>> } | { ok: false; status: number; error: string }> {
   const server = getServer(id);
-  if (!server) return c.json({ error: '服务器不存在' }, 404);
+  if (!server) return { ok: false, status: 404, error: '服务器不存在' };
   const creds = getServerCredentials(id);
   if (!creds.password && !server.keyPath) {
-    return c.json({ error: '需要先保存密码或私钥，才能给智能体配置密钥' }, 400);
+    return { ok: false, status: 400, error: '需要先保存密码或私钥，才能给智能体配置密钥' };
   }
 
   const pair = generateAgentKeyPair();
@@ -1116,7 +1115,7 @@ app.post('/api/servers/:id/agent-key', async (c) => {
     command,
   );
   if (!installed.ok) {
-    return c.json({ error: '写入公钥失败：' + (installed.error || installed.output || '未知错误') }, 502);
+    return { ok: false, status: 502, error: '写入公钥失败：' + (installed.error || installed.output || '未知错误') };
   }
 
   mkdirSync(sshKeyDir, { recursive: true });
@@ -1132,11 +1131,17 @@ app.post('/api/servers/:id/agent-key', async (c) => {
   });
   if (!check.ok) {
     try { unlinkSync(file); } catch { /* ignore */ }
-    return c.json({ error: '公钥已写入，但用新私钥连接失败：' + (check.error || '未知错误') }, 502);
+    return { ok: false, status: 502, error: '公钥已写入，但用新私钥连接失败：' + (check.error || '未知错误') };
   }
 
   updateServer(id, { keyPath: file, keyName: `${server.host}_agent_ed25519` });
-  return c.json({ data: getServer(id) });
+  return { ok: true, server: getServer(id)! };
+}
+
+app.post('/api/servers/:id/agent-key', async (c) => {
+  const result = await installAgentKeyForServer(c.req.param('id'));
+  if (!result.ok) return c.json({ error: result.error }, result.status as any);
+  return c.json({ data: result.server });
 });
 
 /** 拉起独立的 SSH 终端进程（ssh2，不依赖 Windows 自带 ssh.exe） */
@@ -5229,6 +5234,7 @@ app.post('/api/tasks', async (c) => {
 
 /* ---------- 首页一句话：AI 判断是闲聊陪伴还是任务需求；任务则拆成任务链并创建任务 ---------- */
 const TASK_CHAIN_PROMPT = `你是 S-BOT 的工作助手兼陪伴伙伴。先判断用户这句话的意图，再二选一输出：
+如果提供了历史对话，请务必结合上文理解用户当前这句话的指代、追问和情绪变化，保持连贯；不要重复询问上文已经说过的信息。
 
 【A. 闲聊 / 陪伴】用户是在打招呼、表达心情、问天气、说累/困/开心/焦躁、感谢、回应关怀、请你就近期任务给点安排/优先级建议，或随便聊聊 → kind="chat"，像贴心的工作伙伴或朋友一样自然聊天。
 - 闲聊时不要过于简短、不要像客服一样三言两语：结合用户的话自然展开到 150–300 字左右，有温度、有细节、有来有回，让人愿意继续说下去。
@@ -5246,6 +5252,8 @@ const TASK_CHAIN_PROMPT = `你是 S-BOT 的工作助手兼陪伴伙伴。先判�
 - 每个步骤都要具体可执行：title 不超过 20 字；description 写清楚目标、关键动作和验收标准，不超过 200 字。
 - priority 只能是 high / mid / low。
 
+【C. 工作台配置】用户明确要配置 S-BOT 主题/配色、连接或配置 RAGFlow/知识库、连接或添加服务器/SSH → kind="workbench"，actionId 只能是 "theme.configure" / "ragflow.configure" / "server.connect"，reply 用一句话说明会打开对应的配置卡片。其他任务或闲聊不要输出 workbench。
+
 用户称呼：{USER}
 当前时间：{TIME}
 
@@ -5254,7 +5262,8 @@ const TASK_CHAIN_PROMPT = `你是 S-BOT 的工作助手兼陪伴伙伴。先判�
 
 只输出 JSON，不要输出其他文字：
 闲聊：{"kind":"chat","reply":"自然、温暖、有延展的中文回复（约150-300字）","suggestions":["可点击气泡1","可点击气泡2"]}
-任务：{"kind":"chain","title":"任务链标题（15字内）","summary":"一句话说明整体推进思路","steps":[{"title":"步骤标题","description":"具体要做什么","priority":"mid","need":"所需能力/岗位（10字内）"}]}`;
+任务：{"kind":"chain","title":"任务链标题（15字内）","summary":"一句话说明整体推进思路","steps":[{"title":"步骤标题","description":"具体要做什么","priority":"mid","need":"所需能力/岗位（10字内）"}]}
+工作台：{"kind":"workbench","actionId":"theme.configure|ragflow.configure|server.connect","reply":"一句话说明"}`;
 
 const ASSIGN_AGENT_PROMPT = `你是 S-BOT 的任务指派专家。请为下面每个任务步骤，从可用智能体名单中选出最匹配的一个智能体（只能使用名单里的 id；没有合适人选就留空字符串，不要硬凑）。
 
@@ -5793,7 +5802,7 @@ const HOME_GREETING_PROMPT = `你是 S-BOT 首页的问候与陪伴助手，要�
    - 下午（14:00-18:00）：稳住节奏、正向鼓励，别太赶；
    - 晚上（18:00-23:00）：肯定今天的付出，提醒吃晚饭、放松；
    - 深夜（23:00-5:00）：温柔劝休息、别熬夜，不要催任务。
-2. sub：1~2 句，50~95 个汉字，温暖、具体、有正向激励，可带最多 1 个 emoji，不要换行，不要用引号包住整句。
+2. sub：1~2 句，50~95 个汉字，温暖、具体、有正向激励，可带最多 1 个 emoji，不要换行，不要用引号包住整句。如果 facts 中提供了 previousSub，请换一个全新的角度和说法写 sub，不要与 previousSub 相同或雷同（用户会每隔一分钟看到一条新的关心）。
 3. 节日：只能使用 <facts> 中 festivals 提供的节日、daysUntil 和 restDays。若有 daysUntil <= 15 的节日，自然提一句“再过 N 天就是 XX，预计可以连休 X 天左右”；restDays 为 1 或未提供时可以不提假期天数；措辞可用“预计/左右”。不要编造任何未提供的节日、公历日期或放假安排；若没有临近节日，不要硬提。
 4. 任务：结合 stats 轻轻带一句任务节奏（有任务时鼓励一件件推进，没任务时鼓励放松），不要机械罗列所有数字，不要虚构任务内容。
 5. 不要编造天气、日程、新闻或用户个人信息。若 name 为空或“同事”，可用“你”或不带称呼。
@@ -5820,14 +5829,18 @@ app.post('/api/home-greeting', async (c) => {
     topProjectTitle: String(rawStats.topProjectTitle ?? '').trim().slice(0, 60),
   };
 
+  const fresh = b?.fresh === true;
+  const previous = String(b?.previous ?? '').replace(/\s+/g, ' ').trim().slice(0, 220);
   const moment = buildHomeGreetingMoment(safeNow);
   const fallback = buildHomeGreetingFallback(name, stats, moment);
   const model = getDefaultModel();
   const modelKey = model ? `${model.id}:${model.model}:${model.baseUrl}` : 'none';
   const cacheKey = `${moment.key}|${name}|${stats.activeCount}|${stats.highCount}|${stats.projectCount}|${stats.alertsCount}|${stats.topTaskTitle}|${modelKey}`;
-  const cached = homeGreetingCache.get(cacheKey);
-  if (cached && Date.now() - cached.at < (cached.data.source === 'ai' ? 30 * 60 * 1000 : 60 * 1000)) {
-    return c.json({ data: cached.data });
+  if (!fresh) {
+    const cached = homeGreetingCache.get(cacheKey);
+    if (cached && Date.now() - cached.at < (cached.data.source === 'ai' ? 30 * 60 * 1000 : 60 * 1000)) {
+      return c.json({ data: cached.data });
+    }
   }
 
   let result: HomeGreetingResult = fallback;
@@ -5844,6 +5857,7 @@ app.post('/api/home-greeting', async (c) => {
         weekendInDays: moment.weekendInDays,
         festivals: moment.festivals.slice(0, 4),
         stats,
+        ...(previous ? { previousSub: previous } : {}),
       };
       const reply = await coachReply(
         HOME_GREETING_PROMPT,
@@ -5875,7 +5889,7 @@ app.post('/api/home-greeting', async (c) => {
     }
   }
 
-  homeGreetingCache.set(cacheKey, { at: Date.now(), data: result });
+  if (!fresh) homeGreetingCache.set(cacheKey, { at: Date.now(), data: result });
   if (homeGreetingCache.size > 60) {
     for (const [k, v] of homeGreetingCache) {
       if (Date.now() - v.at > 30 * 60 * 1000) homeGreetingCache.delete(k);
@@ -5888,11 +5902,421 @@ app.post('/api/home-greeting', async (c) => {
   return c.json({ data: result });
 });
 
+/* ---------- 首页工作台：交互式配置（主题 / RAGFlow / 服务器连接） ---------- */
+type HomeActionKind = 'theme.configure' | 'ragflow.configure' | 'server.connect';
+
+interface HomeActionFieldView {
+  key: string;
+  label: string;
+  type: 'text' | 'password' | 'number' | 'textarea' | 'select';
+  placeholder?: string;
+  hint?: string;
+  required?: boolean;
+  value?: string;
+  hasValue?: boolean;
+  options?: Array<{ value: string; label: string; hint?: string }>;
+}
+
+interface HomeActionSession {
+  id: string;
+  actionId: HomeActionKind;
+  createdAt: number;
+  updatedAt: number;
+  status: 'collecting' | 'error' | 'select_kb' | 'completed';
+  values: Record<string, string>;
+  datasets?: Array<{ id: string; name: string; description?: string; documentCount?: number; enabled?: boolean }>;
+  selectedKbIds?: string[];
+  result?: Record<string, unknown>;
+  error?: string;
+  serverId?: string;
+}
+
+const homeActionSessions = new Map<string, HomeActionSession>();
+
+const HOME_THEME_OPTIONS = [
+  { value: 'dark', label: '深色', hint: '深色界面，默认' },
+  { value: 'light', label: '浅色', hint: '浅色界面，适合白天' },
+  { value: 'system', label: '跟随系统', hint: '随系统深浅色自动切换' },
+];
+
+function pruneHomeActionSessions() {
+  const now = Date.now();
+  for (const [id, s] of homeActionSessions) {
+    if (now - s.updatedAt > 2 * 60 * 60 * 1000) homeActionSessions.delete(id);
+  }
+}
+
+function createHomeActionSession(actionId: HomeActionKind): HomeActionSession {
+  pruneHomeActionSessions();
+  const now = Date.now();
+  const values: Record<string, string> = {};
+  let selectedKbIds: string[] | undefined;
+  if (actionId === 'theme.configure') {
+    values.theme = '';
+  } else if (actionId === 'ragflow.configure') {
+    const s = getSettings();
+    values.ragflowBaseUrl = s.ragflowBaseUrl || '';
+    values.ragflowApiKey = s.ragflowApiKey || '';
+    selectedKbIds = s.ragflowEnabledKbs ?? [];
+  } else {
+    values.name = '';
+    values.host = '';
+    values.port = '22';
+    values.username = 'root';
+    values.password = '';
+    values.keyContent = '';
+    values.keyPassphrase = '';
+  }
+  const id = `act_${now.toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+  const session: HomeActionSession = {
+    id,
+    actionId,
+    createdAt: now,
+    updatedAt: now,
+    status: 'collecting',
+    values,
+    ...(selectedKbIds ? { selectedKbIds } : {}),
+  };
+  homeActionSessions.set(id, session);
+  return session;
+}
+
+function homeActionFields(session: HomeActionSession): HomeActionFieldView[] {
+  const v = session.values;
+  if (session.actionId === 'theme.configure') {
+    return [{ key: 'theme', label: '主题', type: 'select', options: HOME_THEME_OPTIONS, value: v.theme ?? '' }];
+  }
+  if (session.actionId === 'ragflow.configure') {
+    return [
+      { key: 'ragflowBaseUrl', label: 'RAGFlow 地址', type: 'text', placeholder: 'http://10.200.25.16:8080', value: v.ragflowBaseUrl ?? '', required: true },
+      { key: 'ragflowApiKey', label: 'API Key', type: 'password', placeholder: '在 RAGFlow 里生成的 API Key', hasValue: !!v.ragflowApiKey, hint: '留空则使用已保存的 Key', required: true },
+    ];
+  }
+  return [
+    { key: 'name', label: '名称', type: 'text', placeholder: '可选，默认用主机地址', value: v.name ?? '' },
+    { key: 'host', label: '主机地址', type: 'text', placeholder: '10.201.2.38', value: v.host ?? '', required: true },
+    { key: 'port', label: '端口', type: 'number', placeholder: '22', value: v.port ?? '22', required: true },
+    { key: 'username', label: '用户名', type: 'text', placeholder: 'root', value: v.username ?? 'root', required: true },
+    { key: 'password', label: '密码（可选）', type: 'password', placeholder: '服务器 SSH 密码', hasValue: !!v.password },
+    { key: 'keyContent', label: '私钥内容（可选）', type: 'textarea', placeholder: '-----BEGIN OPENSSH PRIVATE KEY-----', hasValue: !!v.keyContent },
+    { key: 'keyPassphrase', label: '私钥口令（可选）', type: 'password', placeholder: '私钥有口令时填写', hasValue: !!v.keyPassphrase },
+  ];
+}
+
+function homeActionPublicServer(s: NonNullable<ReturnType<typeof getServer>>) {
+  return { id: s.id, name: s.name, host: s.host, port: s.port, username: s.username, keyName: s.keyName, note: s.note };
+}
+
+function homeActionView(session: HomeActionSession): Record<string, unknown> {
+  let title = '工作台配置';
+  let reply = '';
+  if (session.actionId === 'theme.configure') {
+    title = '配置主题';
+    const label = HOME_THEME_OPTIONS.find((o) => o.value === session.values.theme)?.label;
+    reply = session.status === 'completed'
+      ? `已切换为${label || session.values.theme}主题。`
+      : '目前有 3 套主题，点一个选项或直接回复「深色 / 浅色 / 跟随系统」，我可以立即切换。';
+  } else if (session.actionId === 'ragflow.configure') {
+    title = '配置 RAGFlow';
+    if (session.status === 'select_kb') reply = 'RAGFlow 连接成功，请勾选要启用的知识库。';
+    else if (session.status === 'completed') reply = `RAGFlow 已配置完成，已启用 ${session.selectedKbIds?.length ?? 0} 个知识库。`;
+    else if (session.status === 'error') reply = `RAGFlow 配置失败：${session.error || '未知错误'}`;
+    else reply = '我来帮你配置 RAGFlow，确认下面的地址和 API Key 后保存并测试连接。';
+  } else {
+    title = '连接服务器';
+    if (session.status === 'completed') reply = '服务器已连接，智能体免密密钥已自动生成并验证，可以直接让智能体连接使用。';
+    else if (session.status === 'error') reply = `服务器连接失败：${session.error || '未知错误'}`;
+    else reply = '我来帮你连接服务器，填写下面的信息后我会自动测试连接，并生成、安装智能体免密密钥。';
+  }
+  const publicValues = session.actionId === 'ragflow.configure'
+    ? { ragflowBaseUrl: session.values.ragflowBaseUrl ?? '' }
+    : session.actionId === 'server.connect'
+      ? {
+          name: session.values.name ?? '',
+          host: session.values.host ?? '',
+          port: session.values.port ?? '22',
+          username: session.values.username ?? 'root',
+        }
+      : { theme: session.values.theme ?? '' };
+  return {
+    kind: 'workbench',
+    id: session.id,
+    actionId: session.actionId,
+    title,
+    reply,
+    status: session.status,
+    fields: homeActionFields(session),
+    values: publicValues,
+    error: session.error || '',
+    result: session.result || null,
+    ...(session.datasets ? { datasets: session.datasets } : {}),
+    ...(session.selectedKbIds ? { selectedKbIds: session.selectedKbIds } : {}),
+  };
+}
+
+function detectHomeActionKind(prompt: string): HomeActionKind | null {
+  const p = String(prompt ?? '').trim();
+  if (!p) return null;
+  if (/(主题|配色|深色模式|浅色模式|暗色模式)/.test(p) && /(配置|设置|切换|改|换|调整|选|用)/.test(p)) return 'theme.configure';
+  if (/ragflow/i.test(p) && /(配置|设置|连接|地址|key|密钥|知识库|接入|绑定)/i.test(p)) return 'ragflow.configure';
+  if (/(服务器|ssh)/i.test(p) && /(连接|添加|配置|新建|接入|维护|密钥|生成)/i.test(p)) return 'server.connect';
+  if (/(连接|添加|配置).{0,12}(?:\d{1,3}\.){3}\d{1,3}/.test(p)) return 'server.connect';
+  return null;
+}
+
+function extractActionUrl(text: string): string {
+  const m = text.match(/https?:\/\/[^\s，,。；;]+/i);
+  return m ? m[0].replace(/[)）]+$/g, '') : '';
+}
+
+function extractActionSecret(text: string): string {
+  const m = text.match(/(?:api[\s_-]*key|apikey|key|密钥|token)\s*(?:是|为|:|：|=)?\s*([A-Za-z0-9_.\-]{4,})/i);
+  return m ? m[1]! : '';
+}
+
+function applyHomeActionText(session: HomeActionSession, text: string) {
+  const t = String(text ?? '').trim();
+  if (!t) return;
+  if (session.actionId === 'theme.configure') {
+    if (/浅色|白天|light/i.test(t)) session.values.theme = 'light';
+    else if (/跟随系统|自动|系统|system/i.test(t)) session.values.theme = 'system';
+    else if (/深色|暗色|黑夜|dark/i.test(t)) session.values.theme = 'dark';
+    return;
+  }
+  if (session.actionId === 'ragflow.configure') {
+    const url = extractActionUrl(t);
+    if (url) session.values.ragflowBaseUrl = url;
+    const key = extractActionSecret(t);
+    if (key) session.values.ragflowApiKey = key;
+    return;
+  }
+  const ip = t.match(/\b(?:\d{1,3}\.){3}\d{1,3}\b/);
+  const hostName = t.match(/(?:主机|地址|服务器|host)\s*[:：=]?\s*([A-Za-z0-9._:-]+)/i);
+  if (ip) session.values.host = ip[0]!;
+  else if (hostName && !/^http/i.test(hostName[1]!)) session.values.host = hostName[1]!;
+  const port = t.match(/(?:端口|port)\s*[:：=]?\s*(\d{1,5})/i);
+  if (port) session.values.port = port[1]!;
+  const user = t.match(/(?:用户名|用户|username|user)\s*[:：=]?\s*([A-Za-z0-9._-]+)/i);
+  if (user) session.values.username = user[1]!;
+  else if (/\broot\b/.test(t)) session.values.username = 'root';
+  const pwd = t.match(/(?:密码|password|pwd)\s*[:：=]?\s*(\S+)/i);
+  if (pwd) session.values.password = pwd[1]!;
+  const keyBlock = t.match(/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/);
+  if (keyBlock) session.values.keyContent = keyBlock[0];
+  const pass = t.match(/(?:私钥口令|口令|passphrase)\s*[:：=]?\s*(\S+)/i);
+  if (pass) session.values.keyPassphrase = pass[1]!;
+}
+
+function mergeHomeActionValues(session: HomeActionSession, values: Record<string, unknown> | null | undefined) {
+  if (!values || typeof values !== 'object') return;
+  for (const [key, raw] of Object.entries(values)) {
+    if (raw === undefined || raw === null) continue;
+    const val = String(raw);
+    if (session.actionId === 'theme.configure') {
+      if (key === 'theme' && ['dark', 'light', 'system'].includes(val)) session.values.theme = val;
+    } else if (session.actionId === 'ragflow.configure') {
+      if (key === 'ragflowBaseUrl') session.values.ragflowBaseUrl = val.trim();
+      if (key === 'ragflowApiKey' && val.trim()) session.values.ragflowApiKey = val.trim();
+    } else if (session.actionId === 'server.connect') {
+      if (['password', 'keyContent', 'keyPassphrase'].includes(key)) {
+        if (val.trim()) session.values[key] = val;
+      } else if (['name', 'host', 'port', 'username'].includes(key)) {
+        session.values[key] = val.trim();
+      }
+    }
+  }
+}
+
+async function executeHomeActionSession(session: HomeActionSession): Promise<void> {
+  session.updatedAt = Date.now();
+  session.error = '';
+  if (session.actionId === 'theme.configure') {
+    const theme = String(session.values.theme ?? '');
+    if (!['dark', 'light', 'system'].includes(theme)) {
+      session.status = 'error';
+      session.error = '请选择深色、浅色或跟随系统';
+      return;
+    }
+    session.status = 'completed';
+    session.result = { theme, themeLabel: HOME_THEME_OPTIONS.find((o) => o.value === theme)?.label || theme };
+    return;
+  }
+  if (session.actionId === 'ragflow.configure') {
+    const baseUrl = String(session.values.ragflowBaseUrl ?? '').trim();
+    const apiKey = String(session.values.ragflowApiKey ?? '').trim();
+    if (!baseUrl) { session.status = 'error'; session.error = '请填写 RAGFlow 地址'; return; }
+    if (!apiKey) { session.status = 'error'; session.error = '请填写 RAGFlow API Key'; return; }
+    const before = getSettings();
+    saveSettings({ ragflowBaseUrl: baseUrl, ragflowApiKey: apiKey });
+    const st = await ragflowStatus();
+    if (!st.ok) {
+      saveSettings({ ragflowBaseUrl: before.ragflowBaseUrl, ragflowApiKey: before.ragflowApiKey });
+      session.status = 'error';
+      session.error = st.error || 'RAGFlow 连接失败';
+      session.values.ragflowApiKey = apiKey;
+      return;
+    }
+    try {
+      const datasets = await listDatasets(true);
+      session.datasets = datasets.map((d) => ({
+        id: d.id, name: d.name, description: d.description, documentCount: d.documentCount, enabled: d.enabled,
+      }));
+      const enabled = new Set(getSettings().ragflowEnabledKbs ?? []);
+      session.selectedKbIds = datasets.filter((d) => enabled.has(d.id)).map((d) => d.id);
+      session.status = 'select_kb';
+      session.error = '';
+    } catch (e) {
+      session.status = 'error';
+      session.error = `连接成功，但读取知识库列表失败：${String((e as Error)?.message ?? e)}`;
+    }
+    return;
+  }
+
+  const raw = session.values;
+  const v = validServerInput({ host: raw.host, port: raw.port, username: raw.username });
+  if ('error' in v) { session.status = 'error'; session.error = v.error; return; }
+  let server = session.serverId ? getServer(session.serverId) : null;
+  if (!server) {
+    if (!raw.password && !raw.keyContent) {
+      session.status = 'error';
+      session.error = '请至少填写 SSH 密码或私钥内容';
+      return;
+    }
+    const test = await testSshConnection({
+      host: v.host,
+      port: v.port,
+      username: v.username,
+      password: String(raw.password ?? ''),
+      privateKeyContent: raw.keyContent ? String(raw.keyContent) : undefined,
+      passphrase: String(raw.keyPassphrase ?? ''),
+    });
+    if (!test.ok) {
+      session.status = 'error';
+      session.error = `SSH 连接测试失败：${test.error || '未知错误'}`;
+      return;
+    }
+    let keyPath = '';
+    let keyName = '';
+    if (raw.keyContent) {
+      try {
+        const saved = saveSshKey(`${v.host}_key.pem`, String(raw.keyContent));
+        keyPath = saved.path;
+        keyName = saved.name;
+      } catch (e) {
+        session.status = 'error';
+        session.error = String((e as Error)?.message ?? e);
+        return;
+      }
+    }
+    server = createServer({
+      name: String(raw.name ?? '').trim() || v.host,
+      host: v.host,
+      port: v.port,
+      username: v.username,
+      keyPath,
+      keyName,
+      password: raw.password || undefined,
+      passphrase: raw.keyPassphrase || undefined,
+      note: '',
+    });
+    session.serverId = server.id;
+  }
+
+  const keyResult = await installAgentKeyForServer(server.id);
+  if (!keyResult.ok) {
+    session.status = 'error';
+    session.error = `服务器已保存并连接成功，但自动生成智能体密钥失败：${keyResult.error}`;
+    session.result = { server: homeActionPublicServer(getServer(server.id) ?? server), partial: true };
+    return;
+  }
+  const finalServer = keyResult.server;
+  session.status = 'completed';
+  session.error = '';
+  session.result = { server: homeActionPublicServer(finalServer), agentKeyInstalled: true };
+}
+
+async function replyHomeActionSession(session: HomeActionSession, input: { text?: string; values?: Record<string, unknown> }): Promise<void> {
+  const text = String(input?.text ?? '').trim();
+  if (text) applyHomeActionText(session, text);
+  mergeHomeActionValues(session, input?.values);
+  session.updatedAt = Date.now();
+  if (session.status === 'select_kb' || session.status === 'completed') return;
+  if (session.actionId === 'theme.configure') {
+    if (session.values.theme) await executeHomeActionSession(session);
+    else if (text) { session.status = 'collecting'; session.error = '请选择深色、浅色或跟随系统'; }
+    return;
+  }
+  const ready = session.actionId === 'ragflow.configure'
+    ? !!session.values.ragflowBaseUrl && !!session.values.ragflowApiKey
+    : !!session.values.host && !!(session.values.password || session.values.keyContent);
+  if (ready) await executeHomeActionSession(session);
+  else { session.status = 'collecting'; session.error = ''; }
+}
+
+app.post('/api/home/actions/:id/reply', async (c) => {
+  const session = homeActionSessions.get(c.req.param('id'));
+  if (!session) return c.json({ error: '配置会话不存在或已过期' }, 404);
+  const b = await c.req.json().catch(() => ({} as any));
+  await replyHomeActionSession(session, { text: typeof b?.text === 'string' ? b.text : '', values: b?.values });
+  return c.json({ data: homeActionView(session) });
+});
+
+app.post('/api/home/actions/:id/execute', async (c) => {
+  const session = homeActionSessions.get(c.req.param('id'));
+  if (!session) return c.json({ error: '配置会话不存在或已过期' }, 404);
+  const b = await c.req.json().catch(() => ({} as any));
+  mergeHomeActionValues(session, b?.values);
+  await executeHomeActionSession(session);
+  return c.json({ data: homeActionView(session) });
+});
+
+app.post('/api/home/actions/:id/kb', async (c) => {
+  const session = homeActionSessions.get(c.req.param('id'));
+  if (!session) return c.json({ error: '配置会话不存在或已过期' }, 404);
+  if (session.actionId !== 'ragflow.configure' || session.status !== 'select_kb') {
+    return c.json({ error: '当前不在选择知识库步骤' }, 400);
+  }
+  const b = await c.req.json().catch(() => ({} as any));
+  const allowed = new Set((session.datasets ?? []).map((d) => d.id));
+  const ids: string[] = Array.isArray(b?.ids)
+    ? [...new Set<string>((b.ids as unknown[]).map((x) => String(x)).filter((id) => allowed.has(id)))]
+    : [];
+  saveSettings({ ragflowEnabledKbs: ids });
+  session.selectedKbIds = ids;
+  session.status = 'completed';
+  session.error = '';
+  session.result = { datasetCount: allowed.size, enabledCount: ids.length };
+  session.updatedAt = Date.now();
+  return c.json({ data: homeActionView(session) });
+});
+
+app.post('/api/home/actions/:id/cancel', (c) => {
+  homeActionSessions.delete(c.req.param('id'));
+  return c.json({ ok: true });
+});
+
 app.post('/api/task-chains', async (c) => {
   const b = await c.req.json().catch(() => ({} as any));
   const prompt = String(b?.prompt ?? '').trim();
   if (!prompt) return c.json({ error: 'prompt required' }, 400);
   const creatorName = String(b?.creatorName ?? '未知').trim() || '未知';
+
+  // 工作台配置：主题 / RAGFlow / 服务器连接；命中后直接打开交互式配置卡片
+  const detectedAction = detectHomeActionKind(prompt);
+  if (detectedAction) {
+    const session = createHomeActionSession(detectedAction);
+    applyHomeActionText(session, prompt);
+    return c.json({ data: homeActionView(session) });
+  }
+
+  const rawHistory = Array.isArray(b?.history) ? b.history : [];
+  const historyTurns: Array<{ role: 'user' | 'assistant'; content: string }> = (rawHistory as any[])
+    .filter((m: any) => m && (m.role === 'user' || m.role === 'assistant') && typeof m.content === 'string' && m.content.trim())
+    .slice(-20)
+    .map((m: any) => ({ role: m.role === 'assistant' ? 'assistant' as const : 'user' as const, content: String(m.content).trim().slice(0, 4000) }));
+  const historyBlock = historyTurns.length
+    ? `【上文对话（请结合理解当前这句话，保持连贯）】\n${historyTurns.map((m) => `${m.role === 'user' ? '用户' : 'S-BOT'}：${m.content}`).join('\n')}\n\n【用户刚刚说】\n`
+    : '';
   const agents = listAgents();
 
   type PlannedStep = { title: string; description: string; priority: 'high' | 'mid' | 'low'; need: string; agentId: string | null; agentName: string };
@@ -5902,6 +6326,7 @@ app.post('/api/task-chains', async (c) => {
   let fallback = false;
   let chatReply = '';
   let chatSuggestions: string[] = [];
+  let workbenchActionId: HomeActionKind | null = null;
   let aiFailed = false;
 
   const normalizeSteps = (raw: unknown): PlannedStep[] => {
@@ -5931,7 +6356,7 @@ app.post('/api/task-chains', async (c) => {
         .replace('{USER}', creatorName)
         .replace('{TIME}', nowText)
         .replace('{TASK_CONTEXT}', buildTaskContextForAI()),
-      [{ role: 'user', content: prompt }],
+      [{ role: 'user', content: `${historyBlock}${prompt}` }],
       { temperature: 0.45, maxTokens: 1600 },
     );
     const raw = String(reply ?? '').match(/\{[\s\S]*\}/);
@@ -5939,7 +6364,12 @@ app.post('/api/task-chains', async (c) => {
       const json = JSON.parse(raw[0]) as Record<string, unknown>;
       const kind = String(json.kind ?? '').trim().toLowerCase();
       const replyText = String(json.reply ?? '').trim().slice(0, 500);
-      if (kind === 'chat' || (!json.steps && replyText)) {
+      if (kind === 'workbench') {
+        const aid = String(json.actionId ?? '').trim();
+        if (aid === 'theme.configure' || aid === 'ragflow.configure' || aid === 'server.connect') {
+          workbenchActionId = aid;
+        }
+      } else if (kind === 'chat' || (!json.steps && replyText)) {
         if (replyText) {
           chatReply = replyText;
           chatSuggestions = Array.isArray(json.suggestions)
@@ -5961,9 +6391,13 @@ app.post('/api/task-chains', async (c) => {
     console.warn('[task-chain] AI 规划失败，使用兜底方案：', String((e as Error)?.message ?? e));
   }
 
-  if (!chatReply && !steps.length && aiFailed) {
+  if (!chatReply && !steps.length && aiFailed && !workbenchActionId) {
     const casual = casualCompanionFallback(prompt);
     if (casual) chatReply = casual;
+  }
+  if (workbenchActionId) {
+    const session = createHomeActionSession(workbenchActionId);
+    return c.json({ data: homeActionView(session) });
   }
   if (chatReply) {
     const chatId = `chat_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
