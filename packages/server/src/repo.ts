@@ -450,7 +450,8 @@ export function createAgent(input: {
   originInstanceId?: string;
   originOwner?: string;
 }): Agent {
-  const id = `ag_${Date.now().toString(36)}`;
+  // 加随机后缀，避免同一毫秒批量创建（例如插件自带多个智能体模板）时 ID 冲突
+  const id = `ag_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
   const createdAt = Date.now();
   db.prepare(
     'INSERT INTO agents (id, name, role, color, initial, model_id, system_prompt, description, visibility, tools, skills, kb_ids, owner_id, agent_group, tags, shared, created_at, route_mode, agent_version, owner, manifest, origin_agent_id, origin_instance_id, origin_owner) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
@@ -2065,6 +2066,8 @@ export interface AppSettings {
   penpotMcpKey: string;
   /** HTTPS 证书信任例外站点列表（设置面板可自定义添加） */
   tlsExceptions: TlsException[];
+  /** 插件市场地址（插件面板从该地址加载插件列表；可为 index.json 或站点根地址） */
+  pluginMarketUrl: string;
   /** 模型服务全局最大并发请求数（跨所有模型） */
   modelMaxConcurrency: number;
   /** 单个模型最大并发请求数（默认上限，单模型未单独设置时使用） */
@@ -2072,6 +2075,8 @@ export interface AppSettings {
 }
 
 export const DEFAULT_OPENCODE_URL = 'http://10.201.1.19:80/artifactory/installer/opencode/OpenCode.zip';
+/** 技术组件中心默认插件市场地址（插件市场地址留空时使用） */
+export const DEFAULT_PLUGIN_MARKET_URL = 'http://10.201.2.38:8085/item/sbot/plugin/market';
 /** Penpot 默认站点地址（设置里未填时使用） */
 export const DEFAULT_PENPOT_URL = 'http://10.200.26.183:9001/';
 /** Mattermost 默认配置（设置面板未填写时使用） */
@@ -2221,6 +2226,7 @@ export function getSettings(): AppSettings {
     penpotUrl: pickNonEmpty(map.penpot_url, DEFAULT_PENPOT_URL),
     penpotMcpKey: decryptSecret(map.penpot_mcp_key_enc ?? ''),
     tlsExceptions,
+    pluginMarketUrl: pickNonEmpty(map.plugin_market_url, DEFAULT_PLUGIN_MARKET_URL),
     modelMaxConcurrency: clampInt(map.model_max_concurrency, 4, 1, 32),
     modelPerModelConcurrency: clampInt(map.model_per_model_concurrency, 2, 1, 16),
     presenceOffline: map.presence_offline === '1',
@@ -2283,6 +2289,7 @@ export function saveSettings(next: Partial<AppSettings>): void {
   if (next.penpotUrl !== undefined) stmt.run('penpot_url', next.penpotUrl);
   if (next.penpotMcpKey !== undefined) stmt.run('penpot_mcp_key_enc', encryptSecret(next.penpotMcpKey));
   if (next.tlsExceptions !== undefined) stmt.run('tls_exceptions', JSON.stringify(next.tlsExceptions));
+  if (next.pluginMarketUrl !== undefined) stmt.run('plugin_market_url', next.pluginMarketUrl);
   if (next.modelMaxConcurrency !== undefined) stmt.run('model_max_concurrency', String(clampInt(next.modelMaxConcurrency, 4, 1, 32)));
   if (next.modelPerModelConcurrency !== undefined) stmt.run('model_per_model_concurrency', String(clampInt(next.modelPerModelConcurrency, 2, 1, 16)));
   if (next.presenceOffline !== undefined) stmt.run('presence_offline', next.presenceOffline ? '1' : '0');

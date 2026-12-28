@@ -15,6 +15,7 @@ import { kbMcpConfig } from './kbMcp.js';
 import { mattermostMcpConfig } from './mattermostMcp.js';
 import { jmeterMcpConfig } from './jmeterMcp.js';
 import { penpotMcpConfig, penpotTlsSidecarEnv } from './penpot.js';
+import { pluginMcpServers } from './plugins.js';
 import { LOOP_LIMITS, TextLoopGuard, ToolLoopGuard } from './loopGuard.js';
 import { ensureGitBaseline } from './workspace.js';
 import { withModelSlot } from './modelScheduler.js';
@@ -673,6 +674,11 @@ function writeConfig(preferred?: ModelInfo | null) {
     const penpot = penpotMcpConfig();
     if (penpot) servers.penpot = penpot;
     else delete servers.penpot;
+    // 插件声明的 MCP 服务（只包含已启用且配置完整的插件）
+    for (const key of Object.keys(servers)) {
+      if (key.startsWith('sbot-plugin-')) delete servers[key];
+    }
+    Object.assign(servers, pluginMcpServers());
     if (Object.keys(servers).length) {
       config.mcp = { ...current, servers };
       delete (config.mcp as Record<string, unknown>).browser;

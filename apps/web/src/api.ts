@@ -1021,7 +1021,62 @@ export function parseSharedAgentNotice(body: string): SharedAgentNoticePayload |
 
 /** 去掉结构化数据块，只保留可见公告正文 */
 export function stripSharedAgentMarker(body: string): string {
-  return String(body ?? '').replace(/\n?<!--\s*sbot:shared-agent:start\s*-->[\s\S]*?<!--\s*sbot:shared-agent:end\s*-->\n?/g, '').trim();
+  return String(body ?? '')
+    .replace(/\n?<!--\s*sbot:shared-agent:start\s*-->[\s\S]*?<!--\s*sbot:shared-agent:end\s*-->\n?/g, '')
+    .replace(/\n?<!--\s*sbot:shared-plugin:start\s*-->[\s\S]*?<!--\s*sbot:shared-plugin:end\s*-->\n?/g, '')
+    .trim();
+}
+
+export interface SharedPluginNoticePayload {
+  kind?: string;
+  schemaVersion?: number;
+  pluginId: string;
+  name: string;
+  version: string;
+  author?: string;
+  sharer?: string;
+  terminalName?: string;
+  event?: 'share' | 'update' | string;
+  publishedAt?: number;
+  sharedAt?: number;
+  description?: string;
+  tags?: string[];
+  features?: string[];
+  configGuide?: string;
+  readme?: string;
+}
+
+const SHARED_PLUGIN_BLOCK_RE = /<!--\s*sbot:shared-plugin:start\s*-->([\s\S]*?)<!--\s*sbot:shared-plugin:end\s*-->/;
+
+/** 解析公告正文里的插件发布结构化数据；普通公告返回 null */
+export function parseSharedPluginNotice(body: string): SharedPluginNoticePayload | null {
+  const m = String(body ?? '').match(SHARED_PLUGIN_BLOCK_RE);
+  if (!m) return null;
+  try {
+    const obj = JSON.parse(m[1].trim());
+    if (!obj || typeof obj !== 'object') return null;
+    if (!obj.pluginId && !obj.name) return null;
+    return {
+      kind: obj.kind,
+      schemaVersion: obj.schemaVersion,
+      pluginId: String(obj.pluginId ?? obj.id ?? ''),
+      name: String(obj.name ?? obj.pluginId ?? ''),
+      version: String(obj.version ?? '1.0.0'),
+      author: obj.author ? String(obj.author) : undefined,
+      sharer: obj.sharer ? String(obj.sharer) : undefined,
+      terminalName: obj.terminalName ? String(obj.terminalName) : undefined,
+      event: obj.event ? String(obj.event) : undefined,
+      publishedAt: Number.isFinite(Number(obj.publishedAt)) ? Number(obj.publishedAt) : undefined,
+      sharedAt: Number.isFinite(Number(obj.sharedAt)) ? Number(obj.sharedAt) : undefined,
+      description: obj.description ? String(obj.description) : undefined,
+      tags: Array.isArray(obj.tags) ? obj.tags.map(String) : undefined,
+      features: Array.isArray(obj.features) ? obj.features.map(String) : undefined,
+      configGuide: obj.configGuide ? String(obj.configGuide) : undefined,
+      readme: obj.readme ? String(obj.readme) : undefined,
+    };
+  } catch {
+    return null;
+  }
 }
 
 export async function fetchMessageCenter(source?: MessageSource): Promise<UnifiedMessage[]> {
@@ -2851,6 +2906,8 @@ export interface AppSettingsData {
   jmeterEnabled: boolean;
   jmeterPath: string;
   jmeterJavaHome: string;
+  /** 插件市场地址 */
+  pluginMarketUrl?: string;
   /** Penpot 设计 MCP */
   penpotEnabled: boolean;
   penpotUrl: string;
@@ -2945,6 +3002,168 @@ export async function patchSettings(patch: Partial<AppSettingsData>): Promise<Ap
   if (!res.ok) throw new Error('保存设置失败');
   const r = (await res.json()) as { data: AppSettingsData };
   return r.data;
+}
+
+/* ---------- 插件模式（声明式插件包） ---------- */
+
+export type PluginFieldType = 'text' | 'textarea' | 'password' | 'url' | 'number' | 'switch' | 'select';
+
+export interface PluginFieldOption {
+  label: string;
+  value: string;
+}
+
+export interface PluginConfigField {
+  key: string;
+  label: string;
+  type: PluginFieldType;
+  required?: boolean;
+  secret?: boolean;
+  placeholder?: string;
+  default?: string | boolean;
+  help?: string;
+  options?: PluginFieldOption[];
+}
+
+export interface PluginSummary {
+  id: string;
+  name: string;
+  version: string;
+  description: string;
+  author: string;
+  icon: string;
+  minSbotVersion: string;
+  tags?: string[];
+  features?: string[];
+  configGuide?: string;
+  readme?: string;
+  homepage?: string;
+  enabled: boolean;
+  installedAt: number;
+  updatedAt: number;
+  fields: PluginConfigField[];
+  values: Record<string, string | boolean>;
+  secretsSet: Record<string, boolean>;
+  configured: boolean;
+  missingFields: string[];
+  agents: Array<{ id: string; name: string; role: string; description: string; skills: string[] }>;
+  skills: string[];
+  prompts: number;
+  mcpServers: Array<{ key: string; type: 'remote' | 'local' }>;
+}
+
+export async function fetchPlugins(): Promise<PluginSummary[]> {
+  const r = await getJson<{ data: PluginSummary[] }>('/api/plugins');
+  return r.data;
+}
+
+export async function installPluginFile(file: File): Promise<PluginSummary> {
+  const fd = new FormData();
+  fd.append('file', file, file.name);
+  const res = await apiFetch('/api/plugins/install', { method: 'POST', body: fd });
+  const body = await res.json().catch(() => ({} as any));
+  if (!res.ok || !body?.data) throw new Error(body?.error || `安装失败（HTTP ${res.status}）`);
+  return body.data as PluginSummary;
+}
+
+export async function savePluginConfig(
+  id: string,
+  patch: { enabled?: boolean; values?: Record<string, string | boolean> },
+): Promise<PluginSummary> {
+  const res = await apiFetch(`/api/plugins/${encodeURIComponent(id)}/config`, {
+    method: 'PATCH',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(patch),
+  });
+  const body = await res.json().catch(() => ({} as any));
+  if (!res.ok || !body?.data) throw new Error(body?.error || `保存插件配置失败（HTTP ${res.status}）`);
+  return body.data as PluginSummary;
+}
+
+export async function uninstallPlugin(id: string): Promise<void> {
+  const res = await apiFetch(`/api/plugins/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  if (!res.ok) {
+    const body = await res.json().catch(() => ({} as any));
+    throw new Error(body?.error || `卸载插件失败（HTTP ${res.status}）`);
+  }
+}
+
+export interface PluginShareResult {
+  ok: boolean;
+  error?: string;
+  pluginId?: string;
+  version?: string;
+  publishedAt?: number;
+  centerUrl?: string;
+  marketUrl?: string;
+  notified?: boolean;
+  noticeTitle?: string;
+}
+
+export async function sharePluginToCenter(id: string): Promise<PluginShareResult> {
+  const res = await apiFetch(`/api/plugins/${encodeURIComponent(id)}/share`, { method: 'POST' });
+  const body = await res.json().catch(() => ({} as any));
+  if (!res.ok) throw new Error(body?.error || `共享插件失败（HTTP ${res.status}）`);
+  return (body?.data ?? { ok: false, error: '共享插件失败' }) as PluginShareResult;
+}
+
+export async function testPlugin(id: string): Promise<{ ok: boolean; detail?: string; error?: string }> {
+  const res = await apiFetch(`/api/plugins/${encodeURIComponent(id)}/test`, { method: 'POST' });
+  const body = await res.json().catch(() => ({} as any));
+  if (!res.ok || !body?.data) throw new Error(body?.error || `测试失败（HTTP ${res.status}）`);
+  return body.data as { ok: boolean; detail?: string; error?: string };
+}
+
+export async function downloadSamplePluginZip(): Promise<Blob> {
+  const res = await apiFetch('/api/plugins/sample');
+  if (!res.ok) throw new Error(`下载示例插件失败（HTTP ${res.status}）`);
+  return res.blob();
+}
+
+export interface MarketPluginItem {
+  id: string;
+  name: string;
+  version: string;
+  description: string;
+  author: string;
+  icon: string;
+  tags: string[];
+  publishedAt: number | string | null;
+  updatedAt: number | string | null;
+  homepage: string;
+  readme: string;
+  configGuide: string;
+  features: string[];
+  minSbotVersion: string;
+  downloadUrl: string;
+  size: number;
+  sha256: string;
+}
+
+export interface PluginMarketIndex {
+  configured: boolean;
+  url: string;
+  indexUrl: string;
+  name: string;
+  urlError?: string;
+  error?: string;
+  plugins: MarketPluginItem[];
+}
+
+export async function fetchPluginMarket(): Promise<PluginMarketIndex> {
+  const r = await getJson<{ data: PluginMarketIndex }>('/api/plugin-market/list');
+  return r.data;
+}
+
+export async function installPluginFromMarket(id: string): Promise<PluginSummary> {
+  const res = await apiFetch('/api/plugin-market/install', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ id }),
+  });
+  const body = await res.json().catch(() => ({} as any));
+  if (!res.ok || !body?.data) throw new Error(body?.error || `从插件市场加载失败（HTTP ${res.status}）`);
+  return body.data as PluginSummary;
 }
 
 /* ---------- 技术组件中心上报 ---------- */

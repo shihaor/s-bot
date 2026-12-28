@@ -72,6 +72,7 @@ import {
   DEFAULT_OPENCODE_URL,
   DEFAULT_OPENCODE_EXTERNAL_URL,
   DEFAULT_PENPOT_URL,
+  DEFAULT_PLUGIN_MARKET_URL,
   tasksForConversation,
   touchAgentSession,
   updateAgent,
@@ -191,6 +192,10 @@ import {
 import { manifestFromAgent, manifestToPrompt, manifestToYaml, normalizeAgentManifest, parseManifest, type AgentManifest } from './agentSchema.js';
 import { buildAgentUsage } from './agentUsage.js';
 import { parsePenpotInput, penpotStatusSnapshot, testPenpotMcpConnection } from './penpot.js';
+import { listPluginSummaries, pluginPromptForAgent, samplePluginZip } from './plugins.js';
+import { installPluginFromZip, savePluginConfig, testPluginById, uninstallPluginById } from './pluginManager.js';
+import { fetchPluginMarket, installPluginFromMarket } from './pluginMarket.js';
+import { sharePluginToCenter } from './pluginShare.js';
 import {
   addOptimizationProposal,
   buildAgentDiagnosis,
@@ -847,6 +852,9 @@ app.patch('/api/settings', async (c) => {
     // Key 留空表示保持原值；只有明确传入非空字符串才替换
     penpotMcpKey: penpotKeyPatch,
     tlsExceptions: tlsExceptionsPatch,
+    pluginMarketUrl: typeof b?.pluginMarketUrl === 'string'
+      ? (b.pluginMarketUrl.trim() || DEFAULT_PLUGIN_MARKET_URL)
+      : undefined,
     modelMaxConcurrency: Number.isFinite(Number(b?.modelMaxConcurrency))
       ? Math.min(32, Math.max(1, Math.round(Number(b.modelMaxConcurrency))))
       : undefined,
@@ -926,6 +934,98 @@ app.post('/api/penpot/test', async (c) => {
 
 /** 最近一次 Penpot 连接检测快照（设置页 / 连接拓扑共用） */
 app.get('/api/penpot/status', (c) => c.json({ data: penpotStatusSnapshot() }));
+
+/* ---------- 插件模式（声明式插件包） ---------- */
+app.get('/api/plugins', (c) => c.json({ data: listPluginSummaries() }));
+
+/** 下载示例插件包，便于快速了解 plugin.json / 智能体模板 / 技能 / 提示词格式 */
+app.get('/api/plugins/sample', (c) => {
+  const buf = samplePluginZip();
+  const body = buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength) as ArrayBuffer;
+  return c.body(body, 200, {
+    'content-type': 'application/zip',
+    'content-disposition': 'attachment; filename="sbot-plugin-example.zip"',
+  });
+});
+
+/** 上传并安装/升级插件包：支持 multipart 文件或 JSON { base64 } */
+app.post('/api/plugins/install', async (c) => {
+  try {
+    let buffer: Buffer | null = null;
+    const ct = c.req.header('content-type') ?? '';
+    if (ct.includes('multipart/form-data')) {
+      const body = await c.req.parseBody({ all: true }) as Record<string, unknown>;
+      const raw = body.file ?? body.plugin ?? Object.values(body)[0];
+      const file = Array.isArray(raw) ? raw[0] : raw;
+      if (
+        file
+        && typeof file === 'object'
+        && typeof (file as File).arrayBuffer === 'function'
+      ) {
+        buffer = Buffer.from(await (file as File).arrayBuffer());
+      }
+    } else {
+      const b = await c.req.json().catch(() => ({} as Record<string, unknown>));
+      const base64 = String((b as { base64?: string })?.base64 ?? '');
+      if (base64) buffer = Buffer.from(base64, 'base64');
+    }
+    if (!buffer || !buffer.length) return c.json({ error: '没有收到插件包文件' }, 400);
+    const data = installPluginFromZip(buffer);
+    return c.json({ data }, 201);
+  } catch (e) {
+    return c.json({ error: String((e as Error)?.message ?? e) }, 400);
+  }
+});
+
+/** 保存插件配置 / 启用停用 */
+app.patch('/api/plugins/:id/config', async (c) => {
+  try {
+    const b = await c.req.json().catch(() => ({} as Record<string, unknown>));
+    const data = savePluginConfig(c.req.param('id'), {
+      enabled: typeof (b as any)?.enabled === 'boolean' ? (b as any).enabled : undefined,
+      values: (b as any)?.values && typeof (b as any).values === 'object' ? (b as any).values : undefined,
+    });
+    return c.json({ data });
+  } catch (e) {
+    return c.json({ error: String((e as Error)?.message ?? e) }, 400);
+  }
+});
+
+/** 卸载插件（删除插件自带智能体、技能与插件文件） */
+app.delete('/api/plugins/:id', (c) => {
+  try {
+    const data = uninstallPluginById(c.req.param('id'));
+    return c.json({ data });
+  } catch (e) {
+    return c.json({ error: String((e as Error)?.message ?? e) }, 400);
+  }
+});
+
+/** 测试插件：校验必填配置与 MCP 声明，并探测远程 MCP 入口 */
+app.post('/api/plugins/:id/test', async (c) => {
+  const data = await testPluginById(c.req.param('id'));
+  return c.json({ data });
+});
+
+/** 共享本地插件到技术组件中心插件库（其他客户端可在插件市场看到） */
+app.post('/api/plugins/:id/share', async (c) => {
+  const data = await sharePluginToCenter(c.req.param('id'));
+  return c.json({ data });
+});
+
+/* ---------- 插件市场（客户端插件面板） ---------- */
+app.get('/api/plugin-market/list', async (c) => c.json({ data: await fetchPluginMarket() }));
+
+app.post('/api/plugin-market/install', async (c) => {
+  try {
+    const b = await c.req.json().catch(() => ({} as Record<string, unknown>));
+    const id = String((b as { id?: string })?.id ?? '').trim();
+    const data = await installPluginFromMarket(id);
+    return c.json({ data }, 201);
+  } catch (e) {
+    return c.json({ error: String((e as Error)?.message ?? e) }, 400);
+  }
+});
 
 /** 浏览器离线包 / 本机浏览器检测（设置页给出可选项） */
 app.get('/api/browser/info', (c) => c.json({ data: browserToolkitInfo() }));
@@ -8837,7 +8937,7 @@ const CONTINUE_NUDGE = [
 /** 把「人设 + 群聊最近发言 + 这次要回的话」拼成给 opencode 的 prompt */
 function buildOpencodePrompt(
   conv: Conversation,
-  agent: { id: string; name: string; role: string; systemPrompt: string; kbIds?: string[]; manifest?: Record<string, unknown> | null },
+  agent: { id: string; name: string; role: string; systemPrompt: string; kbIds?: string[]; manifest?: Record<string, unknown> | null; originAgentId?: string },
   text: string,
   beforeAt: number,
   citations: Array<{ n: number; doc: string; text: string }> = [],
@@ -8935,6 +9035,9 @@ function buildOpencodePrompt(
     ].join('\n')
     : '';
 
+  // 插件模式：插件自带智能体注入该插件的 prompts/*.md（配置占位符已解析）
+  const pluginSection = pluginPromptForAgent(agent);
+
   const kbList = (agent.kbIds ?? []).map((id) => {
     const name = kbNameOf(id);
     return name ? `${name}（id: ${id}）` : id;
@@ -8954,6 +9057,7 @@ function buildOpencodePrompt(
     ...(servers ? ['', servers] : []),
     ...(browserSection ? ['', browserSection] : []),
     ...(penpotSection ? ['', penpotSection] : []),
+    ...(pluginSection ? ['', pluginSection] : []),
     ...(kbSection ? ['', kbSection] : []),
     ...(referral ? ['', referral] : []),
     ...(handoffRule ? ['', handoffRule] : []),

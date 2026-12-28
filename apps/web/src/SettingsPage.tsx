@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { ModelInfo } from '@sbot/shared';
+import { PluginSettingsCard } from './PluginSettingsCard';
 import { getThemeMode, onThemeChange, setThemeMode, type ThemeMode } from './theme';
 import {
   createModel,
@@ -82,6 +83,9 @@ interface Props {
   /** Mattermost 配置保存后触发单点登录 */
   onMattermostSaved?: (canSso: boolean) => void;
   onConfirm: (opts: { title: string; message: string; danger?: boolean; onConfirm: () => void }) => void;
+  /** 从插件面板跳转过来要定位的插件 id */
+  focusPluginId?: string | null;
+  onPluginFocusHandled?: () => void;
 }
 
 interface ModelForm {
@@ -124,7 +128,7 @@ const EMPTY_MODEL: ModelForm = {
   canStream: true,
 };
 
-export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermostSaved, onConfirm }: Props) {
+export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermostSaved, onConfirm, focusPluginId, onPluginFocusHandled }: Props) {
   const [models, setModels] = useState<ModelInfo[]>([]);
   const [form, setForm] = useState<ModelForm | null>(null);
   const [modelIdOptions, setModelIdOptions] = useState<string[] | null>(null);
@@ -2763,6 +2767,14 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
           <span className="sub" style={{ margin: 0 }}>保存会重启执行引擎，正在跑的任务会中断。</span>
         </div>
       </div>
+
+      <PluginSettingsCard
+        onToast={onToast}
+        onSaved={onSaved}
+        onConfirm={onConfirm}
+        focusPluginId={focusPluginId}
+        onPluginFocusHandled={onPluginFocusHandled}
+      />
 
       <div className="set-card" data-tour="settings-office">
         <div className="card-head">

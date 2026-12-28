@@ -2,9 +2,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Agent, Task } from '@sbot/shared';
 import {
   bindGitlabRepo, createGitlabMessageTask, createNoticeTask, fetchAgents, fetchCloudTerminals, fetchGitStatus, fetchGitlabBranches, fetchGitlabCommits, fetchGitlabLink, fetchGitlabLinks,
-  fetchGitlabMr, fetchGitlabMrs, fetchMessageCenter, fetchMessageStatus, fetchTasks, linkTaskMr, parseSharedAgentNotice, postGitlabMrStatus,
+  fetchGitlabMr, fetchGitlabMrs, fetchMessageCenter, fetchMessageStatus, fetchTasks, linkTaskMr, parseSharedAgentNotice, parseSharedPluginNotice, postGitlabMrStatus,
   readMessages, reviewGitlabMr, searchGitlabProjects, stripSharedAgentMarker, syncCloudAgent, syncGitlab, syncGitlabReviews, syncNotices, unbindGitlabRepo, parseGitRemotePath,
-  type GlDiffFile, type GlLink, type GlMr, type GlProject, type MessageCenterStatus, type MessageSource, type SharedAgentNoticePayload, type UnifiedMessage,
+  type GlDiffFile, type GlLink, type GlMr, type GlProject, type MessageCenterStatus, type MessageSource, type SharedAgentNoticePayload, type SharedPluginNoticePayload, type UnifiedMessage,
 } from './api';
 import { Markdown } from './markdown';
 
@@ -25,6 +25,7 @@ export function GitLabPage({
   onUnread,
   onOpenConversation,
   onOpenCodeLocation,
+  onOpenPlugins,
 }: {
   onToast: (msg: string) => void;
   conversation: { id: string; title: string } | null;
@@ -41,6 +42,8 @@ export function GitLabPage({
   onOpenConversation?: (conversationId: string) => void;
   /** 点击审查报告里的「文件:行号」：跳到本地代码面板对应位置 */
   onOpenCodeLocation?: (r: { conversationId: string | null; file: string; line: number; projectPath?: string }) => void;
+  /** 从插件发布公告跳转到左侧「插件」面板 */
+  onOpenPlugins?: () => void;
 }) {
   const [tab, setTab] = useState<Tab>('notify');
   const [status, setStatus] = useState<MessageCenterStatus | null>(null);
@@ -189,6 +192,10 @@ export function GitLabPage({
   const activeSharedAgent = useMemo(
     () => (active && active.source === 'center-notice' ? parseSharedAgentNotice(active.body) : null),
     [active],
+  );
+  const activeSharedPlugin = useMemo(
+    () => (active && active.source === 'center-notice' && !activeSharedAgent ? parseSharedPluginNotice(active.body) : null),
+    [active, activeSharedAgent],
   );
   const sourceCounts = useMemo(() => ({
     all: messages.length,
@@ -577,10 +584,11 @@ export function GitLabPage({
             )}
             {visibleMessages.map((m) => {
               const shared = m.source === 'center-notice' ? parseSharedAgentNotice(m.body) : null;
+              const sharedPlugin = m.source === 'center-notice' && !shared ? parseSharedPluginNotice(m.body) : null;
               return (
               <button key={m.id} className={`gl-item ${m.unread ? 'unread' : ''} ${activeMsg === m.id ? 'on' : ''}`} onClick={() => void openMsg(m)}>
                 {m.source === 'center-notice' ? (
-                  <span className={`gl-kind notice${m.pinned ? ' pinned' : ''}${shared ? ' shared' : ''}`}>{m.pinned ? '置顶' : shared ? (shared.event === 'version' ? '版本' : '智能体') : '公告'}</span>
+                  <span className={`gl-kind notice${m.pinned ? ' pinned' : ''}${(shared || sharedPlugin) ? ' shared' : ''}`}>{m.pinned ? '置顶' : shared ? (shared.event === 'version' ? '版本' : '智能体') : sharedPlugin ? (sharedPlugin.event === 'update' ? '插件更新' : '插件') : '公告'}</span>
                 ) : (
                   <span className={`gl-kind ${m.kind}`}>{m.kind === 'review' || m.kind === 'ai-review' ? '评审' : m.kind === 'test' ? '测试' : 'MR'}</span>
                 )}
@@ -597,7 +605,7 @@ export function GitLabPage({
                   <span className="s">
                     {timeText(m.createdAt)}
                     {m.source === 'center-notice'
-                      ? ` · ${shared?.actor || shared?.sharer || m.author || '技术组件中心'}`
+                      ? ` · ${shared?.actor || shared?.sharer || sharedPlugin?.sharer || m.author || '技术组件中心'}`
                       : (m.projectName ? ` · ${m.projectName}` : '')}
                   </span>
                 </span>
@@ -647,7 +655,36 @@ export function GitLabPage({
                   </div>
                 </div>
                 {active.source === 'center-notice' ? (
-                  activeSharedAgent ? (
+                  activeSharedPlugin ? (
+                    <>
+                      <div className="gl-notice-meta">
+                        <span>来源：技术组件中心</span>
+                        <span>{activeSharedPlugin.event === 'update' ? '更新人' : '发布人'}：{activeSharedPlugin.sharer || activeSharedPlugin.author || active.author || '—'}</span>
+                        <span>发布时间：{fullTimeText(activeSharedPlugin.publishedAt || active.createdAt)}</span>
+                        <span>浏览 {Number(active.meta?.viewNums ?? 0)}</span>
+                        <span>点赞 {Number(active.meta?.batterNums ?? 0)}</span>
+                      </div>
+                      <div className="gl-notice-actions">
+                        {onOpenPlugins && (
+                          <button className="btn primary" onClick={() => onOpenPlugins()}>打开插件面板加载</button>
+                        )}
+                        <button
+                          className="btn"
+                          onClick={() => void copyBody([
+                            `【${activeSharedPlugin.event === 'update' ? '插件更新' : '插件发布'}】${activeSharedPlugin.sharer || activeSharedPlugin.author || 'S-BOT 用户'} ${activeSharedPlugin.event === 'update' ? '更新了' : '发布了'}插件「${activeSharedPlugin.name}」v${activeSharedPlugin.version}`,
+                            `插件 ID：${activeSharedPlugin.pluginId}`,
+                            `作者：${activeSharedPlugin.author || '—'}`,
+                            `简介：${activeSharedPlugin.description || '无'}`,
+                            `包含能力：${(activeSharedPlugin.features ?? []).join('、') || '无'}`,
+                            `配置方式：${activeSharedPlugin.configGuide || '—'}`,
+                          ].join('\n'))}
+                        >
+                          复制详情
+                        </button>
+                      </div>
+                      <SharedPluginCard payload={activeSharedPlugin} />
+                    </>
+                  ) : activeSharedAgent ? (
                     <>
                       <div className="gl-notice-meta">
                         <span>来源：技术组件中心</span>
@@ -1063,6 +1100,58 @@ export function GitLabPage({
           </div>
         </div>
       )}
+    </div>
+  );
+}
+
+function SharedPluginCard({ payload }: { payload: SharedPluginNoticePayload }) {
+  const isUpdate = payload.event === 'update';
+  const who = payload.sharer || payload.author || '—';
+  return (
+    <div className="gl-shared-agent">
+      <div className="gl-sa-head">
+        <div className="av" style={{ width: 44, height: 44, flexBasis: 44, fontSize: 18, background: 'rgba(91,140,255,.18)', border: '2px solid #5B8CFF', color: '#8fb0ff' }}>◆</div>
+        <div className="gl-sa-title">
+          <h4>{payload.name || payload.pluginId} <span className="gl-sa-badge">{isUpdate ? '插件更新' : '插件发布'}</span></h4>
+          <div>v{payload.version || '1.0.0'} · {payload.pluginId}</div>
+        </div>
+        <div className="gl-sa-sharer">{isUpdate ? '更新人' : '发布人'} <b>{who}</b></div>
+      </div>
+      {payload.description ? <p className="gl-sa-desc">{payload.description}</p> : null}
+      <div className="gl-sa-grid">
+        <div><span>作者</span><b>{payload.author || '—'}</b></div>
+        <div><span>所属终端</span><b>{payload.terminalName || '—'}</b></div>
+        <div><span>插件 ID</span><b>{payload.pluginId || '—'}</b></div>
+        <div><span>版本</span><b>{payload.version || '1.0.0'}</b></div>
+      </div>
+      {(payload.tags ?? []).length > 0 && (
+        <div className="gl-sa-lists">
+          <div>
+            <span>标签</span>
+            {(payload.tags ?? []).map((t, i) => <i key={`${t}-${i}`} className="tag">{t}</i>)}
+          </div>
+        </div>
+      )}
+      {(payload.features ?? []).length > 0 && (
+        <div className="gl-sa-lists">
+          <div>
+            <span>包含能力</span>
+            {(payload.features ?? []).map((f, i) => <i key={`${f}-${i}`}>{f}</i>)}
+          </div>
+        </div>
+      )}
+      {payload.configGuide ? (
+        <div className="gl-sa-prompt-wrap">
+          <div className="gl-sa-section-title">配置方式</div>
+          <pre className="gl-sa-prompt">{payload.configGuide}</pre>
+        </div>
+      ) : null}
+      {payload.readme ? (
+        <div className="gl-sa-prompt-wrap">
+          <div className="gl-sa-section-title">插件详情</div>
+          <pre className="gl-sa-prompt">{payload.readme}</pre>
+        </div>
+      ) : null}
     </div>
   );
 }

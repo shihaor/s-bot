@@ -127,7 +127,7 @@ const EfficiencyCenterPage = lazy(() => import('./EfficiencyCenterPage'));
 
 /* ---------- 左侧菜单：默认顺序（实验室最后）+ 可拖拽自定义顺序 ---------- */
 
-type RailItemId = 'chat' | 'agents' | 'skills' | 'models' | 'servers' | 'network' | 'cloud' | 'gitlab' | 'work' | 'tasks' | 'efficiency' | 'lab';
+type RailItemId = 'chat' | 'agents' | 'skills' | 'models' | 'plugins' | 'servers' | 'network' | 'cloud' | 'gitlab' | 'work' | 'tasks' | 'efficiency' | 'lab';
 const RAIL_ORDER_KEY = 'sbot.rail.order.v2';
 const HOME_SESSIONS_KEY = 'sbot.home.sessions.v1';
 const CHAIN_STEP_RESULT_MAX = 8000;
@@ -183,7 +183,7 @@ async function waitForQueuedReply(convId: string, sinceAt: number): Promise<{ te
   return { text: last.text, status: last.status === 'error' ? 'error' : 'done' };
 }
 
-const DEFAULT_RAIL_ORDER: RailItemId[] = ['chat', 'agents', 'skills', 'models', 'servers', 'network', 'cloud', 'gitlab', 'work', 'tasks', 'efficiency', 'lab'];
+const DEFAULT_RAIL_ORDER: RailItemId[] = ['chat', 'agents', 'skills', 'models', 'plugins', 'servers', 'network', 'cloud', 'gitlab', 'work', 'tasks', 'efficiency', 'lab'];
 
 const RAIL_ITEMS: Record<RailItemId, { title: string; icon: ReactNode }> = {
   chat: {
@@ -204,6 +204,14 @@ const RAIL_ITEMS: Record<RailItemId, { title: string; icon: ReactNode }> = {
       <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
         <circle cx="5" cy="6" r="2.2" /><circle cx="5" cy="18" r="2.2" /><circle cx="19" cy="12" r="2.4" />
         <path d="M7.2 6h5.2a2 2 0 0 1 2 2v1.6M7.2 18h5.2a2 2 0 0 0 2-2v-1.6" />
+      </svg>
+    ),
+  },
+  plugins: {
+    title: '插件',
+    icon: (
+      <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
+        <path d="M9 3.5a2 2 0 0 1 4 0V5h3.2a1.3 1.3 0 0 1 1.3 1.3V9h1.2a2 2 0 1 1 0 4h-1.2v3.2a1.3 1.3 0 0 1-1.3 1.3H13v1.5a2 2 0 1 1-4 0V17.5H6.3A1.3 1.3 0 0 1 5 16.2V13h1.2a2 2 0 1 0 0-4H5V6.3A1.3 1.3 0 0 1 6.3 5H9z" />
       </svg>
     ),
   },
@@ -271,6 +279,7 @@ function reorderRail(order: RailItemId[], dragId: RailItemId, targetId: RailItem
   return next;
 }
 import SettingsPage from './SettingsPage';
+import PluginMarketPage from './PluginMarketPage';
 import WorkflowEditor from './WorkflowEditor';
 import WorkflowCoach from './WorkflowCoach';
 import ManualDialog from './ManualDialog';
@@ -1030,7 +1039,9 @@ export default function App() {
   const [runtime, setRuntime] = useState('');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
-  const [view, setView] = useState<'chat' | 'home' | 'agents' | 'skills' | 'models' | 'gitlab' | 'work' | 'tasks' | 'efficiency' | 'lab' | 'servers' | 'network' | 'cloud' | 'settings'>('home');
+  const [view, setView] = useState<'chat' | 'home' | 'agents' | 'skills' | 'models' | 'plugins' | 'gitlab' | 'work' | 'tasks' | 'efficiency' | 'lab' | 'servers' | 'network' | 'cloud' | 'settings'>('home');
+  /** 从插件面板加载插件后跳转设置页要定位的插件 id */
+  const [settingsPluginFocus, setSettingsPluginFocus] = useState<string | null>(null);
   const [homeResetKey, setHomeResetKey] = useState(0);
   /** 首页任务链：AI 拆解 → 拆成任务 → 按步骤顺序派发给智能体 → 用户选择跟踪方式 */
   const [homeChain, setHomeChain] = useState<HomeChainView | null>(null);
@@ -5848,7 +5859,7 @@ export default function App() {
 
         <aside
           className="sidebar"
-          style={{ display: view === 'home' || view === 'agents' || view === 'skills' || view === 'models' || view === 'gitlab' || view === 'work' || view === 'tasks' || view === 'efficiency' || view === 'lab' || view === 'servers' || view === 'network' || view === 'cloud' || view === 'settings' ? 'none' : 'flex' }}
+          style={{ display: view === 'home' || view === 'agents' || view === 'skills' || view === 'models' || view === 'plugins' || view === 'gitlab' || view === 'work' || view === 'tasks' || view === 'efficiency' || view === 'lab' || view === 'servers' || view === 'network' || view === 'cloud' || view === 'settings' ? 'none' : 'flex' }}
         >
           <div className="side-head">
             <h1>消息</h1>
@@ -6368,6 +6379,7 @@ export default function App() {
                   setDrawerOpen(false);
                 }}
                 onOpenCodeLocation={(r) => void openCodeLocation(r)}
+                onOpenPlugins={() => { setView('plugins'); setDrawerOpen(false); }}
               />
             </Suspense>
           ) : view === 'cloud' ? (
@@ -6395,6 +6407,15 @@ export default function App() {
                 }}
               />
             </Suspense>
+          ) : view === 'plugins' ? (
+            <PluginMarketPage
+              onToast={showToast}
+              onInstalled={() => {
+                void fetchAgents().then(setAgents).catch(() => { /* ignore */ });
+              }}
+              onOpenSettings={() => setView('settings')}
+              onConfirm={(opts) => setConfirmState(opts)}
+            />
           ) : view === 'settings' ? (
             <SettingsPage
               onToast={showToast}
@@ -6407,6 +6428,8 @@ export default function App() {
                 if (canSso) void startMattermostSsoLogin();
               }}
               onConfirm={(opts) => setConfirmState(opts)}
+              focusPluginId={settingsPluginFocus}
+              onPluginFocusHandled={() => setSettingsPluginFocus(null)}
             />
           ) : !active ? (
             <div className="empty">选一个会话开始</div>

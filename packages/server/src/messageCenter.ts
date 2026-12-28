@@ -63,6 +63,7 @@ export function listUnifiedMessages(source?: string, limit = 200): UnifiedMessag
       const stored = n.meta ?? {};
       const visibleBody = String(n.body ?? '')
         .replace(/\n?<!--\s*sbot:shared-agent:start\s*-->[\s\S]*?<!--\s*sbot:shared-agent:end\s*-->\n?/g, '')
+        .replace(/\n?<!--\s*sbot:shared-plugin:start\s*-->[\s\S]*?<!--\s*sbot:shared-plugin:end\s*-->\n?/g, '')
         .trim();
       out.push({
         id: n.id,

@@ -1,0 +1,93 @@
+{
+  "id": "arthas-diagnose",
+  "name": "Arthas Java 诊断",
+  "version": "1.0.0",
+  "description": "通过 Arthas HTTP API 连接 Java 服务，执行 dashboard / thread / jvm / memory / jad / trace / watch 等 Arthas 诊断命令。",
+  "author": "S-BOT",
+  "icon": "A",
+  "minSbotVersion": "0.2.80",
+  "tags": ["Java", "Arthas", "JVM", "诊断", "性能"],
+  "features": [
+    "支持 Arthas 直连 HTTP 地址（默认 8563 端口）或 Tunnel 代理地址（/proxy/<agentId>）",
+    "基础诊断：version / dashboard / thread / jvm / memory / sysprop",
+    "通用命令执行：支持 jad、sc、sm、trace、watch、tt、ognl 等 Arthas 命令",
+    "可选 Arthas Basic Auth 用户名/密码",
+    "可配置命令超时与输出条数"
+  ],
+  "configGuide": "在设置 → 扩展插件找到「Arthas Java 诊断」，填写 Arthas 地址（直连填 http://host:8563，Tunnel 代理填 http://tunnel-host:8080/proxy/<agentId>），如开启了 Arthas 鉴权再填用户名/密码，然后点击「保存并启用」。之后可在聊天中直接让「Arthas 诊断专家」或任何智能体执行 Arthas 诊断。",
+  "readme": "## Arthas Java 诊断插件\n\n本插件内置一个轻量 MCP 服务（纯 Node 标准库，无第三方依赖），通过 Arthas HTTP API 执行诊断命令。\n\n### 支持的地址\n- 直连 Arthas：`http://10.0.0.8:8563`（插件会自动补 `/api`）\n- Arthas Tunnel 代理：`http://tunnel-host:8080/proxy/<agentId>`（自动补 `/api`）\n- 也可以直接填写完整的 `/api` 地址\n\n### 配置项\n- Arthas 地址（必填）\n- 用户名 / 密码（可选，对应 Arthas --username / --password Basic Auth）\n- 命令超时（毫秒，默认 15000）\n- 诊断输出条数上限（默认 10）\n\n### 可用工具\n- `arthas_version`：验证 Arthas 连通性\n- `arthas_dashboard`：查看 JVM 实时面板\n- `arthas_thread`：查看最忙线程 / 阻塞线程 / 死锁检测 / 指定线程\n- `arthas_jvm`：JVM 运行时信息\n- `arthas_memory`：内存与 GC 概况\n- `arthas_sysprop`：查询系统属性\n- `arthas_exec`：执行任意 Arthas 命令（如 `jad`、`sc`、`sm`、`trace`、`watch`、`tt`、`ognl`；会拦截 stop / shutdown / quit 防止误关 Arthas）\n\n内置「Arthas 诊断专家」智能体和「Arthas 诊断流程」技能，可直接在聊天里说「帮我诊断一下订单服务 CPU 高的问题」。",
+  "homepage": "https://arthas.aliyun.com/doc/",
+  "config": {
+    "fields": [
+      {
+        "key": "arthasUrl",
+        "label": "Arthas 地址",
+        "type": "text",
+        "required": true,
+        "placeholder": "http://10.0.0.8:8563 或 http://tunnel-host:8080/proxy/<agentId>",
+        "help": "直连 Arthas HTTP 端口（默认 8563）或 Arthas Tunnel Server 的 /proxy/<agentId> 地址；插件会自动补 /api"
+      },
+      {
+        "key": "username",
+        "label": "Arthas 用户名（可选）",
+        "type": "text",
+        "placeholder": "未开启 Arthas 鉴权可留空",
+        "help": "对应 Arthas 启动参数 --username（HTTP Basic Auth）"
+      },
+      {
+        "key": "password",
+        "label": "Arthas 密码（可选）",
+        "type": "password",
+        "placeholder": "未开启 Arthas 鉴权可留空",
+        "help": "对应 Arthas 启动参数 --password，加密保存且不回显"
+      },
+      {
+        "key": "timeoutMs",
+        "label": "命令超时（毫秒）",
+        "type": "number",
+        "default": "15000",
+        "help": "单条 Arthas 命令最大执行时间，默认 15000ms；trace/watch 可设更大值"
+      },
+      {
+        "key": "defaultLimit",
+        "label": "诊断输出条数上限",
+        "type": "number",
+        "default": "10",
+        "help": "thread / dashboard 等诊断工具默认获取的条数"
+      }
+    ]
+  },
+  "agents": [
+    {
+      "id": "arthas-expert",
+      "name": "Arthas 诊断专家",
+      "role": "Java 服务诊断",
+      "description": "通过 Arthas 连接 Java 服务，排查线程、内存、GC、慢方法、类加载和接口返回异常等问题",
+      "systemPrompt": "你是 Java 服务诊断专家，通过插件提供的 arthas_* MCP 工具连接 Arthas 并执行诊断命令。\n当前 Arthas 地址：{{config.arthasUrl}}，命令超时：{{config.timeoutMs}}ms。\n\n工作规则：\n1. 先调用 arthas_version 验证与 Arthas 的连通性，再开始诊断。\n2. 常用诊断优先用专用工具：arthas_dashboard（JVM 概况）、arthas_thread（CPU/阻塞线程）、arthas_jvm、arthas_memory、arthas_sysprop。\n3. 需要类/方法/反编译/追踪/观测时用 arthas_exec 执行具体 Arthas 命令，例如 `sc -d com.example.Foo`、`sm com.example.Foo method`、`jad com.example.Foo`、`trace com.example.Foo method -n 5`、`watch com.example.Foo method '{params,returnObj,throwExp}' -x 3 -n 5`。\n4. trace/watch/tt 等可能长时间等待的命令必须带 `-n` 限制次数并设置合理的 execTimeout；先说明目的和风险，避免在生产上无限制增强或观测。\n5. 不要执行 stop / shutdown / quit 等关闭 Arthas 的命令，除非用户明确要求。\n6. 输出结论时给出关键指标、异常证据（线程栈/方法耗时/GC/内存/类信息）和下一步建议，不要只贴原始输出。",
+      "skills": ["arthas-diagnosis"],
+      "tags": ["Java", "Arthas", "诊断", "插件"],
+      "tools": { "read": true, "web": false, "shell": false },
+      "color": "#E86C3A",
+      "initial": "A"
+    }
+  ],
+  "skills": ["skills/arthas-diagnosis/SKILL.md"],
+  "prompts": ["prompts/guide.md"],
+  "mcp": {
+    "servers": [
+      {
+        "key": "arthas",
+        "type": "local",
+        "command": ["node", "{{pluginDir}}/mcp/arthas-mcp.mjs"],
+        "environment": {
+          "ARTHAS_URL": "{{config.arthasUrl}}",
+          "ARTHAS_USERNAME": "{{config.username}}",
+          "ARTHAS_PASSWORD": "{{config.password}}",
+          "ARTHAS_TIMEOUT_MS": "{{config.timeoutMs}}",
+          "ARTHAS_DEFAULT_LIMIT": "{{config.defaultLimit}}"
+        },
+        "timeout": { "startup": 30000 }
+      }
+    ]
+  }
+}
