@@ -68,4 +68,9 @@ contextBridge.exposeInMainWorld('sbot', {
   getAutoLaunch: () => ipcRenderer.invoke('sbot:auto-launch-get') as Promise<{ supported: boolean; enabled: boolean; dev?: boolean; error?: string }>,
   setAutoLaunch: (enabled: boolean) =>
     ipcRenderer.invoke('sbot:auto-launch-set', enabled) as Promise<{ ok: boolean; supported?: boolean; enabled?: boolean; dev?: boolean; error?: string }>,
+  onAutoLaunchChanged: (cb: (st: { supported: boolean; enabled: boolean; dev?: boolean; error?: string }) => void) => {
+    const handler = (_e: unknown, st: { supported: boolean; enabled: boolean; dev?: boolean; error?: string }) => cb(st);
+    ipcRenderer.on('app:auto-launch-changed', handler);
+    return () => ipcRenderer.removeListener('app:auto-launch-changed', handler);
+  },
 });

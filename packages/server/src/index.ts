@@ -71,6 +71,7 @@ import {
   setWorkflowDone,
   DEFAULT_OPENCODE_URL,
   DEFAULT_OPENCODE_EXTERNAL_URL,
+  DEFAULT_PENPOT_URL,
   tasksForConversation,
   touchAgentSession,
   updateAgent,
@@ -167,6 +168,7 @@ import {
   applyEfficiencySuggestion,
   getEfficiencyAgentDetail,
   getEfficiencyOverview,
+  repairEfficiencyVersions,
 } from './efficiency.js';
 import type { AgentRunStep } from './repo.js';
 import { inferTaskCategory, normalizeTaskCategory } from './taskCategory.js';
@@ -186,6 +188,8 @@ import {
   listMrNotes, listMrs, postMrNote, searchProjects, setCommitStatus,
 } from './gitlab.js';
 import { manifestFromAgent, manifestToPrompt, manifestToYaml, normalizeAgentManifest, parseManifest, type AgentManifest } from './agentSchema.js';
+import { buildAgentUsage } from './agentUsage.js';
+import { testPenpotMcpConnection } from './penpot.js';
 import {
   addOptimizationProposal,
   buildAgentDiagnosis,
@@ -731,10 +735,19 @@ app.get('/api/pending/interactions', (c) => c.json({
 
 /* ---------- 设置 / 运行时安装 / 知识库 ---------- */
 
-app.get('/api/settings', (c) => {
+/** 返回给客户端的设置：Penpot MCP Key 不回显明文，只告知是否已保存 */
+function settingsForClient() {
   const s = getSettings();
-  return c.json({ data: { ...s, opencodeUrl: s.opencodeUrl || DEFAULT_OPENCODE_URL, opencodeExternalUrl: DEFAULT_OPENCODE_EXTERNAL_URL } });
-});
+  return {
+    ...s,
+    opencodeUrl: s.opencodeUrl || DEFAULT_OPENCODE_URL,
+    opencodeExternalUrl: DEFAULT_OPENCODE_EXTERNAL_URL,
+    penpotMcpKey: '',
+    penpotMcpKeySet: !!s.penpotMcpKey,
+  };
+}
+
+app.get('/api/settings', (c) => c.json({ data: settingsForClient() }));
 
 app.patch('/api/settings', async (c) => {
   const b = await c.req.json().catch(() => ({} as any));
@@ -796,6 +809,10 @@ app.patch('/api/settings', async (c) => {
     jmeterEnabled: typeof b?.jmeterEnabled === 'boolean' ? b.jmeterEnabled : undefined,
     jmeterPath: typeof b?.jmeterPath === 'string' ? b.jmeterPath.trim() : undefined,
     jmeterJavaHome: typeof b?.jmeterJavaHome === 'string' ? b.jmeterJavaHome.trim() : undefined,
+    penpotEnabled: typeof b?.penpotEnabled === 'boolean' ? b.penpotEnabled : undefined,
+    penpotUrl: typeof b?.penpotUrl === 'string' ? b.penpotUrl.trim() : undefined,
+    // Key 留空表示保持原值；只有明确传入非空字符串才替换
+    penpotMcpKey: typeof b?.penpotMcpKey === 'string' && b.penpotMcpKey.trim() ? b.penpotMcpKey.trim() : undefined,
     modelMaxConcurrency: Number.isFinite(Number(b?.modelMaxConcurrency))
       ? Math.min(32, Math.max(1, Math.round(Number(b.modelMaxConcurrency))))
       : undefined,
@@ -812,6 +829,11 @@ app.patch('/api/settings', async (c) => {
   }
   if (b?.jmeterEnabled !== undefined || b?.jmeterPath !== undefined || b?.jmeterJavaHome !== undefined) {
     // JMeter 配置变化后重启执行引擎，让智能体拿到最新的 JMeter MCP 工具与路径
+    restartSidecar();
+  }
+  if (b?.penpotEnabled !== undefined || b?.penpotUrl !== undefined || (typeof b?.penpotMcpKey === 'string' && b.penpotMcpKey.trim())) {
+    // Penpot 配置变化后立即写入执行引擎配置并重启，让智能体拿到最新的 Penpot MCP 工具
+    refreshConfig();
     restartSidecar();
   }
   if (b?.sbotCenterUrl !== undefined) {
@@ -855,7 +877,17 @@ app.patch('/api/settings', async (c) => {
     refreshSeafileSync();
   }
   resetBinaryCache();
-  return c.json({ data: getSettings() });
+  return c.json({ data: settingsForClient() });
+});
+
+/** 测试 Penpot MCP 连接（只验证 MCP 服务和 Key，不会修改设计文件） */
+app.post('/api/penpot/test', async (c) => {
+  const b = await c.req.json().catch(() => ({} as any));
+  const result = await testPenpotMcpConnection({
+    url: typeof b?.url === 'string' ? b.url : undefined,
+    key: typeof b?.key === 'string' && b.key.trim() ? b.key.trim() : undefined,
+  });
+  return c.json({ data: result });
 });
 
 /** 浏览器离线包 / 本机浏览器检测（设置页给出可选项） */
@@ -3450,6 +3482,13 @@ const SERVICE_DOCS: Record<string, { role: string; purpose: string; what: string
     why: '业务上线前需要验证接口在并发下的 TPS、响应时间与错误率；S-BOT 把「读代码梳理接口 → 确认方案 → 生成 .jmx → 后台压测 → 分析报告」串成闭环。',
     form: '本地 MCP 服务（sbot-jmeter）+ 本机安装的 JMeter（设置 → 压测（JMeter MCP）填写 jmeter.bat 或 JMETER_HOME），S-BOT 不内置 JMeter。',
   },
+  penpot: {
+    role: '设计协作',
+    purpose: '设计协作：在 Penpot 里设计页面、只读评审并转成代码',
+    what: 'Penpot MCP 远程集成：智能体可读取/创建设计页面与组件、按现有设计规范做只读评审，并把设计稿转换为 Vue2 / Vue3 / React 代码；可配合 Playwright 做生成页面截图对比。',
+    why: '把设计稿到代码的链路接进 S-BOT，复用 Penpot 里的组件和设计 token，减少手工搬运和设计走查成本。',
+    form: 'Penpot 远程 MCP（设置 → 设计（Penpot MCP）填写 Penpot 地址 + MCP Key，Key 加密存储）；通过 <地址>/mcp/stream 接入，评审时强制只读，设计生成可直接写入；设计转代码用 Playwright 截图对比。',
+  },
   ragflow: {
     role: '记忆',
     purpose: '记忆：回答前先查企业知识库',
@@ -3578,6 +3617,29 @@ app.get('/api/topology', async (c) => {
             : '已启用但找不到 JMeter 可执行文件，请检查设置里的 JMeter 地址。',
         address: jmPath || '未配置',
         meta: { enabled: s.jmeterEnabled, path: jmPath, bin: jmBin, ok: jmOk },
+      });
+    })(),
+    (() => {
+      const penpotUrl = s.penpotUrl || DEFAULT_PENPOT_URL;
+      const configured = s.penpotEnabled && !!s.penpotMcpKey;
+      const enabledNoKey = s.penpotEnabled && !s.penpotMcpKey;
+      return node({
+        id: 'penpot', name: 'Penpot 设计', sub: 'PENPOT MCP', kind: 'service', icon: 'penpot',
+        status: configured ? 'online' : enabledNoKey ? 'warn' : 'offline',
+        detail: configured
+          ? '已配置 Penpot MCP：智能体可设计页面、只读评审页面，并把设计稿转成 Vue2 / Vue3 / React 代码；可配合 Playwright 做截图对比。'
+          : enabledNoKey
+            ? '已启用 Penpot MCP，但还没填写 MCP Key；请到「设置 → 设计（Penpot MCP）」填写。'
+            : '未启用：去「设置 → 设计（Penpot MCP）」填写 Penpot 地址和 MCP Key 并启用。',
+        address: penpotUrl,
+        meta: {
+          enabled: s.penpotEnabled,
+          configured,
+          url: penpotUrl,
+          mcpPath: `${String(penpotUrl).replace(/\/+$/, '')}/mcp/stream`,
+            designWrite: true,
+          reviewReadOnly: true,
+        },
       });
     })(),
     node({
@@ -4359,6 +4421,16 @@ app.get('/api/agents/:id/diagnosis', (c) => {
   if (!getAgent(id)) return c.json({ error: 'agent not found' }, 404);
   const days = Number(c.req.query('days') ?? 30) || 30;
   const report = buildAgentDiagnosis(id, days);
+  if (!report) return c.json({ error: 'agent not found' }, 404);
+  return c.json({ data: report });
+});
+
+/** 智能体使用情况（基于本机对话 / 群聊 / 任务记录） */
+app.get('/api/agents/:id/usage', (c) => {
+  const id = c.req.param('id');
+  if (!getAgent(id)) return c.json({ error: 'agent not found' }, 404);
+  const days = Math.min(365, Math.max(1, Number(c.req.query('days') ?? 30) || 30));
+  const report = buildAgentUsage(id, days, c.req.header('x-sbot-user') ?? '');
   if (!report) return c.json({ error: 'agent not found' }, 404);
   return c.json({ data: report });
 });
@@ -5252,7 +5324,7 @@ const TASK_CHAIN_PROMPT = `你是 S-BOT 的工作助手兼陪伴伙伴。先判�
 - 每个步骤都要具体可执行：title 不超过 20 字；description 写清楚目标、关键动作和验收标准，不超过 200 字。
 - priority 只能是 high / mid / low。
 
-【C. 工作台配置】用户明确要配置 S-BOT 主题/配色、RAGFlow/知识库、服务器/SSH、Mattermost、模型服务、Seafile 同步、GitLab、JMeter、浏览器工具或 Office 工具 → kind="workbench"，actionId 只能是 "theme.configure" / "ragflow.configure" / "server.connect" / "mattermost.configure" / "model.configure" / "seafile.configure" / "gitlab.configure" / "jmeter.configure" / "browser.configure" / "office.configure"，reply 用一句话说明会打开对应的配置卡片。其他任务或闲聊不要输出 workbench。
+【C. 工作台配置】用户明确要配置 S-BOT 主题/配色、RAGFlow/知识库、服务器/SSH、Mattermost、模型服务、Seafile 同步、GitLab、JMeter、浏览器工具或 Office 工具，或者要**通过 Mattermost 给某人发消息/传话** → kind="workbench"，actionId 只能是 "theme.configure" / "ragflow.configure" / "server.connect" / "mattermost.configure" / "mattermost.send" / "model.configure" / "seafile.configure" / "gitlab.configure" / "jmeter.configure" / "browser.configure" / "office.configure"，reply 用一句话说明会打开对应的配置卡片。其他任务或闲聊不要输出 workbench。
 
 用户称呼：{USER}
 当前时间：{TIME}
@@ -5263,7 +5335,7 @@ const TASK_CHAIN_PROMPT = `你是 S-BOT 的工作助手兼陪伴伙伴。先判�
 只输出 JSON，不要输出其他文字：
 闲聊：{"kind":"chat","reply":"自然、温暖、有延展的中文回复（约150-300字）","suggestions":["可点击气泡1","可点击气泡2"]}
 任务：{"kind":"chain","title":"任务链标题（15字内）","summary":"一句话说明整体推进思路","steps":[{"title":"步骤标题","description":"具体要做什么","priority":"mid","need":"所需能力/岗位（10字内）"}]}
-工作台：{"kind":"workbench","actionId":"theme.configure|ragflow.configure|server.connect|mattermost.configure|model.configure|seafile.configure|gitlab.configure|jmeter.configure|browser.configure|office.configure","reply":"一句话说明"}`;
+工作台：{"kind":"workbench","actionId":"theme.configure|ragflow.configure|server.connect|mattermost.configure|mattermost.send|model.configure|seafile.configure|gitlab.configure|jmeter.configure|browser.configure|office.configure","reply":"一句话说明"}`;
 
 const ASSIGN_AGENT_PROMPT = `你是 S-BOT 的任务指派专家。请为下面每个任务步骤，从可用智能体名单中选出最匹配的一个智能体（只能使用名单里的 id；没有合适人选就留空字符串，不要硬凑）。
 
@@ -5908,6 +5980,7 @@ type HomeActionKind =
   | 'ragflow.configure'
   | 'server.connect'
   | 'mattermost.configure'
+  | 'mattermost.send'
   | 'model.configure'
   | 'seafile.configure'
   | 'gitlab.configure'
@@ -5975,6 +6048,9 @@ function createHomeActionSession(actionId: HomeActionKind): HomeActionSession {
     values.mattermostClientId = s.mattermostClientId || '';
     values.mattermostClientSecret = s.mattermostClientSecret || '';
     values.mattermostBridgeEnabled = s.mattermostBridgeEnabled ? '1' : '0';
+  } else if (actionId === 'mattermost.send') {
+    values.recipient = '';
+    values.message = '';
   } else if (actionId === 'model.configure') {
     values.name = '';
     values.baseUrl = '';
@@ -6049,6 +6125,12 @@ function homeActionFields(session: HomeActionSession): HomeActionFieldView[] {
         key: 'mattermostBridgeEnabled', label: '私聊/频道同步桥接', type: 'select', value: v.mattermostBridgeEnabled ?? '0',
         options: [{ value: '1', label: '开启桥接' }, { value: '0', label: '关闭桥接' }],
       },
+    ];
+  }
+  if (session.actionId === 'mattermost.send') {
+    return [
+      { key: 'recipient', label: '接收人（Mattermost 用户名）', type: 'text', placeholder: '例如 sdt-ai', value: v.recipient ?? '', required: true },
+      { key: 'message', label: '消息内容', type: 'textarea', placeholder: '要发送给 TA 的内容', value: v.message ?? '', required: true },
     ];
   }
   if (session.actionId === 'model.configure') {
@@ -6129,6 +6211,7 @@ const HOME_ACTION_META: Record<HomeActionKind, { title: string; intro: string; s
   'ragflow.configure': { title: '配置 RAGFlow', intro: '我来帮你配置 RAGFlow，确认下面的地址和 API Key 后保存并测试连接。', submitLabel: '保存并测试连接' },
   'server.connect': { title: '连接服务器', intro: '我来帮你连接服务器，填写下面的信息后我会自动测试连接，并生成、安装智能体免密密钥。', submitLabel: '测试连接并生成密钥' },
   'mattermost.configure': { title: '配置 Mattermost', intro: '我来帮你配置 Mattermost，确认地址、Token 和 OAuth 信息后保存并测试连接。', submitLabel: '保存并测试连接' },
+  'mattermost.send': { title: '发 Mattermost 消息', intro: '我来帮你通过 Mattermost 发私信，确认接收人和消息内容后发送。', submitLabel: '发送 Mattermost 消息' },
   'model.configure': { title: '添加模型服务', intro: '我来帮你添加模型服务，填写名称、Base URL、模型名和 API Key。', submitLabel: '添加模型服务' },
   'seafile.configure': { title: '配置 Seafile 同步', intro: '我来帮你配置 Seafile 到 RAGFlow 的同步，填写地址、账号和同步间隔。', submitLabel: '保存并测试连接' },
   'gitlab.configure': { title: '配置 GitLab', intro: '我来帮你配置 GitLab，填写地址和 Access Token 后保存并测试连接。', submitLabel: '保存并测试连接' },
@@ -6165,6 +6248,8 @@ function homeActionView(session: HomeActionSession): Record<string, unknown> {
       ? { name: v.name ?? '', host: v.host ?? '', port: v.port ?? '22', username: v.username ?? 'root' }
       : session.actionId === 'mattermost.configure'
         ? { mattermostUrl: v.mattermostUrl ?? '', mattermostClientId: v.mattermostClientId ?? '', mattermostBridgeEnabled: v.mattermostBridgeEnabled ?? '0' }
+        : session.actionId === 'mattermost.send'
+          ? { recipient: v.recipient ?? '', message: v.message ?? '' }
         : session.actionId === 'model.configure'
           ? { name: v.name ?? '', baseUrl: v.baseUrl ?? '', model: v.model ?? '', setDefault: v.setDefault ?? '1' }
           : session.actionId === 'seafile.configure'
@@ -6195,9 +6280,31 @@ function homeActionView(session: HomeActionSession): Record<string, unknown> {
   };
 }
 
+function parseMattermostSendText(text: string): { recipient: string; message: string } | null {
+  const t = String(text ?? '').trim();
+  if (!t) return null;
+  if (!/(发(?:个|送)?(?:消息|私信|私聊)|传话|带句话|捎句话|说一声|留言|通知|告诉|私聊)/.test(t)) return null;
+  const ascii = t.match(/(?:给|向|帮我和|帮我给|帮我联系|联系|通知|私聊|告诉)\s*@?([A-Za-z0-9_.-]{2,40})/);
+  const cn = t.match(/(?:给|向|通知|联系|私聊|告诉)\s*@?([\u4e00-\u9fa5]{1,8}?)(?=\s*(?:发(?:个|送)?(?:消息|私信|私聊)|传话|带句话|捎句话|说一声|说|讲|通知))/);
+  const nameMatch = ascii || cn;
+  if (!nameMatch || nameMatch.index === undefined) return null;
+  const recipient = nameMatch[1]!;
+  const afterName = t.slice(nameMatch.index + nameMatch[0].length);
+  let message = '';
+  const contentMatch = afterName.trim().match(/^(?:发(?:个|送)?(?:消息|私信|私聊)?|传话|带句话|捎句话|说一声|留言|说|讲|告诉(?:他|她|TA)?)\s*(?:[：:，,]\s*|(?:说|讲|内容是|内容为)[：:，,\s]*)?([\s\S]*)$/);
+  if (contentMatch) message = contentMatch[1]!.trim().replace(/^[：:，,\s]+/, '');
+  if (!message) {
+    const m = t.match(/[：:，,]\s*(.+)$/);
+    if (m) message = m[1]!.trim();
+  }
+  message = message.replace(/^(?:说|讲|内容是|内容为)[：:，,\s]*/, '').trim();
+  return { recipient, message };
+}
+
 function detectHomeActionKind(prompt: string): HomeActionKind | null {
   const p = String(prompt ?? '').trim();
   if (!p) return null;
+  if (parseMattermostSendText(p)) return 'mattermost.send';
   if (/(主题|配色|深色模式|浅色模式|暗色模式)/.test(p) && /(配置|设置|切换|改|换|调整|选|用)/.test(p)) return 'theme.configure';
   if (/ragflow/i.test(p) && /(配置|配一下|设置|连接|地址|key|密钥|知识库|接入|绑定)/i.test(p)) return 'ragflow.configure';
   if (/(服务器|ssh)/i.test(p) && /(连接|添加|配置|配一下|新建|接入|维护|密钥|生成)/i.test(p)) return 'server.connect';
@@ -6236,6 +6343,18 @@ function applyHomeActionText(session: HomeActionSession, text: string) {
     if (url) session.values.ragflowBaseUrl = url;
     const key = extractActionSecret(t);
     if (key) session.values.ragflowApiKey = key;
+    return;
+  }
+  if (session.actionId === 'mattermost.send') {
+    const parsed = parseMattermostSendText(t);
+    if (parsed) {
+      if (parsed.recipient) session.values.recipient = parsed.recipient;
+      if (parsed.message) session.values.message = parsed.message;
+    } else if (session.values.recipient.trim() && !session.values.message.trim()) {
+      session.values.message = t;
+    } else if (!session.values.recipient.trim() && session.values.message.trim()) {
+      session.values.recipient = t.replace(/^@/, '').trim();
+    }
     return;
   }
   if (session.actionId === 'mattermost.configure') {
@@ -6348,6 +6467,7 @@ function isHomeActionReady(session: HomeActionSession): boolean {
     case 'ragflow.configure': return !!v.ragflowBaseUrl && !!v.ragflowApiKey;
     case 'server.connect': return !!v.host && !!(v.password || v.keyContent);
     case 'mattermost.configure': return !!v.mattermostUrl;
+    case 'mattermost.send': return !!(v.recipient && v.message);
     case 'model.configure': return !!(v.name && v.baseUrl && v.model);
     case 'seafile.configure': return !!(v.seafileUrl && v.seafileUsername && v.seafilePassword);
     case 'gitlab.configure': return !!(v.gitlabBaseUrl && v.gitlabToken);
@@ -6400,6 +6520,49 @@ async function executeHomeActionSession(session: HomeActionSession): Promise<voi
       session.status = 'error';
       session.error = `连接成功，但读取知识库列表失败：${String((e as Error)?.message ?? e)}`;
     }
+    return;
+  }
+
+  if (session.actionId === 'mattermost.send') {
+    const recipientRaw = String(session.values.recipient ?? '').trim().replace(/^@/, '');
+    const message = String(session.values.message ?? '').trim();
+    if (!recipientRaw) { session.status = 'error'; session.error = '请填写接收人 Mattermost 用户名'; return; }
+    if (!message) { session.status = 'error'; session.error = '请填写要发送的消息内容'; return; }
+    let recipient = recipientRaw;
+    let result = await sendMattermostDm(recipient, message);
+    if (!result.ok) {
+      try {
+        const users = await listMattermostUsers(recipientRaw, 30);
+        const hit = users.find((u) => u.username.toLowerCase() === recipientRaw.toLowerCase())
+          || users.find((u) => (u.name || '').trim() === recipientRaw)
+          || users.find((u) => (u.name || '').includes(recipientRaw));
+        if (hit && hit.username.toLowerCase() !== recipientRaw.toLowerCase()) {
+          recipient = hit.username;
+          result = await sendMattermostDm(recipient, message);
+        }
+      } catch { /* 保留原始错误 */ }
+    }
+    if (!result.ok) {
+      session.status = 'error';
+      const configured = (await getMattermostStatus()).configured;
+      session.error = configured
+        ? String(result.error || '未知错误')
+        : `${result.error || '未知错误'}（如未配置真实 Mattermost，请先到「设置 → Mattermost」填写地址和 Token）`;
+      return;
+    }
+    const u = result.user;
+    session.status = 'completed';
+    session.error = '';
+    session.result = {
+      summary: result.mock
+        ? `已在模拟 Mattermost 中发送给 @${u?.username || recipient}：${message}`
+        : `已通过 Mattermost 发送给 @${u?.username || recipient}${u?.name ? `（${u.name}）` : ''}：${message}`,
+      recipient: u?.username || recipient,
+      recipientName: u?.name || '',
+      message,
+      mock: !!result.mock,
+      postId: result.postId || '',
+    };
     return;
   }
 
@@ -6742,6 +6905,9 @@ app.post('/api/task-chains', async (c) => {
   if (detectedAction) {
     const session = createHomeActionSession(detectedAction);
     applyHomeActionText(session, prompt);
+    if (detectedAction === 'mattermost.send' && session.values.recipient && session.values.message) {
+      await executeHomeActionSession(session);
+    }
     return c.json({ data: homeActionView(session) });
   }
 
@@ -8693,6 +8859,26 @@ function buildOpencodePrompt(
     ].join('\n')
     : '';
 
+  const settings = getSettings();
+  const penpotReady = settings.penpotEnabled && !!settings.penpotMcpKey;
+  const penpotDesignIntent = /(设计|画|制作|创建|新建|生成).{0,12}(页面|界面|原型|设计稿|稿)/.test(text);
+  const penpotReviewIntent = !penpotDesignIntent && /(评审|走查|审查|检查.{0,8}(设计|页面|稿|规范|UI|界面)|review)/i.test(text);
+  const penpotSection = penpotReady
+    ? [
+      '【Penpot 设计（MCP）】',
+      '已连接 Penpot MCP，可用工具通常包括 high_level_overview / penpot_api_info / execute_code / export_shape（实际工具名以当前工具列表为准，可能带 penpot_ 前缀）。',
+      ...(penpotReviewIntent ? [
+        '⚠️ 本次请求包含设计评审意图：评审任务强制只读。禁止对 Penpot 设计文件执行任何写入、创建、删除、移动、重命名、改样式或应用变更操作。',
+      ] : []),
+      '规则：',
+      '1. 评审页面（强制只读）：只读取和分析设计文件，禁止调用任何会修改设计文件的 API。优先用 high_level_overview、penpot_api_info、export_shape；如果必须用 execute_code 读取页面细节，也只能执行纯查询代码，绝对不能写入或修改任何对象。输出结构化评审报告（问题、严重程度、定位、依据、修改建议），不要声称已经修改过设计文件。',
+      '2. 设计页面 / 生成页面：可以直接写入，但先读取现有组件、颜色、字体、间距 token 和页面结构，优先复用已有组件与 token；大规模修改、删除、重排前先向用户说明并确认；分小步创建，完成后概述改动并尽量导出预览图确认。',
+      '3. 设计稿转代码：支持 Vue2、Vue3、React。先确认目标项目和框架/样式方案（用户未指定则先问）；Vue2 优先 Options API + 项目现有样式方案，Vue3 可用 Composition API / <script setup>，React 用函数组件 + Hooks，并跟随项目是否使用 TypeScript、Tailwind 或 CSS Modules。读取页面结构、文本、组件和 token，导出所需图标/图片；按目标项目已有规范生成组件与样式；写入工作区后尽量运行构建、类型检查或测试。',
+      '4. 设计稿转代码的视觉验证：如果当前工具里有 Playwright / 浏览器工具（browser_navigate、browser_resize、browser_take_screenshot 等），启动生成的页面并用与设计稿一致的视口截图，再与 Penpot 的 export_shape 设计图对比，优先修正布局、颜色、字体、间距差异，修正后重新截图确认；如果没有浏览器工具或模型不支持看图，至少完成构建、类型检查或测试，并明确说明未做截图对比。不要把 Playwright 当作 Penpot 的连接通道，浏览器只用于预览和对比生成的页面。',
+      '4. 如果 Penpot MCP 工具报未连接、会话失效或无权限，明确告诉用户检查 Penpot 文件是否已打开并连接 MCP，不要假装操作成功。',
+    ].join('\n')
+    : '';
+
   const kbList = (agent.kbIds ?? []).map((id) => {
     const name = kbNameOf(id);
     return name ? `${name}（id: ${id}）` : id;
@@ -8711,6 +8897,7 @@ function buildOpencodePrompt(
     ...(memory ? ['', memory] : []),
     ...(servers ? ['', servers] : []),
     ...(browserSection ? ['', browserSection] : []),
+    ...(penpotSection ? ['', penpotSection] : []),
     ...(kbSection ? ['', kbSection] : []),
     ...(referral ? ['', referral] : []),
     ...(handoffRule ? ['', handoffRule] : []),
@@ -11384,6 +11571,14 @@ app.post('/api/runs/:runId/reply', async (c) => {
 const port = Number(process.env.PORT ?? 8787);
 setLanPort(port);
 setLanPaused(getSettings().presenceOffline);
+
+// 启动时补齐历史效能优化记录：prompt 已写入优化约束但版本号 / 版本历史缺失的智能体
+try {
+  const repaired = repairEfficiencyVersions();
+  if (repaired.repaired > 0) console.log(`[s-bot] 已补齐 ${repaired.repaired} 个智能体的效能优化版本记录`);
+} catch (e) {
+  console.warn(`[s-bot] 补齐效能优化版本记录失败：${String((e as Error)?.message ?? e)}`);
+}
 
 // 技术组件中心上报：默认每 10 秒一次
 startReporter();

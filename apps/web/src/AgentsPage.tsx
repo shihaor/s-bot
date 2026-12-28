@@ -5,6 +5,7 @@ import AgentCoach from './AgentCoach';
 import { AgentManifestDialog } from './AgentManifestDialog';
 import { AgentMemoryDialog } from './AgentMemoryDialog';
 import { AgentDiagnosisDialog } from './AgentDiagnosisDialog';
+import { AgentUsageDrawer } from './AgentUsageDrawer';
 
 const COLORS = ['#5B8CFF', '#3DDC97', '#F5A524', '#C77DFF', '#FF7A9C', '#37C3D6', '#A0E85C', '#FF9F5A'];
 
@@ -71,6 +72,7 @@ interface Props {
 export default function AgentsPage({ agents, models, kbs, userId, onOpen, onCreate, onImportPack, onCreateBatch, onUpdate, onDelete, onDuplicate, onConfirm, onToast }: Props) {
   const [form, setForm] = useState<FormState | null>(null);
   const [manifestFor, setManifestFor] = useState<Agent | null>(null);
+  const [usageFor, setUsageFor] = useState<Agent | null>(null);
   const [memoryFor, setMemoryFor] = useState<Agent | null>(null);
   const [diagnosisFor, setDiagnosisFor] = useState<Agent | null>(null);
   const [busy, setBusy] = useState(false);
@@ -81,6 +83,8 @@ export default function AgentsPage({ agents, models, kbs, userId, onOpen, onCrea
   const [groupFilter, setGroupFilter] = useState('');
   const [tagFilter, setTagFilter] = useState('');
 
+  const manifestAgent = manifestFor ? (agents.find((a) => a.id === manifestFor.id) ?? manifestFor) : null;
+  const usageAgent = usageFor ? (agents.find((a) => a.id === usageFor.id) ?? usageFor) : null;
   const groups = Array.from(new Set(agents.map((a) => a.group ?? '').filter(Boolean)));
   const allTags = Array.from(new Set(agents.flatMap((a) => a.tags ?? [])));
   const visibleAgents = agents.filter((a) => {
@@ -311,7 +315,7 @@ export default function AgentsPage({ agents, models, kbs, userId, onOpen, onCrea
 
       <div className="agent-grid">
         {visibleAgents.map((a) => (
-          <div key={a.id} className="card" onClick={() => onOpen(a.id)}>
+          <div key={a.id} className="card" title="点击查看智能体使用情况" onClick={() => setUsageFor(a)}>
             <div className="card-actions" onClick={(e) => e.stopPropagation()}>
               <button className="mini" title="发起会话" onClick={() => onOpen(a.id)}>
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M21 11.5a8.38 8.38 0 0 1-8.5 8.5 8.5 8.5 0 0 1-3.8-.9L3 21l1.9-5.7a8.5 8.5 0 1 1 16.1-3.8z" /></svg>
@@ -342,7 +346,7 @@ export default function AgentsPage({ agents, models, kbs, userId, onOpen, onCrea
               {a.skills.slice(0, 3).map((s) => <span key={s} className="skill-tag">{s}</span>)}
               {a.kbIds.length > 0 && <span className="kb-tag">{a.kbIds.length} 个知识库</span>}
               {String(a.systemPrompt ?? '').includes('sbot:efficiency-optimizations') && (
-                <span className="kb-tag" title="已采纳效能中心优化建议，写入系统提示词与结构化定义，可在编辑中查看">效能优化已应用</span>
+                <span className="kb-tag" title={`已采纳效能中心优化建议并写入系统提示词与结构化定义（当前版本 v${a.version ?? '1.0.0'}），可点「结构化定义 / 版本」查看完整内容与历史版本`}>效能优化已应用</span>
               )}
             </div>
             <div className="card-foot">
@@ -484,12 +488,25 @@ export default function AgentsPage({ agents, models, kbs, userId, onOpen, onCrea
         </div>
       )}
 
-      {manifestFor && (
+      {manifestAgent && (
         <AgentManifestDialog
-          agent={manifestFor}
+          key={`${manifestAgent.id}:${manifestAgent.version ?? ''}`}
+          agent={manifestAgent}
           onClose={() => setManifestFor(null)}
           onSaved={() => { /* 服务端广播 agents 更新，列表会自动刷新 */ }}
           onToast={onToast ?? (() => { /* ignore */ })}
+        />
+      )}
+
+      {usageAgent && (
+        <AgentUsageDrawer
+          key={usageAgent.id}
+          agent={usageAgent}
+          onClose={() => setUsageFor(null)}
+          onOpenChat={(id) => { setUsageFor(null); onOpen(id); }}
+          onEdit={(a) => { setUsageFor(null); edit(a); }}
+          onVersions={(a) => { setUsageFor(null); setManifestFor(a); }}
+          onDiagnose={(a) => { setUsageFor(null); setDiagnosisFor(a); }}
         />
       )}
 

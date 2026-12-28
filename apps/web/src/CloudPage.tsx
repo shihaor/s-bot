@@ -9,6 +9,7 @@ import {
   type CloudTerminal,
   type CloudTerminalView,
 } from './api';
+import { EfficiencyShareCard, normalizeEfficiencyCard } from './EfficiencyShareCard';
 
 interface Props {
   onToast: (msg: string) => void;
@@ -77,6 +78,8 @@ export default function CloudPage({ onToast, onSynced }: Props) {
   }, [terminals, query]);
 
   const selected = terminals.find((t) => t.id === selectedId) ?? view?.terminal ?? null;
+  const detailAgent = detailAsset?.kind === 'agent' ? detailAsset.data as CloudSharedAgent : null;
+  const detailEfficiency = detailAgent ? normalizeEfficiencyCard(detailAgent.efficiency) : null;
 
   async function doSyncSkill(s: CloudSharedSkill) {
     if (!selectedId) return;
@@ -256,16 +259,20 @@ export default function CloudPage({ onToast, onSynced }: Props) {
               </p>
             </div>
             <div className="sheet-body cloud-asset-body">
-              {detailAsset.kind === 'agent' && (
+              {detailAsset.kind === 'agent' && detailAgent && (
                 <>
-                  {(detailAsset.data as CloudSharedAgent).description && (
-                    <p className="cloud-asset-note">{(detailAsset.data as CloudSharedAgent).description}</p>
+                  <h4>效能评分 <span className="cloud-eff-sub">来自对方终端最近上报</span></h4>
+                  {detailEfficiency
+                    ? <div className="cloud-eff-block"><EfficiencyShareCard agent={detailEfficiency} /></div>
+                    : <p className="cloud-asset-note cloud-eff-empty">该智能体尚未上报效能评分；对方在效能中心生成评分并上报后，这里会自动显示分享卡片。</p>}
+                  {detailAgent.description && (
+                    <p className="cloud-asset-note">{detailAgent.description}</p>
                   )}
                   <h4>系统提示词</h4>
-                  <pre>{(detailAsset.data as CloudSharedAgent).systemPrompt || '（对方没有共享系统提示词）'}</pre>
+                  <pre>{detailAgent.systemPrompt || '（对方没有共享系统提示词）'}</pre>
                   <h4>关联技能</h4>
                   <p className="cloud-asset-note">
-                    {((detailAsset.data as CloudSharedAgent).skills ?? []).join('、') || '无'}
+                    {(detailAgent.skills ?? []).join('、') || '无'}
                   </p>
                 </>
               )}

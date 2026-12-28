@@ -106,7 +106,7 @@ import {
 import { droppedPath, hasFileDrag, hasMemberDrag, isDirectoryDrag, readFileDrag, readMemberDrag, setFileDrag, setMemberDrag, type MemberPayload } from './drag';
 import { matchCopied } from './clip';
 import Home, { type ChainAgentDraft, type HomeChainStepView, type HomeChainView, type HomeCompanionMessage, type HomeSession } from './Home';
-import { setThemeMode } from './theme';
+import { getThemeMode, onThemeChange, setThemeMode, type ThemeMode } from './theme';
 import Intro from './Intro';
 import AgentsPage from './AgentsPage';
 import SkillsPage from './SkillsPage';
@@ -1110,6 +1110,14 @@ export default function App() {
   const [versionOpen, setVersionOpen] = useState(false);
   const [appVersion, setAppVersion] = useState('');
   const [appChangelog, setAppChangelog] = useState('');
+  const [themeMode, setThemeModeState] = useState<ThemeMode>(() => getThemeMode());
+  useEffect(() => onThemeChange(setThemeModeState), []);
+  function cycleThemeMode() {
+    const order: ThemeMode[] = ['dark', 'light', 'system'];
+    const next = order[(order.indexOf(getThemeMode()) + 1) % order.length] ?? 'dark';
+    setThemeMode(next);
+    showToast(`已切换为${next === 'dark' ? '深色' : next === 'light' ? '浅色' : '跟随系统'}主题`);
+  }
   const updateCheckAtRef = useRef(0);
   /** 消息级人工反馈（采纳/未采纳），用于智能体效能诊断 */
   const [msgFeedback, setMsgFeedback] = useState<Record<string, 'adopt' | 'reject'>>({});
@@ -5715,6 +5723,15 @@ export default function App() {
           </button>
         </div>
         <div className="title-actions" style={{ marginRight: isElectron ? 140 : 0 }}>
+          <button
+            className="theme-btn"
+            title={`当前：${themeMode === 'dark' ? '深色主题' : themeMode === 'light' ? '浅色主题' : '跟随系统'}；点击切换（深色 → 浅色 → 跟随系统）`}
+            aria-label="切换主题"
+            onClick={cycleThemeMode}
+          >
+            <span className="theme-btn-icon">{themeMode === 'dark' ? '☾' : themeMode === 'light' ? '☀' : '◐'}</span>
+            <span className="theme-btn-label">{themeMode === 'dark' ? '深色' : themeMode === 'light' ? '浅色' : '跟随'}</span>
+          </button>
           {updateInfo?.hasUpdate && (
             <button
               className={`update-btn ${updateInfo.belowMin ? 'urgent' : ''}`}

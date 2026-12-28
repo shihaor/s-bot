@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { ModelInfo } from '@sbot/shared';
-import { getThemeMode, setThemeMode, type ThemeMode } from './theme';
+import { getThemeMode, onThemeChange, setThemeMode, type ThemeMode } from './theme';
 import {
   createModel,
   deleteModel,
@@ -48,6 +48,8 @@ import {
   patchSettings,
   checkJmeterConfig,
   type JmeterCheckResult,
+  testPenpotConfig,
+  type PenpotTestResult,
   reportToCenterNow,
   saveEnabledKbs,
   setDefaultModel,
@@ -180,6 +182,7 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
   const [ocModelsOpen, setOcModelsOpen] = useState(false);
   const [ocPicked, setOcPicked] = useState<Set<string>>(new Set());
   const [theme, setTheme] = useState<ThemeMode>(getThemeMode());
+  useEffect(() => onThemeChange(setTheme), []);
   const [mmUrl, setMmUrl] = useState('');
   const [mmToken, setMmToken] = useState('');
   const [mmClientId, setMmClientId] = useState('');
@@ -229,6 +232,13 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
   const [jmeterJavaHome, setJmeterJavaHome] = useState('');
   const [jmeterBusy, setJmeterBusy] = useState(false);
   const [jmeterCheck, setJmeterCheck] = useState<JmeterCheckResult | null>(null);
+  /* ---- Penpot 设计 MCP ---- */
+  const [penpotEnabled, setPenpotEnabled] = useState(false);
+  const [penpotUrl, setPenpotUrl] = useState('http://10.200.26.183:9001/');
+  const [penpotKey, setPenpotKey] = useState('');
+  const [penpotKeySet, setPenpotKeySet] = useState(false);
+  const [penpotBusy, setPenpotBusy] = useState(false);
+  const [penpotTest, setPenpotTest] = useState<PenpotTestResult | null>(null);
   /* ---- 模型服务并发与路由 ---- */
   const [modelMaxConc, setModelMaxConc] = useState('4');
   const [modelPerConc, setModelPerConc] = useState('2');
@@ -259,6 +269,10 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
     void sbot.getAutoLaunch()
       .then((st: { supported: boolean; enabled: boolean; dev?: boolean; error?: string }) => setAutoLaunch(st))
       .catch(() => setAutoLaunch({ supported: true, enabled: false, error: '读取开机自启状态失败' }));
+    const off = sbot.onAutoLaunchChanged?.((st: { supported: boolean; enabled: boolean; dev?: boolean; error?: string }) => {
+      setAutoLaunch(st);
+    });
+    return () => { off?.(); };
   }, []);
 
   async function toggleAutoLaunch() {
@@ -451,6 +465,9 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
       setJmeterEnabled(s.jmeterEnabled === true);
       setJmeterPath(s.jmeterPath ?? '');
       setJmeterJavaHome(s.jmeterJavaHome ?? '');
+      setPenpotEnabled(s.penpotEnabled === true);
+      setPenpotUrl(s.penpotUrl || 'http://10.200.26.183:9001/');
+      setPenpotKeySet(s.penpotMcpKeySet === true);
       setModelMaxConc(String(s.modelMaxConcurrency ?? 4));
       setModelPerConc(String(s.modelPerModelConcurrency ?? 2));
       setOcStatus(oc);
@@ -498,6 +515,40 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
       onToast(String(e));
     } finally {
       setJmeterBusy(false);
+    }
+  }
+
+  async function savePenpot(testAfter = false) {
+    if (penpotBusy) return;
+    const key = penpotKey.trim();
+    if (penpotEnabled && !penpotKeySet && !key) {
+      onToast('请先填写 Penpot MCP Key');
+      return;
+    }
+    setPenpotBusy(true);
+    try {
+      const patch: Partial<AppSettingsData> = {
+        penpotEnabled,
+        penpotUrl: penpotUrl.trim() || 'http://10.200.26.183:9001/',
+      };
+      if (key) patch.penpotMcpKey = key;
+      const saved = await patchSettings(patch);
+      setPenpotKey('');
+      setPenpotKeySet(saved.penpotMcpKeySet === true);
+      setPenpotUrl(saved.penpotUrl || 'http://10.200.26.183:9001/');
+      if (!testAfter) {
+        onToast(penpotEnabled ? '已保存 Penpot MCP 配置，执行引擎正在重启' : '已关闭 Penpot MCP');
+        return;
+      }
+      const r = await testPenpotConfig(saved.penpotUrl || penpotUrl.trim(), key);
+      setPenpotTest(r);
+      onToast(r.ok ? `Penpot MCP 连接成功：发现 ${r.toolCount} 个工具` : `Penpot MCP 测试失败：${r.error || '未知错误'}`);
+    } catch (e) {
+      const msg = String((e as Error)?.message ?? e);
+      setPenpotTest({ ok: false, error: msg });
+      onToast(msg);
+    } finally {
+      setPenpotBusy(false);
     }
   }
 
@@ -2131,6 +2182,69 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
         {sbotStatus?.lastError && (
           <p className="sub" style={{ margin: '8px 0 0', color: 'var(--warn)' }}>{sbotStatus.lastError}</p>
         )}
+      </div>
+
+      <div className="set-card" data-tour="settings-penpot">
+        <div className="card-head">
+          <div>
+            <h3>设计（Penpot MCP）</h3>
+            <p className="sub" style={{ marginBottom: 0 }}>
+              连接 Penpot 后，可在聊天或智能体里直接设计页面、只读评审页面、把设计稿转为 Vue2 / Vue3 / React 代码。评审强制只读；设计生成可直接写入设计文件。
+            </p>
+          </div>
+          <b className={penpotEnabled && penpotKeySet ? 'ok-text' : 'warn-text'}>
+            {penpotEnabled ? (penpotKeySet ? '● 已启用' : '● 待填 Key') : '● 未启用'}
+          </b>
+        </div>
+        <div className="field" style={{ marginTop: 12 }}>
+          <span>Penpot 地址</span>
+          <input
+            className="input"
+            value={penpotUrl}
+            onChange={(e) => setPenpotUrl(e.target.value)}
+            placeholder="http://10.200.26.183:9001/"
+          />
+        </div>
+        <div className="field">
+          <span>MCP Key（在 Penpot「账号 → 集成 → MCP Server」生成）</span>
+          <input
+            className="input"
+            type="password"
+            value={penpotKey}
+            onChange={(e) => setPenpotKey(e.target.value)}
+            placeholder={penpotKeySet ? '已保存（不回显）；留空保持不变，输入新 Key 可替换' : '粘贴 Penpot MCP Key'}
+            autoComplete="off"
+          />
+        </div>
+        <div className="settings-actions" style={{ marginTop: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+          <label style={{ display: 'inline-flex', alignItems: 'center', gap: 8, fontSize: 12, color: 'var(--text-dim)', marginRight: 'auto', cursor: 'pointer', whiteSpace: 'nowrap' }}>
+            <span className={`sw ${penpotEnabled ? 'on' : ''}`} onClick={() => setPenpotEnabled((v) => !v)} />
+            启用 Penpot MCP
+          </label>
+          <button className="btn" style={{ whiteSpace: 'nowrap' }} disabled={penpotBusy} onClick={() => void savePenpot(false)}>
+            {penpotBusy ? '处理中…' : '保存'}
+          </button>
+          <button className="btn primary" style={{ whiteSpace: 'nowrap' }} disabled={penpotBusy} onClick={() => void savePenpot(true)}>
+            {penpotBusy ? '测试中…' : '保存并测试连接'}
+          </button>
+        </div>
+        {penpotTest && (
+          <p
+            className="sub"
+            style={{
+              margin: '8px 0 0',
+              color: penpotTest.ok ? 'var(--success, #3ddc97)' : 'var(--warn)',
+              wordBreak: 'break-word',
+            }}
+          >
+            {penpotTest.ok
+              ? `连接成功：发现 ${penpotTest.toolCount ?? 0} 个 MCP 工具${(penpotTest.tools ?? []).length ? `（${(penpotTest.tools ?? []).slice(0, 8).join('、')}${(penpotTest.tools ?? []).length > 8 ? ' 等' : ''}）` : ''}${penpotTest.serverInfo?.name ? ` · ${penpotTest.serverInfo.name}${penpotTest.serverInfo.version ? ` ${penpotTest.serverInfo.version}` : ''}` : ''}`
+              : `连接失败：${penpotTest.error || '未知错误'}`}
+          </p>
+        )}
+        <p className="sub" style={{ margin: '8px 0 0', wordBreak: 'break-word' }}>
+          MCP 入口：{(penpotUrl.trim() || 'http://10.200.26.183:9001').replace(/\/+$/, '')}/mcp/stream；Key 仅保存在本机并加密，界面不回显。测试只读取 MCP 工具列表，不会修改任何设计文件。
+        </p>
       </div>
 
       <div className="set-card" data-tour="settings-jmeter">

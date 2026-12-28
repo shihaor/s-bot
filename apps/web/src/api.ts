@@ -1233,6 +1233,70 @@ export async function fetchAgentDiagnosis(id: string, days = 30): Promise<AgentD
   return r.data;
 }
 
+export interface AgentUsageUser {
+  id: string;
+  name: string;
+  role: string;
+  color: string;
+  initial: string;
+  isLocal: boolean;
+  messages: number;
+  lastAt: number;
+}
+
+export interface AgentUsageTrendPoint {
+  date: string;
+  label: string;
+  questions: number;
+  replies: number;
+  tasks: number;
+}
+
+export interface AgentUsageRecentItem {
+  id: string;
+  kind: 'conversation' | 'task';
+  title: string;
+  conversationId?: string;
+  conversationType?: string;
+  actorName?: string;
+  summary?: string;
+  status?: string;
+  at: number;
+}
+
+export interface AgentUsageReport {
+  agentId: string;
+  rangeDays: number;
+  since: number;
+  generatedAt: number;
+  users: {
+    total: number;
+    local: number;
+    colleagues: number;
+    list: AgentUsageUser[];
+  };
+  questions: number;
+  replies: number;
+  errorReplies: number;
+  conversations: number;
+  tasks: {
+    total: number;
+    done: number;
+    canceled: number;
+    open: number;
+    overdue: number;
+    completionRate: number | null;
+  };
+  lastUsedAt: number;
+  trend: AgentUsageTrendPoint[];
+  recent: AgentUsageRecentItem[];
+}
+
+export async function fetchAgentUsage(id: string, days = 30): Promise<AgentUsageReport> {
+  const r = await getJson<{ data: AgentUsageReport }>(`/api/agents/${encodeURIComponent(id)}/usage?days=${encodeURIComponent(String(days))}`);
+  return r.data;
+}
+
 export async function submitAgentFeedback(agentId: string, input: {
   rating: 'adopt' | 'reject' | 'rework';
   note?: string;
@@ -1473,7 +1537,7 @@ export interface HomeActionField {
 export interface HomeActionView {
   kind: 'workbench';
   id: string;
-  actionId: 'theme.configure' | 'ragflow.configure' | 'server.connect' | 'mattermost.configure' | 'model.configure' | 'seafile.configure' | 'gitlab.configure' | 'jmeter.configure' | 'browser.configure' | 'office.configure';
+  actionId: 'theme.configure' | 'ragflow.configure' | 'server.connect' | 'mattermost.configure' | 'mattermost.send' | 'model.configure' | 'seafile.configure' | 'gitlab.configure' | 'jmeter.configure' | 'browser.configure' | 'office.configure';
   title: string;
   reply: string;
   submitLabel?: string;
@@ -2278,6 +2342,9 @@ export interface EfficiencyAgentDetail extends EfficiencyAgentSummary {
   process: { title: string; type: string; total: string; id: string; steps: EfficiencyProcessStep[] };
   suggestions: EfficiencySuggestion[];
   analyzedAt: number;
+  /** 采纳优化时是否真的生成了新版本（内容未变化时为 false） */
+  versionPublished?: boolean;
+  versionId?: string;
 }
 
 export interface EfficiencyOverview {
@@ -2784,6 +2851,12 @@ export interface AppSettingsData {
   jmeterEnabled: boolean;
   jmeterPath: string;
   jmeterJavaHome: string;
+  /** Penpot 设计 MCP */
+  penpotEnabled: boolean;
+  penpotUrl: string;
+  /** 后端不回显明文；保存后由 penpotMcpKeySet 表示是否已有 Key */
+  penpotMcpKey: string;
+  penpotMcpKeySet?: boolean;
   /** 模型服务全局最大并发数 */
   modelMaxConcurrency: number;
   /** 单模型最大并发数 */
@@ -2796,6 +2869,27 @@ export interface JmeterCheckResult {
   bin?: string;
   version?: string;
   error?: string;
+}
+
+export interface PenpotTestResult {
+  ok: boolean;
+  toolCount?: number;
+  tools?: string[];
+  protocolVersion?: string;
+  serverInfo?: { name?: string; version?: string };
+  error?: string;
+}
+
+/** 测试 Penpot MCP 远程连接（只验证 MCP 服务与 Key，不改设计文件） */
+export async function testPenpotConfig(url: string, key = ''): Promise<PenpotTestResult> {
+  const res = await apiFetch('/api/penpot/test', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ url, key }),
+  });
+  const body = (await res.json().catch(() => ({}))) as { data?: PenpotTestResult; error?: string };
+  if (!res.ok || !body.data) throw new Error(body.error || `测试 Penpot MCP 失败（${res.status}）`);
+  return body.data;
 }
 
 /** 检测 JMeter 地址是否可用（调用 jmeter --version） */
@@ -3637,6 +3731,8 @@ export interface CloudSharedAgent {
   model?: string;
   skills?: string[];
   tags?: string[];
+  /** 对方终端随上报同步到技术组件中心的效能摘要 */
+  efficiency?: EfficiencyAgentSummary | null;
 }
 
 export interface CloudSharedSkill {

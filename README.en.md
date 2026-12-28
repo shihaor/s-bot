@@ -60,6 +60,7 @@ It is not just another chat window. It gives you an **AI team** that can discuss
 | 🔔 **Message Center** | Unifies GitLab notifications and Component Center notices; notices are pulled proactively every 2 minutes with pinned/unread filters, first sync only marks notices from the last 7 days unread, and one click sends a notice to an agent for interpretation or task creation |
 | 📊 **Efficiency Center** | Personal agent / skill / knowledge-base / task overview, task-type distribution and agent efficiency ranking; drawer shows task process, six-dimension scores and optimization suggestions, supports AI analysis, auto version release on adoption, and one-click batch agent checkup |
 | 🎯 **JMeter load-testing MCP** | Reads code to list APIs and confirm a plan → builds .jmx → runs background load tests (status/stop supported) → analyzes JTL and produces SLA reports; JMeter is not bundled — just configure your local JMeter path |
+| 🎨 **Penpot design MCP** | Connects to Penpot remote MCP so agents can design pages, perform read-only design reviews and turn designs into Vue2 / Vue3 / React code; optionally uses the existing Playwright plugin for screenshot comparison; design tasks reuse the normal task/conversation workflow |
 | ✅ **Task management** | List / board / inbox / archive views, snooze, pin, checklists, subtasks, priority, assignee, due date, overdue reminders and bulk actions |
 | 📚 **Knowledge base & documents** | RAGFlow retrieval with citation badges; Seafile-to-RAGFlow sync; Office tools and artifact preview / download |
 | 💬 **Mattermost / Seafile / RAGFlow** | Mattermost SSO, DM sync, channel `@me` sync, image sync, group invites and agent Mattermost MCP tools |
@@ -180,6 +181,16 @@ You can also add models directly in **Settings → Model Services**. Once config
 - Agent tools: `jmeter_build_plan` (build `.jmx` in API order with JSONPath/regex variable extraction, response-code / contains / JSONPath assertions, CSV parameterization, once-per-thread steps, delays and `-J` overrides), `jmeter_run_test` (asynchronous background run returning a job ID), `jmeter_run_status` (progress + full report on completion), `jmeter_stop_test` (kills the process tree and reports collected samples), `jmeter_analyze_jtl` (JTL analysis with SLA verdicts), `jmeter_status` / `jmeter_list_results` / `jmeter_list_jobs`;
 - Reports include overview, TPS (with peak), avg/min/max, P50/P90/P95/P99, SLA pass/fail, slowest APIs and error breakdown; saved as Markdown by default, optional JMeter HTML dashboard, and Word via the Office tool; the topology view also shows the JMeter load-testing node status.
 
+### 🎨 Penpot Design (MCP)
+
+- Configure the Penpot URL (default `http://10.200.26.183:9001/`) and MCP Key (generated in Penpot under Account → Integrations → MCP Server) in **Settings → Design (Penpot MCP)** and click **Save and test connection**. The key is encrypted locally and never echoed; the execution engine restarts and loads the remote MCP tools after saving;
+- Design pages: agents inspect existing components, color / typography / spacing tokens and page structure, then create or edit pages while reusing the design system; large changes are explained first;
+- Review pages: strictly read-only — agents analyze the design without modifying it and return issues with severity, location, evidence and suggestions;
+- Design-to-code: supports Vue2, Vue3 and React, following the target project's framework, TypeScript, Tailwind / CSS Modules and existing conventions;
+- Visual verification: after generating a page, agents can use the existing Playwright browser plugin to preview it, capture a screenshot at the design viewport and compare it with Penpot's `export_shape` output, then fix differences; if the model cannot see images or the plugin is disabled, the agent states that screenshot comparison was skipped;
+- Design tasks reuse the normal workflow: home-page input identifies tasks, assigns agents and creates tasks automatically; direct chats with an agent keep the manual option to create a task;
+- The topology view shows a **Penpot Design** node with configuration status and address, and the S-BOT manual includes Penpot MCP setup and usage instructions.
+
 ### 📚 Knowledge Base & Documents
 
 - RAGFlow knowledge-base retrieval with citation badges that point to exact documents and snippets;
@@ -224,7 +235,7 @@ You can also add models directly in **Settings → Model Services**. Once config
 - **Frontend**: React + Vite, on-demand Monaco Editor, custom Markdown / code panel / task management / workflow UI
 - **Backend**: Node.js + Hono + SQLite (`node:sqlite`) + SSE, local-first single process
 - **Execution engine**: opencode (Coding Agent) sidecar with MCP tools, permission approval and multi-turn tool calls
-- **Integrations**: Mattermost (SSO / API / MCP), RAGFlow (retrieval augmentation), Seafile (knowledge sync), GitLab (MR / repositories), Component Center (tasks / reports / notices), JMeter (load-testing MCP), LAN P2P
+- **Integrations**: Mattermost (SSO / API / MCP), RAGFlow (retrieval augmentation), Seafile (knowledge sync), GitLab (MR / repositories), Component Center (tasks / reports / notices), JMeter (load-testing MCP), Penpot (design MCP), LAN P2P
 - **Models**: any OpenAI-compatible API, intranet model gateway, local Ollama, DeepSeek, etc.
 
 ---

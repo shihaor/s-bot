@@ -9,6 +9,7 @@ import {
   type EfficiencyAgentSummary,
   type EfficiencyOverview,
 } from './api';
+import { DIMS, EfficiencyShareCard } from './EfficiencyShareCard';
 
 const PIE_COLORS: Record<string, string> = {
   代码开发: '#5b8cff',
@@ -18,15 +19,6 @@ const PIE_COLORS: Record<string, string> = {
   数据分析: '#46c8e8',
   运维与其他: '#f26d6d',
 };
-
-const DIMS: Array<{ key: keyof EfficiencyAgentDetail['scores']; label: string; weight: number; color: string; desc: string }> = [
-  { key: 'understanding', label: '需求理解', weight: 20, color: '#5b8cff', desc: '是否准确拆解目标、约束与验收标准' },
-  { key: 'coding', label: '代码实现', weight: 25, color: '#3ddc97', desc: '改动正确性、可维护性与规范符合度' },
-  { key: 'context', label: '上下文理解', weight: 15, color: '#b38cff', desc: '是否读取足够上下文并避免重复/遗漏' },
-  { key: 'exception', label: '异常处理', weight: 15, color: '#f5a524', desc: '边界条件、错误恢复与回滚考虑' },
-  { key: 'testing', label: '测试执行', weight: 15, color: '#46c8e8', desc: '是否主动运行测试/校验并覆盖关键路径' },
-  { key: 'tools', label: '工具使用', weight: 10, color: '#f26d6d', desc: '工具选择、参数与调用链是否高效准确' },
-];
 
 const METRICS: Array<[string, string]> = [
   ['个人智能体数量', '当前账号创建的智能体总数（不含系统预置与已删除）；「团队共享」指已发布到技术组件中心的数量；「活跃」指所选周期内至少处理过 1 个任务的智能体。'],
@@ -229,7 +221,11 @@ export default function EfficiencyCenterPage({ onToast }: { onToast: (m: string)
       const d = await applyEfficiencySuggestion(detail.id, suggestionId, range);
       setDetail(d);
       await loadOverview(range);
-      onToast(`已采纳优化并发布版本${before.version && d.version && before.version !== d.version ? ` v${before.version} → v${d.version}` : d.version ? ` v${d.version}` : ''}：${before.name} 综合分 ${before.composite.toFixed(1)} → ${d.composite.toFixed(1)}（${d.status}）`);
+      const versionChanged = !!before.version && !!d.version && before.version !== d.version;
+      const publishText = d.versionPublished === false
+        ? `（优化内容已在版本 v${d.version ?? before.version ?? '—'} 中，未生成新版本）`
+        : versionChanged ? `并发布版本 v${before.version} → v${d.version}` : `并发布版本${d.version ? ` v${d.version}` : ''}`;
+      onToast(`已采纳优化${publishText}：${before.name} 综合分 ${before.composite.toFixed(1)} → ${d.composite.toFixed(1)}（${d.status}）`);
     } catch (e) {
       onToast(String((e as Error)?.message ?? e));
     } finally {
@@ -245,7 +241,11 @@ export default function EfficiencyCenterPage({ onToast }: { onToast: (m: string)
       const d = await applyAllEfficiencySuggestions(detail.id, range);
       setDetail(d);
       await loadOverview(range);
-      onToast(`${before.name} 已应用全部优化并发布版本${before.version && d.version && before.version !== d.version ? ` v${before.version} → v${d.version}` : d.version ? ` v${d.version}` : ''}，综合分 ${before.composite.toFixed(1)} → ${d.composite.toFixed(1)}（${d.status}）`);
+      const versionChanged = !!before.version && !!d.version && before.version !== d.version;
+      const publishText = d.versionPublished === false
+        ? `（优化内容已在版本 v${d.version ?? before.version ?? '—'} 中，未生成新版本）`
+        : versionChanged ? `并发布版本 v${before.version} → v${d.version}` : `并发布版本${d.version ? ` v${d.version}` : ''}`;
+      onToast(`${before.name} 已应用全部优化${publishText}，综合分 ${before.composite.toFixed(1)} → ${d.composite.toFixed(1)}（${d.status}）`);
     } catch (e) {
       onToast(String((e as Error)?.message ?? e));
     } finally {
@@ -483,23 +483,25 @@ export default function EfficiencyCenterPage({ onToast }: { onToast: (m: string)
                 </div>
                 <div className="eff-task-box">
                   <div className="eff-task-title">{detail.process.title}{detail.process.id ? <span className="eff-task-meta"> · {detail.process.id}</span> : null}</div>
-                  <div className="eff-task-meta">总耗时 {detail.process.total} · {detail.process.steps.length} 个步骤 · 来自本地任务执行记录</div>
-                  <div className="eff-timeline">
-                    {detail.process.steps.map((s, idx) => (
-                      <div key={idx} className={`eff-t-step ${s.status}`}>
-                        <span className="eff-t-dot" />
-                        <div className="eff-t-head">
-                          <b>{s.name}</b>
-                          <span className="eff-t-time">{s.time}{s.dur && s.dur !== '—' ? ` · 用时 ${s.dur}` : ''}</span>
-                          {s.status === 'warn' && <span className="eff-status optimize tiny">需关注</span>}
-                          {s.status === 'fail' && <span className="eff-status optimize tiny">失败/遗漏</span>}
+                  <div className="eff-task-meta">总耗时 {detail.process.total} · {detail.process.steps.length} 个步骤 · 来自本地任务执行记录{detail.process.steps.length > 5 ? ' · 步骤区可上下滚动' : ''}</div>
+                  <div className="eff-timeline-scroll">
+                    <div className="eff-timeline">
+                      {detail.process.steps.map((s, idx) => (
+                        <div key={idx} className={`eff-t-step ${s.status}`}>
+                          <span className="eff-t-dot" />
+                          <div className="eff-t-head">
+                            <b>{s.name}</b>
+                            <span className="eff-t-time">{s.time}{s.dur && s.dur !== '—' ? ` · 用时 ${s.dur}` : ''}</span>
+                            {s.status === 'warn' && <span className="eff-status optimize tiny">需关注</span>}
+                            {s.status === 'fail' && <span className="eff-status optimize tiny">失败/遗漏</span>}
+                          </div>
+                          {s.detail && <div className="eff-t-detail">{s.detail}</div>}
+                          {s.tool && s.tool.length > 0 && (
+                            <div className="eff-tool-chips">{s.tool.map((t, ti) => <span key={`${t}-${ti}`} className="eff-tool-chip">{t}</span>)}</div>
+                          )}
                         </div>
-                        {s.detail && <div className="eff-t-detail">{s.detail}</div>}
-                        {s.tool && s.tool.length > 0 && (
-                          <div className="eff-tool-chips">{s.tool.map((t, ti) => <span key={`${t}-${ti}`} className="eff-tool-chip">{t}</span>)}</div>
-                        )}
-                      </div>
-                    ))}
+                      ))}
+                    </div>
                   </div>
                 </div>
               </div>
@@ -626,22 +628,7 @@ export default function EfficiencyCenterPage({ onToast }: { onToast: (m: string)
               <div><h3>团队分享卡片预览</h3><p>分享到团队后，其他成员在技术组件中心可以看到该智能体的综合分与六维评分。</p></div>
               <button className="eff-drawer-close" onClick={() => setShareAgent(null)}>×</button>
             </div>
-            <div className="eff-share-card">
-              <div className="eff-sc-top">
-                <div className="av" style={{ width: 40, height: 40, flexBasis: 40, fontSize: 15, background: `${shareAgent.color}22`, border: `2px solid ${shareAgent.color}`, color: shareAgent.color }}>{shareAgent.initial || shareAgent.name.slice(0, 1)}</div>
-                <div><h4>{shareAgent.name} <span className={`eff-status ${statusClass(shareAgent.statusKey)}`}>{shareAgent.status}</span></h4><div className="eff-sc-role">{shareAgent.role}</div></div>
-                <div className="eff-sc-score"><b>{shareAgent.composite.toFixed(1)}</b><span>综合分</span></div>
-              </div>
-              <div className="eff-sc-grid">
-                {DIMS.map((d) => (
-                  <div key={d.key} className="eff-share-dim">
-                    <div className="row"><span>{d.label}</span><b>{shareAgent.scores[d.key] ?? 0}</b></div>
-                    <div className="tr"><i style={{ width: `${shareAgent.scores[d.key] ?? 0}%` }} /></div>
-                  </div>
-                ))}
-              </div>
-              <div className="eff-sc-foot"><span>任务 {shareAgent.tasks} 个 · 平均 {shareAgent.avgDurationText || '—'}</span><span>节省工时 ≈ {shareAgent.savedHours.toFixed(1)}h · 团队可见</span></div>
-            </div>
+            <EfficiencyShareCard agent={shareAgent} />
             <div className="eff-modal-foot">
               <button className="eff-ghost" onClick={() => setShareAgent(null)}>关闭</button>
               <button className="eff-primary" onClick={copyShareText}>复制分享文案</button>

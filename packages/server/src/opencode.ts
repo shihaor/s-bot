@@ -13,6 +13,7 @@ import { ensureMcpShim, kitChromium } from './browserKit.js';
 import { kbMcpConfig } from './kbMcp.js';
 import { mattermostMcpConfig } from './mattermostMcp.js';
 import { jmeterMcpConfig } from './jmeterMcp.js';
+import { penpotMcpConfig } from './penpot.js';
 import { ensureGitBaseline } from './workspace.js';
 import { withModelSlot } from './modelScheduler.js';
 
@@ -667,6 +668,9 @@ function writeConfig(preferred?: ModelInfo | null) {
     const jmeter = jmeterMcpConfig();
     if (jmeter) servers['sbot-jmeter'] = jmeter;
     else delete servers['sbot-jmeter'];
+    const penpot = penpotMcpConfig();
+    if (penpot) servers.penpot = penpot;
+    else delete servers.penpot;
     if (Object.keys(servers).length) {
       config.mcp = { ...current, servers };
       delete (config.mcp as Record<string, unknown>).browser;

@@ -104,7 +104,7 @@ export function AgentManifestDialog({
     } catch (e) {
       setError(String((e as Error).message ?? e));
     }
-  }, [agent.id]);
+  }, [agent.id, agent.version]);
 
   useEffect(() => { void load(); }, [load]);
 
@@ -240,7 +240,7 @@ export function AgentManifestDialog({
     <div className="overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
       <div className="sheet manifest-sheet">
         <div className="sheet-head">
-          <h3>结构化定义 · {agent.name}</h3>
+          <h3>结构化定义 · {agent.name} <span className="eff-tag">当前 v{agent.version ?? '1.0.0'}</span></h3>
           <p>
             System Prompt / 基础信息 / 能力（含技能版本）/ 约束 / 输入输出规范 / 评价标准。
             保存生成完整配置快照版本（{configHash ? `当前指纹 ${configHash.slice(0, 10)}` : '自动计算配置指纹'}），可对比与回滚。
@@ -338,7 +338,7 @@ export function AgentManifestDialog({
         </div>
 
         <div className="sheet-foot manifest-foot">
-          <span className="manifest-foot-hint">每次保存 / 编辑 / 回滚都会生成完整配置快照并记录发布审计；AI 优化只会生成候选版本，需人工发布。</span>
+          <span className="manifest-foot-hint">每次保存 / 编辑 / 回滚都会生成完整配置快照并记录发布审计；效能中心采纳 AI 优化后会自动写入系统提示词并发布新的补丁版本，可在此查看完整内容与历史版本。</span>
           <button className="btn" onClick={onClose}>关闭</button>
         </div>
       </div>

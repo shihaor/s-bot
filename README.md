@@ -60,6 +60,7 @@
 | 🔔 **消息中心** | 统一聚合 GitLab 通知与技术组件中心通知公告；中心公告每 2 分钟主动拉取、支持置顶/未读筛选，首次同步仅最近 7 天未读，可一键让智能体解读或生成任务 |
 | 📊 **效能中心** | 个人智能体/技能/知识库/任务总览、任务类型分布与智能体效能排行；抽屉查看任务过程、六维评分与优化建议，支持 AI 检测、采纳优化自动发布新版本，以及一键「智能体体检」批量检测 |
 | 🎯 **JMeter 压测 MCP** | 读代码梳理接口并确认方案 → 生成 .jmx → 后台异步压测（可查进度/停止）→ 分析 JTL 输出含 SLA 判定的压测报告；不内置 JMeter，配置本机地址即可 |
+| 🎨 **Penpot 设计 MCP** | 连接 Penpot 远程 MCP，在聊天/智能体中直接设计页面、只读评审页面，并将设计稿转为 Vue2 / Vue3 / React 代码；可配合现有 Playwright 插件截图对比；设计任务沿用现有任务/会话机制 |
 | ✅ **任务管理** | 列表 / 看板 / 收件箱 / 归档 / 稍后提醒 / 置顶 / 检查清单 / 子任务，支持优先级、指派人、截止时间、逾期提醒、批量操作 |
 | 📚 **知识库与文档** | RAGFlow 知识库检索与引用角标；Seafile 同步知识库；Office 工具与文件预览 / 产物下载 |
 | 💬 **Mattermost / Seafile / RAGFlow** | Mattermost SSO、私聊同步、频道 `@我` 同步、图片同步、群邀请、智能体 Mattermost MCP 发消息工具 |
@@ -180,6 +181,16 @@ cp .env.example .env
 - 智能体工具：`jmeter_build_plan`（按接口顺序生成 `.jmx`，支持 JSONPath/正则提取变量传递、响应码/包含/JSONPath 断言、CSV 多用户参数化、每线程一次步骤、延迟与 `-J` 参数覆盖）、`jmeter_run_test`（后台异步执行，立即返回任务 ID）、`jmeter_run_status`（查询进度，完成后返回完整报告）、`jmeter_stop_test`（终止进程树并输出已采样本临时报告）、`jmeter_analyze_jtl`（分析 JTL 并做 SLA 判定）、`jmeter_status` / `jmeter_list_results` / `jmeter_list_jobs`；
 - 压测报告：总览、吞吐量 TPS（含峰值）、平均/最小/最大、P50/P90/P95/P99、SLA 达标判定、按平均耗时排序的接口明细、错误汇总；默认保存 Markdown 报告，可选生成 JMeter HTML 仪表盘，需要 Word 版可用 Office 工具转换；连接拓扑页同步展示 JMeter 压测节点状态。
 
+### 🎨 Penpot 设计（MCP）
+
+- 在「设置 → 设计（Penpot MCP）」填写 Penpot 地址（默认 `http://10.200.26.183:9001/`）和 MCP Key（在 Penpot「账号 → 集成 → MCP Server」生成），点击「保存并测试连接」；Key 加密保存在本机且界面不回显，保存后执行引擎自动重启并加载远程 MCP 工具；
+- 设计页面：智能体读取现有组件、颜色、字体、间距 token 和页面结构后直接创建/修改页面，优先复用已有设计规范，大规模改动前先说明；
+- 评审页面：强制只读，只分析不修改设计文件，输出问题清单、严重程度、定位、依据和修改建议；
+- 设计稿转代码：支持 Vue2、Vue3、React，自动识别或遵循目标项目的框架、TypeScript、Tailwind / CSS Modules 等方案；
+- 视觉验证：生成页面后可用现有 Playwright 浏览器插件启动预览并按设计稿视口截图，再与 Penpot `export_shape` 设计图对比并修正差异；模型不支持看图或插件未启用时会明确说明未做截图对比；
+- 设计任务沿用现有任务机制：首页对话中的设计需求会自动识别任务、分配智能体并生成任务；主动与智能体对话时仍可手动选择是否生成任务；
+- 连接拓扑页展示「Penpot 设计」节点、配置状态和地址；S-BOT 使用手册已补充 Penpot MCP 配置与使用说明。
+
 ### 📚 知识库与文档
 
 - RAGFlow 知识库检索与引用角标，回答可以定位到具体文档和片段；
@@ -224,7 +235,7 @@ cp .env.example .env
 - **前端**：React + Vite，Monaco Editor 按需加载，自研 Markdown / 代码面板 / 任务管理 / 工作流界面
 - **后端**：Node.js + Hono + SQLite（`node:sqlite`）+ SSE，本地优先、单进程启动
 - **执行引擎**：opencode（Coding Agent）Sidecar，支持 MCP 工具、权限审批、多轮工具调用
-- **集成**：Mattermost（SSO / API / MCP）、RAGFlow（检索增强）、Seafile（同步知识库）、GitLab（MR / 仓库）、技术组件中心（任务 / 日报 / 通知公告）、JMeter（压测 MCP）、局域网 P2P
+- **集成**：Mattermost（SSO / API / MCP）、RAGFlow（检索增强）、Seafile（同步知识库）、GitLab（MR / 仓库）、技术组件中心（任务 / 日报 / 通知公告）、JMeter（压测 MCP）、Penpot（设计 MCP）、局域网 P2P
 - **模型**：支持任意 OpenAI 兼容接口、内网模型网关、本地 Ollama、DeepSeek 等
 
 ---

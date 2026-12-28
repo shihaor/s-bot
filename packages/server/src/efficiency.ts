@@ -6,6 +6,7 @@ import {
   getLatestAgentRun,
   getSettings,
   listAgentRuns,
+  listAgentVersions,
   listAgents,
   listConversations,
   listMessages,
@@ -640,6 +641,50 @@ function syncOptimizationsToAgent(agent: Agent, ev: AgentEvaluation, note: strin
   return { version: nextVersion, versionId: version?.id ?? '' };
 }
 
+/**
+ * 历史数据修复：部分智能体的 systemPrompt 已写入效能优化约束，但当时未同步版本号 / manifest / 版本记录。
+ * 启动时检测这种不一致，补齐为补丁版本并生成一条 released 版本快照，保证智能体库与版本历史一致。
+ */
+export function repairEfficiencyVersions(): { repaired: number } {
+  let repaired = 0;
+  for (const agent of listAgents()) {
+    const prompt = String(agent.systemPrompt ?? '');
+    if (!prompt.includes(EFF_BLOCK_START)) continue;
+    const versions = listAgentVersions(agent.id);
+    const released = versions.find((v) => v.status === 'released');
+    const currentVersion = agent.version || '1.0.0';
+    const releasedPrompt = String((released?.manifest as { prompt?: { system?: string } } | undefined)?.prompt?.system ?? '');
+    if (released && released.version === currentVersion && releasedPrompt === prompt) continue;
+    const nextVersion = bumpAgentPatchVersion(currentVersion);
+    const nextAgent: Agent = { ...agent, version: nextVersion };
+    const manifest = manifestFromAgent(nextAgent as unknown as Parameters<typeof manifestFromAgent>[0]);
+    updateAgent(agent.id, {
+      version: nextVersion,
+      manifest: manifest as unknown as Record<string, unknown>,
+    });
+    const note = '同步已采纳的效能优化建议（自动补齐版本记录）';
+    recordAgentVersion(agent.id, {
+      note,
+      author: 'efficiency',
+      source: 'efficiency',
+      status: 'released',
+      action: 'release',
+      actor: 'efficiency',
+      reason: note,
+    });
+    repaired += 1;
+  }
+  return { repaired };
+}
+
+function withPublishInfo<T extends ReturnType<typeof buildDetail> | null>(
+  detail: T,
+  published: { version: string; versionId: string } | null,
+): T {
+  if (!detail) return detail;
+  return { ...detail, versionPublished: !!published, versionId: published?.versionId ?? '' } as T;
+}
+
 function applyDeltas(ev: AgentEvaluation, indices: number[]): AgentEvaluation {
   const scores = normalizeScores(ev.scores, { understanding: 82, coding: 82, context: 82, exception: 82, testing: 82, tools: 82 });
   const suggestions = ev.suggestions.map((s) => ({ ...s }));
@@ -676,9 +721,9 @@ export function applyEfficiencySuggestion(agentId: string, suggestionId: string,
   const updated = applyDeltas(ev, [idx]);
   const fresh = getAgent(agentId) ?? agent;
   const suggestion = updated.suggestions.find((s) => s.id === suggestionId);
-  syncOptimizationsToAgent(fresh, updated, `采纳效能中心优化建议：${suggestion?.title ?? suggestionId}`);
+  const published = syncOptimizationsToAgent(fresh, updated, `采纳效能中心优化建议：${suggestion?.title ?? suggestionId}`);
   const ctx = buildContext(rangeKey);
-  return buildDetail(getAgent(agentId) ?? fresh, ctx, rangeKey);
+  return withPublishInfo(buildDetail(getAgent(agentId) ?? fresh, ctx, rangeKey), published);
 }
 
 export function applyAllEfficiencySuggestions(agentId: string, rangeKey = '30d') {
@@ -689,9 +734,9 @@ export function applyAllEfficiencySuggestions(agentId: string, rangeKey = '30d')
   const newlyApplied = ev.suggestions.filter((s) => !s.applied).length;
   const updated = applyDeltas(ev, ev.suggestions.map((_, i) => i));
   const fresh = getAgent(agentId) ?? agent;
-  syncOptimizationsToAgent(fresh, updated, `采纳效能中心优化建议（${newlyApplied} 条）`);
+  const published = syncOptimizationsToAgent(fresh, updated, `采纳效能中心优化建议（${newlyApplied} 条）`);
   const ctx = buildContext(rangeKey);
-  return buildDetail(getAgent(agentId) ?? fresh, ctx, rangeKey);
+  return withPublishInfo(buildDetail(getAgent(agentId) ?? fresh, ctx, rangeKey), published);
 }
 
 /** 供上报技术组件中心：返回智能体效能摘要 + 任务关联字段 */

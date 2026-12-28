@@ -132,18 +132,35 @@ function showWindow() {
   mainWindow.focus();
 }
 
+function buildTrayMenu() {
+  const st = autoLaunchStatus();
+  const autoLaunchEnabled = st.supported !== false && !st.dev;
+  return Menu.buildFromTemplate([
+    { label: '显示 S-BOT', click: showWindow },
+    { type: 'separator' },
+    {
+      label: '开机自启',
+      type: 'checkbox',
+      checked: !!st.enabled,
+      enabled: autoLaunchEnabled,
+      click: (item) => { toggleAutoLaunchFromTray(!!item.checked); },
+    },
+    { type: 'separator' },
+    { label: '退出', click: () => quitApp() },
+  ]);
+}
+
+function refreshTrayMenu() {
+  if (!tray) return;
+  tray.setContextMenu(buildTrayMenu());
+}
+
 function createTray() {
   if (tray) return;
   const icon = nativeImage.createFromPath(trayIconPath);
   tray = new Tray(icon);
   tray.setToolTip('S-BOT');
-  tray.setContextMenu(
-    Menu.buildFromTemplate([
-      { label: '显示 S-BOT', click: showWindow },
-      { type: 'separator' },
-      { label: '退出', click: () => quitApp() },
-    ]),
-  );
+  tray.setContextMenu(buildTrayMenu());
   tray.on('click', showWindow);
   tray.on('double-click', showWindow);
 }
@@ -296,11 +313,13 @@ const TITLEBAR_THEME = {
   dark: { color: 'rgba(0,0,0,0)', symbolColor: '#8A93A6' },
   light: { color: 'rgba(0,0,0,0)', symbolColor: '#59657C' },
 };
+let currentTheme: 'dark' | 'light' = 'dark';
 
 /** 前端主题切换时同步标题栏（右上角窗口控制按钮）配色 */
 ipcMain.on('titlebar-theme', (_event, theme: 'dark' | 'light') => {
   console.log('[titlebar-theme] received', theme);
-  const t = TITLEBAR_THEME[theme] ?? TITLEBAR_THEME.dark;
+  currentTheme = theme === 'light' ? 'light' : 'dark';
+  const t = TITLEBAR_THEME[currentTheme] ?? TITLEBAR_THEME.dark;
   mainWindow?.setTitleBarOverlay({ ...t, height: 38 });
   console.log('[titlebar-theme] applied', JSON.stringify(t), 'mainWindow?', !!mainWindow);
 });
@@ -542,9 +561,7 @@ function autoLaunchStatus(): { supported: boolean; enabled: boolean; dev?: boole
   }
 }
 
-ipcMain.handle('sbot:auto-launch-get', () => autoLaunchStatus());
-
-ipcMain.handle('sbot:auto-launch-set', (_event, enabled: boolean) => {
+function setAutoLaunchEnabled(enabled: boolean): { ok: boolean; supported?: boolean; enabled?: boolean; dev?: boolean; error?: string } {
   if (!autoLaunchSupported()) return { ok: false, supported: false, enabled: false, error: '当前系统不支持开机自启' };
   if (!app.isPackaged) return { ok: false, supported: false, enabled: false, dev: true, error: '开发模式不支持开机自启，请使用安装版 S-BOT' };
   try {
@@ -559,6 +576,38 @@ ipcMain.handle('sbot:auto-launch-set', (_event, enabled: boolean) => {
   } catch (e) {
     return { ok: false, supported: true, enabled: false, error: String((e as Error)?.message ?? e) };
   }
+}
+
+function notifyAutoLaunchChanged() {
+  try { mainWindow?.webContents.send('app:auto-launch-changed', autoLaunchStatus()); } catch { /* ignore */ }
+}
+
+function toggleAutoLaunchFromTray(enabled: boolean) {
+  const r = setAutoLaunchEnabled(enabled);
+  refreshTrayMenu();
+  notifyAutoLaunchChanged();
+  if (r.ok) {
+    showThemedNotification({
+      title: 'S-BOT',
+      body: r.enabled ? '开机自启已开启，下次开机将静默启动到托盘' : '开机自启已关闭',
+      theme: currentTheme,
+    });
+  } else {
+    showThemedNotification({
+      title: 'S-BOT',
+      body: `开机自启设置失败：${r.error || '未知错误'}`,
+      theme: currentTheme,
+    });
+  }
+}
+
+ipcMain.handle('sbot:auto-launch-get', () => autoLaunchStatus());
+
+ipcMain.handle('sbot:auto-launch-set', (_event, enabled: boolean) => {
+  const r = setAutoLaunchEnabled(!!enabled);
+  refreshTrayMenu();
+  notifyAutoLaunchChanged();
+  return r;
 });
 
 if (gotSingleInstanceLock) {

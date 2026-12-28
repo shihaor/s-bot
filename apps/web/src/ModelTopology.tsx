@@ -146,6 +146,9 @@ function Glyph({ icon }: { icon: string }) {
   if (icon === 'seafile') {
     return <svg viewBox="0 0 24 24" {...common}><path d="M7 18h10a4 4 0 0 0 .6-7.96A6 6 0 0 0 6 9.5 4.5 4.5 0 0 0 7 18z" /><path d="M12 11v5m-2.2-2.2L12 16l2.2-2.2" /></svg>;
   }
+  if (icon === 'penpot') {
+    return <svg viewBox="0 0 24 24" {...common}><path d="M12 19l7-7 2 2-7 7-2-2z" /><path d="M18 13l-6-6" /><path d="M5 20l1.5-4.5L17 5a2.1 2.1 0 0 1 3 3L9.5 18.5 5 20z" /></svg>;
+  }
   return <svg viewBox="0 0 24 24" {...common}><path d="M12 2.6 14.5 9l6.5 2.4-6.5 2.4L12 20.4 9.5 13.8 3 11.4 9.5 9z" /><circle cx="12" cy="11.4" r="1.8" /></svg>;
 }
 
