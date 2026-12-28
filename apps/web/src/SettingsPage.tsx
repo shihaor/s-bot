@@ -49,6 +49,7 @@ import {
   checkJmeterConfig,
   type JmeterCheckResult,
   testPenpotConfig,
+  fetchPenpotStatus,
   type PenpotTestResult,
   reportToCenterNow,
   saveEnabledKbs,
@@ -239,6 +240,11 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
   const [penpotKeySet, setPenpotKeySet] = useState(false);
   const [penpotBusy, setPenpotBusy] = useState(false);
   const [penpotTest, setPenpotTest] = useState<PenpotTestResult | null>(null);
+  const [penpotWaiting, setPenpotWaiting] = useState(false);
+  const penpotPollRef = useRef<number | null>(null);
+  const penpotPollUrlRef = useRef('');
+  const penpotPollDeadlineRef = useRef(0);
+  const penpotPollBusyRef = useRef(false);
   /* ---- 模型服务并发与路由 ---- */
   const [modelMaxConc, setModelMaxConc] = useState('4');
   const [modelPerConc, setModelPerConc] = useState('2');
@@ -468,6 +474,18 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
       setPenpotEnabled(s.penpotEnabled === true);
       setPenpotUrl(s.penpotUrl || 'http://10.200.26.183:9001/');
       setPenpotKeySet(s.penpotMcpKeySet === true);
+      void fetchPenpotStatus().then((st) => {
+        if (!st.testedAt) return;
+        setPenpotTest({
+          ok: st.serviceOk !== false,
+          toolCount: st.toolCount,
+          tools: st.tools,
+          sessionConnected: st.sessionConnected,
+          error: st.error || undefined,
+          sessionError: st.sessionError || undefined,
+          warning: st.warning || undefined,
+        });
+      }).catch(() => { /* ignore */ });
       setModelMaxConc(String(s.modelMaxConcurrency ?? 4));
       setModelPerConc(String(s.modelPerModelConcurrency ?? 2));
       setOcStatus(oc);
@@ -518,14 +536,135 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
     }
   }
 
+  /** 识别 Penpot 复制的完整 MCP 链接（/mcp/stream?userToken=...），拆成地址和 Key */
+  function parsePenpotPasted(raw: string): { url: string; key: string } | null {
+    const s = raw.trim();
+    if (!s || !/\/mcp\/stream(?:\?|#|$)/i.test(s)) return null;
+    try {
+      const u = new URL(/^https?:\/\//i.test(s) ? s : `http://${s}`);
+      const token = u.searchParams.get('userToken') ?? '';
+      u.searchParams.delete('userToken');
+      u.hash = '';
+      if (/\/mcp\/stream\/?$/i.test(u.pathname)) u.pathname = u.pathname.replace(/\/mcp\/stream\/?$/i, '') || '/';
+      let base = u.toString();
+      if (!base.endsWith('/')) base += '/';
+      return { url: base, key: token };
+    } catch {
+      return null;
+    }
+  }
+
+  function onPenpotKeyInput(raw: string) {
+    const parsed = parsePenpotPasted(raw);
+    if (parsed) {
+      setPenpotUrl(parsed.url);
+      setPenpotKey(parsed.key);
+    } else {
+      setPenpotKey(raw);
+    }
+  }
+
+  function onPenpotUrlInput(raw: string) {
+    const parsed = parsePenpotPasted(raw);
+    if (parsed) {
+      setPenpotUrl(parsed.url);
+      setPenpotKey(parsed.key);
+    } else {
+      setPenpotUrl(raw);
+    }
+  }
+
+  function stopPenpotPolling(updateState = true) {
+    if (penpotPollRef.current !== null) {
+      window.clearInterval(penpotPollRef.current);
+      penpotPollRef.current = null;
+    }
+    penpotPollBusyRef.current = false;
+    if (updateState) setPenpotWaiting(false);
+  }
+
+  function startPenpotPolling(url: string) {
+    stopPenpotPolling(false);
+    penpotPollUrlRef.current = url;
+    penpotPollDeadlineRef.current = Date.now() + 120_000;
+    setPenpotWaiting(true);
+    const tick = async () => {
+      if (penpotPollBusyRef.current) return;
+      if (Date.now() > penpotPollDeadlineRef.current) {
+        stopPenpotPolling(true);
+        setPenpotTest((prev) => prev ? { ...prev, warning: '等待超时：请确认已在 Penpot 点击 MCP → Connect，然后点「立即检测」重试。' } : prev);
+        return;
+      }
+      penpotPollBusyRef.current = true;
+      try {
+        const r = await testPenpotConfig(url, '');
+        if (r.ok && r.sessionConnected === true) {
+          setPenpotTest(r);
+          stopPenpotPolling(true);
+          onToast('Penpot 设计文件已连接，可以开始设计 / 评审了');
+        } else if (!r.ok) {
+          setPenpotTest(r);
+          stopPenpotPolling(true);
+          onToast(`Penpot MCP 测试失败：${r.error || '未知错误'}`);
+        } else {
+          setPenpotTest(r);
+        }
+      } catch {
+        /* 网络抖动时保留等待，下一次轮询继续 */
+      } finally {
+        penpotPollBusyRef.current = false;
+      }
+    };
+    penpotPollRef.current = window.setInterval(() => { void tick(); }, 2500);
+  }
+
+  async function retryPenpotNow() {
+    if (penpotBusy) return;
+    setPenpotBusy(true);
+    try {
+      const url = penpotPollUrlRef.current || penpotUrl.trim() || 'http://10.200.26.183:9001/';
+      const r = await testPenpotConfig(url, '');
+      setPenpotTest(r);
+      if (r.ok && r.sessionConnected === true) {
+        stopPenpotPolling(true);
+        onToast('Penpot 设计文件已连接，可以开始设计 / 评审了');
+      } else if (!r.ok) {
+        stopPenpotPolling(true);
+        onToast(`Penpot MCP 测试失败：${r.error || '未知错误'}`);
+      }
+    } catch (e) {
+      onToast(String((e as Error)?.message ?? e));
+    } finally {
+      setPenpotBusy(false);
+    }
+  }
+
+  function openPenpotSite() {
+    const target = penpotUrl.trim() || 'http://10.200.26.183:9001/';
+    const sbot = (window as unknown as { sbot?: any }).sbot;
+    try {
+      if (sbot?.openExternal) {
+        const ret = sbot.openExternal(target);
+        if (ret && typeof ret.catch === 'function') ret.catch(() => window.open(target, '_blank', 'noopener,noreferrer'));
+        return;
+      }
+    } catch { /* fallback below */ }
+    window.open(target, '_blank', 'noopener,noreferrer');
+  }
+
+  useEffect(() => () => {
+    if (penpotPollRef.current !== null) window.clearInterval(penpotPollRef.current);
+  }, []);
+
   async function savePenpot(testAfter = false) {
     if (penpotBusy) return;
     const key = penpotKey.trim();
     if (penpotEnabled && !penpotKeySet && !key) {
-      onToast('请先填写 Penpot MCP Key');
+      onToast('请先粘贴 Penpot MCP 链接或填写 MCP Key');
       return;
     }
     setPenpotBusy(true);
+    stopPenpotPolling(true);
     try {
       const patch: Partial<AppSettingsData> = {
         penpotEnabled,
@@ -540,9 +679,19 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
         onToast(penpotEnabled ? '已保存 Penpot MCP 配置，执行引擎正在重启' : '已关闭 Penpot MCP');
         return;
       }
-      const r = await testPenpotConfig(saved.penpotUrl || penpotUrl.trim(), key);
+      const testUrl = saved.penpotUrl || penpotUrl.trim();
+      const r = await testPenpotConfig(testUrl, key);
       setPenpotTest(r);
-      onToast(r.ok ? `Penpot MCP 连接成功：发现 ${r.toolCount} 个工具` : `Penpot MCP 测试失败：${r.error || '未知错误'}`);
+      if (r.ok && r.sessionConnected === false && penpotEnabled) {
+        startPenpotPolling(testUrl);
+        onToast(`MCP 服务已连接（${r.toolCount} 个工具），正在等待你在 Penpot 里点击 MCP → Connect…`);
+      } else if (r.ok && r.sessionConnected === true) {
+        onToast(`Penpot MCP 连接成功：服务和设计文件会话均已连接（${r.toolCount} 个工具）`);
+      } else if (r.ok) {
+        onToast(`Penpot MCP 服务连接成功：发现 ${r.toolCount} 个工具`);
+      } else {
+        onToast(`Penpot MCP 测试失败：${r.error || '未知错误'}`);
+      }
     } catch (e) {
       const msg = String((e as Error)?.message ?? e);
       setPenpotTest({ ok: false, error: msg });
@@ -966,6 +1115,17 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
     const r = await testModel(m.id);
     setTestMsg((s) => ({ ...s, [m.id]: r.ok ? `连接成功 · ${r.ms}ms` : `失败：${r.error ?? r.status}` }));
   }
+
+  const penpotState = (() => {
+    if (!penpotEnabled) return { text: '● 未启用', ok: false, title: '尚未启用 Penpot MCP' };
+    if (!penpotKeySet) return { text: '● 待填 Key', ok: false, title: '请粘贴 Penpot MCP 链接或填写 MCP Key' };
+    if (penpotWaiting) return { text: '● 等待文件连接', ok: false, title: 'MCP 服务已连接，正在等待在 Penpot 里点击 MCP → Connect' };
+    if (penpotTest?.ok && penpotTest.sessionConnected === true) return { text: '● 已连接', ok: true, title: 'MCP 服务和 Penpot 设计文件会话均已连接' };
+    if (penpotTest?.ok && penpotTest.sessionConnected === false) return { text: '● 等待文件连接', ok: false, title: 'MCP 服务已连接，但设计文件尚未连接' };
+    if (penpotTest && !penpotTest.ok) return { text: '● 连接异常', ok: false, title: penpotTest.error || 'Penpot MCP 测试失败' };
+    if (penpotTest?.ok) return { text: '● 服务已连接', ok: true, title: 'MCP 服务已连接' };
+    return { text: '● 已启用', ok: false, title: '已配置，尚未测试连接' };
+  })();
 
   /** 现在只保留本地模式 */
   const isRemote = false;
@@ -2192,58 +2352,88 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
               连接 Penpot 后，可在聊天或智能体里直接设计页面、只读评审页面、把设计稿转为 Vue2 / Vue3 / React 代码。评审强制只读；设计生成可直接写入设计文件。
             </p>
           </div>
-          <b className={penpotEnabled && penpotKeySet ? 'ok-text' : 'warn-text'}>
-            {penpotEnabled ? (penpotKeySet ? '● 已启用' : '● 待填 Key') : '● 未启用'}
+          <b className={penpotState.ok ? 'ok-text' : 'warn-text'} title={penpotState.title}>
+            {penpotState.text}
           </b>
         </div>
         <div className="field" style={{ marginTop: 12 }}>
-          <span>Penpot 地址</span>
+          <span>Penpot 地址（默认公司 Penpot；粘贴完整 MCP 链接会自动拆分地址和 Key）</span>
           <input
             className="input"
             value={penpotUrl}
-            onChange={(e) => setPenpotUrl(e.target.value)}
+            onChange={(e) => onPenpotUrlInput(e.target.value)}
             placeholder="http://10.200.26.183:9001/"
           />
         </div>
         <div className="field">
-          <span>MCP Key（在 Penpot「账号 → 集成 → MCP Server」生成）</span>
+          <span>MCP 链接或 Key（可直接粘贴 Penpot「账号 → 集成 → MCP Server」复制的完整链接）</span>
           <input
             className="input"
             type="password"
             value={penpotKey}
-            onChange={(e) => setPenpotKey(e.target.value)}
-            placeholder={penpotKeySet ? '已保存（不回显）；留空保持不变，输入新 Key 可替换' : '粘贴 Penpot MCP Key'}
+            onChange={(e) => onPenpotKeyInput(e.target.value)}
+            placeholder={penpotKeySet ? '已保存（不回显）；留空保持不变，粘贴新链接或 Key 可替换' : '粘贴 http://.../mcp/stream?userToken=... 或 MCP Key'}
             autoComplete="off"
           />
         </div>
         <div className="settings-actions" style={{ marginTop: 8, alignItems: 'center', flexWrap: 'wrap' }}>
           <label style={{ display: 'inline-flex', alignItems: 'center', gap: 8, fontSize: 12, color: 'var(--text-dim)', marginRight: 'auto', cursor: 'pointer', whiteSpace: 'nowrap' }}>
-            <span className={`sw ${penpotEnabled ? 'on' : ''}`} onClick={() => setPenpotEnabled((v) => !v)} />
+            <span
+              className={`sw ${penpotEnabled ? 'on' : ''}`}
+              onClick={() => setPenpotEnabled((v) => {
+                const next = !v;
+                if (!next) stopPenpotPolling(true);
+                return next;
+              })}
+            />
             启用 Penpot MCP
           </label>
-          <button className="btn" style={{ whiteSpace: 'nowrap' }} disabled={penpotBusy} onClick={() => void savePenpot(false)}>
-            {penpotBusy ? '处理中…' : '保存'}
+          <button className="btn" style={{ whiteSpace: 'nowrap' }} onClick={openPenpotSite}>
+            打开 Penpot
           </button>
-          <button className="btn primary" style={{ whiteSpace: 'nowrap' }} disabled={penpotBusy} onClick={() => void savePenpot(true)}>
-            {penpotBusy ? '测试中…' : '保存并测试连接'}
-          </button>
+          {penpotWaiting ? (
+            <>
+              <button className="btn" style={{ whiteSpace: 'nowrap' }} onClick={() => stopPenpotPolling(true)}>
+                停止等待
+              </button>
+              <button className="btn primary" style={{ whiteSpace: 'nowrap' }} disabled={penpotBusy} onClick={() => void retryPenpotNow()}>
+                {penpotBusy ? '检测中…' : '立即检测'}
+              </button>
+            </>
+          ) : (
+            <>
+              <button className="btn" style={{ whiteSpace: 'nowrap' }} disabled={penpotBusy} onClick={() => void savePenpot(false)}>
+                {penpotBusy ? '处理中…' : '保存'}
+              </button>
+              <button className="btn primary" style={{ whiteSpace: 'nowrap' }} disabled={penpotBusy} onClick={() => void savePenpot(true)}>
+                {penpotBusy ? '测试中…' : '保存并等待连接'}
+              </button>
+            </>
+          )}
         </div>
-        {penpotTest && (
+        {penpotWaiting && (
+          <p className="sub" style={{ margin: '8px 0 0', color: 'var(--warn)', lineHeight: 1.65 }}>
+            MCP 服务已连接，正在等待 Penpot 设计文件连接… 请在 Penpot 打开设计文件后点击工具栏/右上角的 MCP → Connect（按钮变为紫色 / Connected），连接成功后这里会自动变绿（每 2.5 秒自动检测，最多等待 2 分钟）。
+          </p>
+        )}
+        {penpotTest && !penpotWaiting && (
           <p
             className="sub"
             style={{
               margin: '8px 0 0',
-              color: penpotTest.ok ? 'var(--success, #3ddc97)' : 'var(--warn)',
+              color: penpotTest.ok && penpotTest.sessionConnected !== false ? 'var(--success, #3ddc97)' : 'var(--warn)',
               wordBreak: 'break-word',
             }}
           >
-            {penpotTest.ok
-              ? `连接成功：发现 ${penpotTest.toolCount ?? 0} 个 MCP 工具${(penpotTest.tools ?? []).length ? `（${(penpotTest.tools ?? []).slice(0, 8).join('、')}${(penpotTest.tools ?? []).length > 8 ? ' 等' : ''}）` : ''}${penpotTest.serverInfo?.name ? ` · ${penpotTest.serverInfo.name}${penpotTest.serverInfo.version ? ` ${penpotTest.serverInfo.version}` : ''}` : ''}`
-              : `连接失败：${penpotTest.error || '未知错误'}`}
+            {!penpotTest.ok
+              ? `连接失败：${penpotTest.error || '未知错误'}`
+              : penpotTest.sessionConnected === false
+                ? `MCP 服务已连接（发现 ${penpotTest.toolCount ?? 0} 个工具），但尚未检测到已连接的 Penpot 设计文件。${penpotTest.warning || '请在 Penpot 打开设计文件后点击 MCP → Connect，再重新测试。'}`
+                : `${penpotTest.sessionConnected === true ? '连接成功：MCP 服务和 Penpot 设计文件会话均已连接' : 'MCP 服务连接成功'}，发现 ${penpotTest.toolCount ?? 0} 个工具${(penpotTest.tools ?? []).length ? `（${(penpotTest.tools ?? []).slice(0, 8).join('、')}${(penpotTest.tools ?? []).length > 8 ? ' 等' : ''}）` : ''}${penpotTest.serverInfo?.name ? ` · ${penpotTest.serverInfo.name}${penpotTest.serverInfo.version ? ` ${penpotTest.serverInfo.version}` : ''}` : ''}${penpotTest.warning ? `；${penpotTest.warning}` : ''}`}
           </p>
         )}
         <p className="sub" style={{ margin: '8px 0 0', wordBreak: 'break-word' }}>
-          MCP 入口：{(penpotUrl.trim() || 'http://10.200.26.183:9001').replace(/\/+$/, '')}/mcp/stream；Key 仅保存在本机并加密，界面不回显。测试只读取 MCP 工具列表，不会修改任何设计文件。
+          MCP 入口：{(penpotUrl.trim() || 'http://10.200.26.183:9001').replace(/\/+$/, '')}/mcp/stream；Key 仅保存在本机并加密，界面不回显。测试会读取 MCP 工具列表并用只读工具检查设计文件会话，不会修改设计文件；「保存并等待连接」会在 MCP 服务连通后自动等待你在 Penpot 点击 MCP → Connect。
         </p>
       </div>
 

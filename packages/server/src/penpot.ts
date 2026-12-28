@@ -6,6 +6,10 @@ export interface PenpotTestResult {
   tools?: string[];
   protocolVersion?: string;
   serverInfo?: { name?: string; version?: string };
+  /** MCP 服务可用后，进一步通过只读 high_level_overview 检查是否有已连接的 Penpot 设计文件会话 */
+  sessionConnected?: boolean;
+  sessionError?: string;
+  warning?: string;
   error?: string;
 }
 
@@ -13,6 +17,44 @@ function normalizePenpotBase(raw: string): string {
   let base = String(raw ?? '').trim() || DEFAULT_PENPOT_URL;
   if (!/^https?:\/\//i.test(base)) base = `http://${base}`;
   return base.replace(/\/+$/, '');
+}
+
+/**
+ * 支持用户直接粘贴 Penpot 提供的完整 MCP 链接（含 /mcp/stream?userToken=...）：
+ * 自动拆成 Penpot 站点地址和 MCP Key；普通地址 + Key 原样保留。
+ */
+export function parsePenpotInput(urlInput: string, keyInput = ''): { url: string; key: string } {
+  let url = String(urlInput ?? '').trim() || DEFAULT_PENPOT_URL;
+  let key = String(keyInput ?? '').trim();
+  const splitUrl = (raw: string): { url: string; key: string } | null => {
+    const s = raw.trim();
+    if (!s || !/\/mcp\/stream(?:\?|#|$)/i.test(s)) return null;
+    try {
+      const u = new URL(/^https?:\/\//i.test(s) ? s : `http://${s}`);
+      const token = u.searchParams.get('userToken') ?? '';
+      u.searchParams.delete('userToken');
+      u.hash = '';
+      if (/\/mcp\/stream\/?$/i.test(u.pathname)) {
+        u.pathname = u.pathname.replace(/\/mcp\/stream\/?$/i, '') || '/';
+      }
+      let base = u.toString();
+      if (!base.endsWith('/')) base += '/';
+      return { url: base, key: token };
+    } catch {
+      return null;
+    }
+  };
+  const fromUrl = splitUrl(url);
+  if (fromUrl) {
+    url = fromUrl.url;
+    if (fromUrl.key) key = fromUrl.key;
+  }
+  const fromKey = splitUrl(key);
+  if (fromKey) {
+    url = fromKey.url;
+    key = fromKey.key || key;
+  }
+  return { url: url || DEFAULT_PENPOT_URL, key };
 }
 
 /** 生成拼好的 Penpot MCP Streamable HTTP 地址（含 userToken，不对外返回给前端） */
@@ -85,6 +127,32 @@ function parseRpcBody(text: string, contentType: string, id: number): any | null
   try { return pick(JSON.parse(trimmed)); } catch { return null; }
 }
 
+function rpcResultText(msg: any): string {
+  const result = msg?.result;
+  if (!result || typeof result !== 'object') return '';
+  if (Array.isArray(result.content)) {
+    return result.content
+      .map((c: any) => {
+        if (!c) return '';
+        if (typeof c.text === 'string') return c.text;
+        if (typeof c.data === 'string') return c.data;
+        return '';
+      })
+      .filter(Boolean)
+      .join('\n');
+  }
+  try { return JSON.stringify(result); } catch { return ''; }
+}
+
+function penpotSessionHint(errorText: string): string {
+  const detail = String(errorText ?? '').replace(/\s+/g, ' ').trim().slice(0, 260);
+  return [
+    'MCP 服务和 Key 已连通，但当前没有已连接的 Penpot 设计文件会话。',
+    '请打开 Penpot 并进入一个设计文件（不是仪表盘），点击文件工具栏或右上角的 MCP 按钮选择 MCP → Connect，确认按钮显示已连接（紫色 / Connected）并保持该标签页开启，然后重新测试。',
+    detail ? `（Penpot 返回：${detail}）` : '',
+  ].filter(Boolean).join(' ');
+}
+
 function friendlyHttpError(status: number, detail: string): string {
   if (status === 401 || status === 403) return 'MCP Key 无效、已过期或没有权限；请到 Penpot「账号 → 集成 → MCP Server」重新生成 Key';
   if (status === 404) return 'MCP 入口不存在；请确认 Penpot 已启用 enable-mcp，且地址与端口正确';
@@ -97,10 +165,42 @@ function friendlyHttpError(status: number, detail: string): string {
  * 测试 Penpot MCP 远程连接：initialize → notifications/initialized → tools/list。
  * 只验证 MCP 服务与 Key，不会修改任何设计文件。
  */
-export async function testPenpotMcpConnection(opts: { url?: string; key?: string } = {}): Promise<PenpotTestResult> {
+let lastPenpotTest: { testedAt: number; result: PenpotTestResult } | null = null;
+
+export function penpotStatusSnapshot() {
   const s = getSettings();
-  const base = String(opts.url ?? s.penpotUrl ?? DEFAULT_PENPOT_URL).trim() || DEFAULT_PENPOT_URL;
-  const key = String(opts.key ?? '').trim() || s.penpotMcpKey || '';
+  const configured = s.penpotEnabled && !!s.penpotMcpKey;
+  const result = lastPenpotTest?.result;
+  return {
+    enabled: s.penpotEnabled,
+    configured,
+    keySet: !!s.penpotMcpKey,
+    url: s.penpotUrl || DEFAULT_PENPOT_URL,
+    testedAt: lastPenpotTest?.testedAt ?? 0,
+    serviceOk: result ? result.ok : undefined,
+    sessionConnected: result?.sessionConnected,
+    toolCount: result?.toolCount ?? 0,
+    tools: result?.tools ?? [],
+    error: result && !result.ok ? (result.error ?? '') : '',
+    sessionError: result?.sessionError ?? '',
+    warning: result?.warning ?? '',
+  };
+}
+
+export async function testPenpotMcpConnection(opts: { url?: string; key?: string } = {}): Promise<PenpotTestResult> {
+  const result = await runPenpotTestConnection(opts);
+  lastPenpotTest = { testedAt: Date.now(), result };
+  return result;
+}
+
+async function runPenpotTestConnection(opts: { url?: string; key?: string } = {}): Promise<PenpotTestResult> {
+  const s = getSettings();
+  const parsedInput = parsePenpotInput(
+    String(opts.url ?? s.penpotUrl ?? DEFAULT_PENPOT_URL).trim() || DEFAULT_PENPOT_URL,
+    String(opts.key ?? '').trim(),
+  );
+  const base = parsedInput.url;
+  const key = parsedInput.key || s.penpotMcpKey || '';
   const url = penpotMcpUrl(base, key);
   const hasToken = (() => {
     try { return !!new URL(url).searchParams.get('userToken'); } catch { return false; }
@@ -183,12 +283,55 @@ export async function testPenpotMcpConnection(opts: { url?: string; key?: string
       : [];
     if (!tools.length) return { ok: false, error: 'Penpot MCP 连接成功但没有返回任何工具，请确认 MCP 服务版本与 enable-mcp 配置' };
 
+    // 4) 只读探测是否已有 Penpot 设计文件会话连接
+    let sessionConnected: boolean | undefined;
+    let sessionError = '';
+    if (tools.includes('high_level_overview')) {
+      try {
+        const probeRes = await post({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'high_level_overview', arguments: {} } }, 12_000);
+        const probeText = await probeRes.text().catch(() => '');
+        if (!probeRes.ok) {
+          sessionConnected = false;
+          sessionError = friendlyHttpError(probeRes.status, probeText);
+        } else {
+          const probeMsg = parseRpcBody(probeText, probeRes.headers.get('content-type') ?? '', 3);
+          if (probeMsg?.error) {
+            sessionConnected = false;
+            sessionError = String(probeMsg.error?.message ?? JSON.stringify(probeMsg.error)).slice(0, 300);
+          } else {
+            const text = rpcResultText(probeMsg);
+            const isErr = probeMsg?.result?.isError === true;
+            if (!isErr) {
+              sessionConnected = true;
+            } else {
+              const noSession = /no penpot sessions?|not connected|session.*not.*(found|connected)|no session/i.test(text);
+              const multipleSessions = !noSession && /multiple|several|session ?id|sessionid/i.test(text);
+              if (multipleSessions) {
+                sessionConnected = true;
+                sessionError = text.slice(0, 260);
+              } else {
+                sessionConnected = false;
+                sessionError = text.slice(0, 300) || '未能检测到已连接的 Penpot 设计文件会话';
+              }
+            }
+          }
+        }
+      } catch (e) {
+        sessionConnected = false;
+        sessionError = String((e as Error)?.message ?? e);
+      }
+    }
+
+    const warning = sessionConnected === false ? penpotSessionHint(sessionError) : undefined;
     return {
       ok: true,
       toolCount: tools.length,
       tools,
       protocolVersion,
       serverInfo,
+      ...(sessionConnected !== undefined ? { sessionConnected } : {}),
+      ...(sessionConnected === false ? { sessionError, warning } : {}),
+      ...(sessionConnected === true && sessionError ? { warning: `检测到多个或需选择的 Penpot 会话：${sessionError}` } : {}),
     };
   } catch (e) {
     const msg = String((e as Error)?.message ?? e);

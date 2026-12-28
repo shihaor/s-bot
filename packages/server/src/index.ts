@@ -189,7 +189,7 @@ import {
 } from './gitlab.js';
 import { manifestFromAgent, manifestToPrompt, manifestToYaml, normalizeAgentManifest, parseManifest, type AgentManifest } from './agentSchema.js';
 import { buildAgentUsage } from './agentUsage.js';
-import { testPenpotMcpConnection } from './penpot.js';
+import { parsePenpotInput, penpotStatusSnapshot, testPenpotMcpConnection } from './penpot.js';
 import {
   addOptimizationProposal,
   buildAgentDiagnosis,
@@ -751,6 +751,14 @@ app.get('/api/settings', (c) => c.json({ data: settingsForClient() }));
 
 app.patch('/api/settings', async (c) => {
   const b = await c.req.json().catch(() => ({} as any));
+  const currentForPenpot = getSettings();
+  let penpotUrlPatch = typeof b?.penpotUrl === 'string' ? b.penpotUrl.trim() : undefined;
+  let penpotKeyPatch = typeof b?.penpotMcpKey === 'string' && b.penpotMcpKey.trim() ? b.penpotMcpKey.trim() : undefined;
+  if (penpotUrlPatch || penpotKeyPatch) {
+    const parsed = parsePenpotInput(penpotUrlPatch ?? currentForPenpot.penpotUrl, penpotKeyPatch ?? '');
+    if (penpotUrlPatch || (penpotKeyPatch && /^https?:\/\//i.test(penpotKeyPatch))) penpotUrlPatch = parsed.url;
+    if (penpotKeyPatch) penpotKeyPatch = parsed.key || penpotKeyPatch;
+  }
   saveSettings({
     baseUrl: typeof b?.baseUrl === 'string' ? b.baseUrl.trim() : undefined,
     apiKey: typeof b?.apiKey === 'string' ? b.apiKey.trim() : undefined,
@@ -810,9 +818,9 @@ app.patch('/api/settings', async (c) => {
     jmeterPath: typeof b?.jmeterPath === 'string' ? b.jmeterPath.trim() : undefined,
     jmeterJavaHome: typeof b?.jmeterJavaHome === 'string' ? b.jmeterJavaHome.trim() : undefined,
     penpotEnabled: typeof b?.penpotEnabled === 'boolean' ? b.penpotEnabled : undefined,
-    penpotUrl: typeof b?.penpotUrl === 'string' ? b.penpotUrl.trim() : undefined,
+    penpotUrl: penpotUrlPatch,
     // Key 留空表示保持原值；只有明确传入非空字符串才替换
-    penpotMcpKey: typeof b?.penpotMcpKey === 'string' && b.penpotMcpKey.trim() ? b.penpotMcpKey.trim() : undefined,
+    penpotMcpKey: penpotKeyPatch,
     modelMaxConcurrency: Number.isFinite(Number(b?.modelMaxConcurrency))
       ? Math.min(32, Math.max(1, Math.round(Number(b.modelMaxConcurrency))))
       : undefined,
@@ -880,7 +888,7 @@ app.patch('/api/settings', async (c) => {
   return c.json({ data: settingsForClient() });
 });
 
-/** 测试 Penpot MCP 连接（只验证 MCP 服务和 Key，不会修改设计文件） */
+/** 测试 Penpot MCP 连接（先验证 MCP 服务和工具列表，再用只读工具检查设计文件会话；不修改设计文件） */
 app.post('/api/penpot/test', async (c) => {
   const b = await c.req.json().catch(() => ({} as any));
   const result = await testPenpotMcpConnection({
@@ -889,6 +897,9 @@ app.post('/api/penpot/test', async (c) => {
   });
   return c.json({ data: result });
 });
+
+/** 最近一次 Penpot 连接检测快照（设置页 / 连接拓扑共用） */
+app.get('/api/penpot/status', (c) => c.json({ data: penpotStatusSnapshot() }));
 
 /** 浏览器离线包 / 本机浏览器检测（设置页给出可选项） */
 app.get('/api/browser/info', (c) => c.json({ data: browserToolkitInfo() }));
@@ -3623,22 +3634,41 @@ app.get('/api/topology', async (c) => {
       const penpotUrl = s.penpotUrl || DEFAULT_PENPOT_URL;
       const configured = s.penpotEnabled && !!s.penpotMcpKey;
       const enabledNoKey = s.penpotEnabled && !s.penpotMcpKey;
+      const ps = penpotStatusSnapshot();
+      let penpotStatus: 'online' | 'warn' | 'offline' = configured ? 'online' : enabledNoKey ? 'warn' : 'offline';
+      let penpotDetail = configured
+        ? '已配置 Penpot MCP（尚未检测设计文件会话）：智能体可设计页面、只读评审页面，并把设计稿转成 Vue2 / Vue3 / React 代码；可配合 Playwright 做截图对比。'
+        : enabledNoKey
+          ? '已启用 Penpot MCP，但还没填写 MCP Key；请到「设置 → 设计（Penpot MCP）」填写。'
+          : '未启用：去「设置 → 设计（Penpot MCP）」填写 Penpot 地址和 MCP Key 并启用。';
+      if (configured && ps.testedAt) {
+        if (ps.serviceOk === false) {
+          penpotStatus = 'warn';
+          penpotDetail = `MCP 测试失败：${ps.error || '请检查地址和 MCP Key'}`;
+        } else if (ps.sessionConnected === false) {
+          penpotStatus = 'warn';
+          penpotDetail = 'MCP 服务已连接，但等待 Penpot 设计文件连接：在 Penpot 打开文件后点击 MCP → Connect（按钮变紫色 / Connected），然后回到设置页重新测试。';
+        } else if (ps.sessionConnected === true) {
+          penpotStatus = 'online';
+          penpotDetail = `已连接：MCP 服务和 Penpot 设计文件会话均已连接（${ps.toolCount || 0} 个工具）；智能体可设计页面、只读评审并转 Vue2 / Vue3 / React 代码。`;
+        }
+      }
       return node({
         id: 'penpot', name: 'Penpot 设计', sub: 'PENPOT MCP', kind: 'service', icon: 'penpot',
-        status: configured ? 'online' : enabledNoKey ? 'warn' : 'offline',
-        detail: configured
-          ? '已配置 Penpot MCP：智能体可设计页面、只读评审页面，并把设计稿转成 Vue2 / Vue3 / React 代码；可配合 Playwright 做截图对比。'
-          : enabledNoKey
-            ? '已启用 Penpot MCP，但还没填写 MCP Key；请到「设置 → 设计（Penpot MCP）」填写。'
-            : '未启用：去「设置 → 设计（Penpot MCP）」填写 Penpot 地址和 MCP Key 并启用。',
+        status: penpotStatus,
+        detail: penpotDetail,
         address: penpotUrl,
         meta: {
           enabled: s.penpotEnabled,
           configured,
           url: penpotUrl,
           mcpPath: `${String(penpotUrl).replace(/\/+$/, '')}/mcp/stream`,
-            designWrite: true,
+          designWrite: true,
           reviewReadOnly: true,
+          testedAt: ps.testedAt,
+          serviceOk: ps.serviceOk,
+          sessionConnected: ps.sessionConnected,
+          toolCount: ps.toolCount,
         },
       });
     })(),
@@ -8875,7 +8905,7 @@ function buildOpencodePrompt(
       '2. 设计页面 / 生成页面：可以直接写入，但先读取现有组件、颜色、字体、间距 token 和页面结构，优先复用已有组件与 token；大规模修改、删除、重排前先向用户说明并确认；分小步创建，完成后概述改动并尽量导出预览图确认。',
       '3. 设计稿转代码：支持 Vue2、Vue3、React。先确认目标项目和框架/样式方案（用户未指定则先问）；Vue2 优先 Options API + 项目现有样式方案，Vue3 可用 Composition API / <script setup>，React 用函数组件 + Hooks，并跟随项目是否使用 TypeScript、Tailwind 或 CSS Modules。读取页面结构、文本、组件和 token，导出所需图标/图片；按目标项目已有规范生成组件与样式；写入工作区后尽量运行构建、类型检查或测试。',
       '4. 设计稿转代码的视觉验证：如果当前工具里有 Playwright / 浏览器工具（browser_navigate、browser_resize、browser_take_screenshot 等），启动生成的页面并用与设计稿一致的视口截图，再与 Penpot 的 export_shape 设计图对比，优先修正布局、颜色、字体、间距差异，修正后重新截图确认；如果没有浏览器工具或模型不支持看图，至少完成构建、类型检查或测试，并明确说明未做截图对比。不要把 Playwright 当作 Penpot 的连接通道，浏览器只用于预览和对比生成的页面。',
-      '4. 如果 Penpot MCP 工具报未连接、会话失效或无权限，明确告诉用户检查 Penpot 文件是否已打开并连接 MCP，不要假装操作成功。',
+      '5. Penpot 会话连接错误处理：如果工具返回 "No Penpot sessions are connected" / 会话未连接 / 会话失效 / 无权限，说明 MCP 服务和 Key 可能已经连通，但当前没有已连接的 Penpot 设计文件会话。请立即用清晰步骤告诉用户，不要在未连接时继续设计或假装成功：① 在浏览器打开 Penpot 并进入一个设计文件（不是仪表盘）；② 点击文件工具栏或右上角的 MCP 按钮，选择 MCP → Connect，确认按钮变为紫色 / 显示 Connected；③ 保持该 Penpot 标签页开启，不要让它休眠或长时间切到后台（2.20 支持多文件时可分别为每个标签页连接）；④ 如果连接后几秒按钮又变灰或断开，先硬刷新（Ctrl+Shift+R）或清除 Penpot 站点数据；仍不行则可能是 Penpot 2.20 的 MCP 断连已知问题，建议升级 Penpot 修复版本；⑤ 请用户确认已连接后，再调用 high_level_overview 验证并继续任务。若用户回复「已连接 / 连好了 / 重试」等，立即重新调用 high_level_overview 验证，确认成功后直接继续原设计 / 评审 / 转代码任务，不要让用户重说需求；若工具本身不可用或无权限，再检查设置里的地址和 MCP Key。',
     ].join('\n')
     : '';
 

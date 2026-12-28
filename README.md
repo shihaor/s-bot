@@ -183,7 +183,8 @@ cp .env.example .env
 
 ### 🎨 Penpot 设计（MCP）
 
-- 在「设置 → 设计（Penpot MCP）」填写 Penpot 地址（默认 `http://10.200.26.183:9001/`）和 MCP Key（在 Penpot「账号 → 集成 → MCP Server」生成），点击「保存并测试连接」；Key 加密保存在本机且界面不回显，保存后执行引擎自动重启并加载远程 MCP 工具；
+- 在「设置 → 设计（Penpot MCP）」可直接粘贴 Penpot「账号 → 集成 → MCP Server」复制的完整 MCP 链接（自动拆出地址和 Key），也可以只填 Penpot 地址（默认 `http://10.200.26.183:9001/`）和 MCP Key；点「保存并等待连接」后 Key 加密保存、界面不回显，执行引擎自动重启并加载远程 MCP 工具；
+- 测试连接会验证两层：MCP 服务/工具列表（如 `execute_code`、`high_level_overview`、`penpot_api_info`、`export_shape`）以及通过只读 `high_level_overview` 检查是否已有 Penpot 设计文件会话连接；如果服务连通但还没有设计文件会话，会自动每 2.5 秒轮询（最多 2 分钟），在 Penpot 文件里点击工具栏/右上角的 MCP → Connect（按钮变紫色 / Connected）后自动变绿；也可点「打开 Penpot」直接打开站点或点「立即检测」手动重试。若连接后几秒断开，先硬刷新或清除 Penpot 站点数据，仍不行时检查/升级修复了该 MCP 断连问题的 Penpot 版本；
 - 设计页面：智能体读取现有组件、颜色、字体、间距 token 和页面结构后直接创建/修改页面，优先复用已有设计规范，大规模改动前先说明；
 - 评审页面：强制只读，只分析不修改设计文件，输出问题清单、严重程度、定位、依据和修改建议；
 - 设计稿转代码：支持 Vue2、Vue3、React，自动识别或遵循目标项目的框架、TypeScript、Tailwind / CSS Modules 等方案；

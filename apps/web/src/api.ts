@@ -2877,10 +2877,35 @@ export interface PenpotTestResult {
   tools?: string[];
   protocolVersion?: string;
   serverInfo?: { name?: string; version?: string };
+  /** 是否检测到已连接的 Penpot 设计文件会话 */
+  sessionConnected?: boolean;
+  sessionError?: string;
+  warning?: string;
   error?: string;
 }
 
-/** 测试 Penpot MCP 远程连接（只验证 MCP 服务与 Key，不改设计文件） */
+export interface PenpotStatusSnapshot {
+  enabled: boolean;
+  configured: boolean;
+  keySet: boolean;
+  url: string;
+  testedAt: number;
+  serviceOk?: boolean;
+  sessionConnected?: boolean;
+  toolCount: number;
+  tools: string[];
+  error: string;
+  sessionError: string;
+  warning: string;
+}
+
+/** 最近一次 Penpot 连接检测快照 */
+export async function fetchPenpotStatus(): Promise<PenpotStatusSnapshot> {
+  const r = await getJson<{ data: PenpotStatusSnapshot }>('/api/penpot/status');
+  return r.data;
+}
+
+/** 测试 Penpot MCP 远程连接（验证 MCP 服务、工具列表与设计文件会话，不改设计文件） */
 export async function testPenpotConfig(url: string, key = ''): Promise<PenpotTestResult> {
   const res = await apiFetch('/api/penpot/test', {
     method: 'POST',
