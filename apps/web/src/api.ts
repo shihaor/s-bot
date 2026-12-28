@@ -1473,9 +1473,10 @@ export interface HomeActionField {
 export interface HomeActionView {
   kind: 'workbench';
   id: string;
-  actionId: 'theme.configure' | 'ragflow.configure' | 'server.connect';
+  actionId: 'theme.configure' | 'ragflow.configure' | 'server.connect' | 'mattermost.configure' | 'model.configure' | 'seafile.configure' | 'gitlab.configure' | 'jmeter.configure' | 'browser.configure' | 'office.configure';
   title: string;
   reply: string;
+  submitLabel?: string;
   status: 'collecting' | 'error' | 'select_kb' | 'completed';
   fields: HomeActionField[];
   values?: Record<string, string>;

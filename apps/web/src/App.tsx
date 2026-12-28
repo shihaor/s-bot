@@ -5264,13 +5264,16 @@ export default function App() {
   function recordHomeActionHistory(action: HomeActionView) {
     if (action.status !== 'completed') return;
     const nowAt = Date.now();
+    const summary = typeof action.result?.summary === 'string' ? action.result.summary : '';
     const title = action.actionId === 'theme.configure'
       ? `配置主题：${String(action.result?.themeLabel ?? action.result?.theme ?? '')}`
       : action.actionId === 'ragflow.configure'
         ? `配置 RAGFlow（启用 ${String(action.result?.enabledCount ?? action.selectedKbIds?.length ?? 0)} 个知识库）`
-        : action.result?.server
-          ? `连接服务器 ${String(action.result.server.name)}（${String(action.result.server.host)}）`
-          : '连接服务器';
+        : action.actionId === 'server.connect'
+          ? action.result?.server
+            ? `连接服务器 ${String(action.result.server.name)}（${String(action.result.server.host)}）`
+            : '连接服务器'
+          : (summary || action.title);
     const snapshot: HomeActionView = {
       kind: 'workbench',
       id: action.id,
@@ -5312,11 +5315,12 @@ export default function App() {
       if (next.status === 'error' && next.error) showToast(next.error);
       else if (next.status === 'select_kb') showToast('RAGFlow 连接成功，请勾选要启用的知识库');
       else if (next.status === 'completed') {
-        showToast(next.actionId === 'ragflow.configure'
+        const summary = typeof next.result?.summary === 'string' ? next.result.summary : '';
+        showToast(summary || (next.actionId === 'ragflow.configure'
           ? 'RAGFlow 已配置完成'
           : next.actionId === 'server.connect'
             ? '服务器已连接，智能体免密密钥已生成'
-            : '配置已完成');
+            : '配置已完成'));
       }
     } catch (e) {
       showToast(String((e as Error)?.message ?? e));

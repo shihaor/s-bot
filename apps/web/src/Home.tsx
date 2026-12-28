@@ -527,11 +527,12 @@ function HomeActionCard({
       : action.status === 'error'
         ? '需要修正'
         : '待填写';
-  const primaryLabel = action.actionId === 'theme.configure'
-    ? '应用主题'
-    : action.actionId === 'ragflow.configure'
-      ? '保存并测试连接'
-      : '测试连接并生成密钥';
+  const primaryLabel = action.submitLabel
+    || (action.actionId === 'theme.configure'
+      ? '应用主题'
+      : action.actionId === 'ragflow.configure'
+        ? '保存并测试连接'
+        : '测试连接并生成密钥');
   const allSelected = datasets.length > 0 && selectedKb.length >= datasets.length;
   const themeOptions = action.fields.find((f) => f.key === 'theme')?.options ?? [];
 
@@ -571,7 +572,17 @@ function HomeActionCard({
               {action.fields.map((f) => (
                 <label key={f.key} className={`hp-action-field${f.key === 'keyContent' ? ' wide' : ''}`}>
                   <span>{f.label}{f.required && !f.hasValue ? ' *' : ''}</span>
-                  {f.type === 'textarea' ? (
+                  {f.type === 'select' ? (
+                    <select
+                      className="input"
+                      value={values[f.key] ?? ''}
+                      onChange={(e) => setValues((prev) => ({ ...prev, [f.key]: e.target.value }))}
+                    >
+                      {f.options?.map((opt) => (
+                        <option key={opt.value} value={opt.value}>{opt.label}</option>
+                      ))}
+                    </select>
+                  ) : f.type === 'textarea' ? (
                     <textarea
                       className="input hp-action-textarea"
                       value={values[f.key] ?? ''}
@@ -658,6 +669,9 @@ function HomeActionCard({
               已保存服务器 <b>{String(action.result.server.name)}</b>（{String(action.result.server.username)}@{String(action.result.server.host)}:{String(action.result.server.port)}）
               {action.result.agentKeyInstalled ? ' · 智能体免密密钥已生成并验证' : ''}
             </>
+          )}
+          {action.actionId !== 'theme.configure' && action.actionId !== 'ragflow.configure' && action.actionId !== 'server.connect' && (
+            <>{String(action.result?.summary || `${action.title}已完成`)}</>
           )}
         </div>
       )}

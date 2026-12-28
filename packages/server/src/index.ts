@@ -5252,7 +5252,7 @@ const TASK_CHAIN_PROMPT = `你是 S-BOT 的工作助手兼陪伴伙伴。先判�
 - 每个步骤都要具体可执行：title 不超过 20 字；description 写清楚目标、关键动作和验收标准，不超过 200 字。
 - priority 只能是 high / mid / low。
 
-【C. 工作台配置】用户明确要配置 S-BOT 主题/配色、连接或配置 RAGFlow/知识库、连接或添加服务器/SSH → kind="workbench"，actionId 只能是 "theme.configure" / "ragflow.configure" / "server.connect"，reply 用一句话说明会打开对应的配置卡片。其他任务或闲聊不要输出 workbench。
+【C. 工作台配置】用户明确要配置 S-BOT 主题/配色、RAGFlow/知识库、服务器/SSH、Mattermost、模型服务、Seafile 同步、GitLab、JMeter、浏览器工具或 Office 工具 → kind="workbench"，actionId 只能是 "theme.configure" / "ragflow.configure" / "server.connect" / "mattermost.configure" / "model.configure" / "seafile.configure" / "gitlab.configure" / "jmeter.configure" / "browser.configure" / "office.configure"，reply 用一句话说明会打开对应的配置卡片。其他任务或闲聊不要输出 workbench。
 
 用户称呼：{USER}
 当前时间：{TIME}
@@ -5263,7 +5263,7 @@ const TASK_CHAIN_PROMPT = `你是 S-BOT 的工作助手兼陪伴伙伴。先判�
 只输出 JSON，不要输出其他文字：
 闲聊：{"kind":"chat","reply":"自然、温暖、有延展的中文回复（约150-300字）","suggestions":["可点击气泡1","可点击气泡2"]}
 任务：{"kind":"chain","title":"任务链标题（15字内）","summary":"一句话说明整体推进思路","steps":[{"title":"步骤标题","description":"具体要做什么","priority":"mid","need":"所需能力/岗位（10字内）"}]}
-工作台：{"kind":"workbench","actionId":"theme.configure|ragflow.configure|server.connect","reply":"一句话说明"}`;
+工作台：{"kind":"workbench","actionId":"theme.configure|ragflow.configure|server.connect|mattermost.configure|model.configure|seafile.configure|gitlab.configure|jmeter.configure|browser.configure|office.configure","reply":"一句话说明"}`;
 
 const ASSIGN_AGENT_PROMPT = `你是 S-BOT 的任务指派专家。请为下面每个任务步骤，从可用智能体名单中选出最匹配的一个智能体（只能使用名单里的 id；没有合适人选就留空字符串，不要硬凑）。
 
@@ -5903,7 +5903,17 @@ app.post('/api/home-greeting', async (c) => {
 });
 
 /* ---------- 首页工作台：交互式配置（主题 / RAGFlow / 服务器连接） ---------- */
-type HomeActionKind = 'theme.configure' | 'ragflow.configure' | 'server.connect';
+type HomeActionKind =
+  | 'theme.configure'
+  | 'ragflow.configure'
+  | 'server.connect'
+  | 'mattermost.configure'
+  | 'model.configure'
+  | 'seafile.configure'
+  | 'gitlab.configure'
+  | 'jmeter.configure'
+  | 'browser.configure'
+  | 'office.configure';
 
 interface HomeActionFieldView {
   key: string;
@@ -5958,6 +5968,43 @@ function createHomeActionSession(actionId: HomeActionKind): HomeActionSession {
     values.ragflowBaseUrl = s.ragflowBaseUrl || '';
     values.ragflowApiKey = s.ragflowApiKey || '';
     selectedKbIds = s.ragflowEnabledKbs ?? [];
+  } else if (actionId === 'mattermost.configure') {
+    const s = getSettings();
+    values.mattermostUrl = s.mattermostUrl || '';
+    values.mattermostToken = s.mattermostToken || '';
+    values.mattermostClientId = s.mattermostClientId || '';
+    values.mattermostClientSecret = s.mattermostClientSecret || '';
+    values.mattermostBridgeEnabled = s.mattermostBridgeEnabled ? '1' : '0';
+  } else if (actionId === 'model.configure') {
+    values.name = '';
+    values.baseUrl = '';
+    values.model = '';
+    values.apiKey = '';
+    values.setDefault = '1';
+  } else if (actionId === 'seafile.configure') {
+    const s = getSettings();
+    values.seafileUrl = s.seafileUrl || '';
+    values.seafileUsername = s.seafileUsername || '';
+    values.seafilePassword = s.seafilePassword || '';
+    values.seafileSyncEnabled = s.seafileSyncEnabled ? '1' : '0';
+    values.seafileSyncMinutes = String(s.seafileSyncMinutes || 30);
+  } else if (actionId === 'gitlab.configure') {
+    const s = getSettings();
+    values.gitlabBaseUrl = s.gitlabBaseUrl || '';
+    values.gitlabToken = s.gitlabToken || '';
+  } else if (actionId === 'jmeter.configure') {
+    const s = getSettings();
+    values.jmeterEnabled = s.jmeterEnabled ? '1' : '0';
+    values.jmeterPath = s.jmeterPath || '';
+    values.jmeterJavaHome = s.jmeterJavaHome || '';
+  } else if (actionId === 'browser.configure') {
+    const s = getSettings();
+    values.browserEnabled = s.browserEnabled ? '1' : '0';
+    values.browserPath = s.browserPath || '';
+    values.browserMcpDir = s.browserMcpDir || '';
+    values.browserMcpCommand = s.browserMcpCommand || '';
+  } else if (actionId === 'office.configure') {
+    values.officeAction = getSettings().officeEnabled ? 'disable' : 'enable';
   } else {
     values.name = '';
     values.host = '';
@@ -5992,6 +6039,76 @@ function homeActionFields(session: HomeActionSession): HomeActionFieldView[] {
       { key: 'ragflowApiKey', label: 'API Key', type: 'password', placeholder: '在 RAGFlow 里生成的 API Key', hasValue: !!v.ragflowApiKey, hint: '留空则使用已保存的 Key', required: true },
     ];
   }
+  if (session.actionId === 'mattermost.configure') {
+    return [
+      { key: 'mattermostUrl', label: 'Mattermost 地址', type: 'text', placeholder: 'http://10.201.1.70:8065', value: v.mattermostUrl ?? '', required: true },
+      { key: 'mattermostToken', label: 'Bot / 系统 Token', type: 'password', placeholder: 'Mattermost Bot Token', hasValue: !!v.mattermostToken, hint: '留空则使用已保存的 Token' },
+      { key: 'mattermostClientId', label: 'OAuth Client ID', type: 'text', placeholder: 'OAuth2 Client ID', value: v.mattermostClientId ?? '' },
+      { key: 'mattermostClientSecret', label: 'OAuth Client Secret', type: 'password', placeholder: 'OAuth2 Client Secret', hasValue: !!v.mattermostClientSecret, hint: '留空则使用已保存的 Secret' },
+      {
+        key: 'mattermostBridgeEnabled', label: '私聊/频道同步桥接', type: 'select', value: v.mattermostBridgeEnabled ?? '0',
+        options: [{ value: '1', label: '开启桥接' }, { value: '0', label: '关闭桥接' }],
+      },
+    ];
+  }
+  if (session.actionId === 'model.configure') {
+    return [
+      { key: 'name', label: '名称', type: 'text', placeholder: '例如 DeepSeek Chat', value: v.name ?? '', required: true },
+      { key: 'baseUrl', label: 'Base URL', type: 'text', placeholder: 'https://api.deepseek.com/v1', value: v.baseUrl ?? '', required: true },
+      { key: 'model', label: '模型名', type: 'text', placeholder: 'deepseek-chat', value: v.model ?? '', required: true },
+      { key: 'apiKey', label: 'API Key', type: 'password', placeholder: 'sk-...（本地模型可留空）', hasValue: !!v.apiKey },
+      {
+        key: 'setDefault', label: '设为默认模型', type: 'select', value: v.setDefault ?? '1',
+        options: [{ value: '1', label: '是，设为默认' }, { value: '0', label: '否，仅添加' }],
+      },
+    ];
+  }
+  if (session.actionId === 'seafile.configure') {
+    return [
+      { key: 'seafileUrl', label: 'Seafile 地址', type: 'text', placeholder: 'http://10.201.2.46:8000', value: v.seafileUrl ?? '', required: true },
+      { key: 'seafileUsername', label: '用户名 / 邮箱', type: 'text', placeholder: 'Seafile 登录账号', value: v.seafileUsername ?? '', required: true },
+      { key: 'seafilePassword', label: '密码', type: 'password', placeholder: 'Seafile 登录密码', hasValue: !!v.seafilePassword, hint: '留空则使用已保存的密码', required: true },
+      {
+        key: 'seafileSyncEnabled', label: '定时同步', type: 'select', value: v.seafileSyncEnabled ?? '0',
+        options: [{ value: '1', label: '开启定时同步' }, { value: '0', label: '仅保存配置，不同步' }],
+      },
+      { key: 'seafileSyncMinutes', label: '同步间隔（分钟）', type: 'number', placeholder: '30', value: v.seafileSyncMinutes ?? '30' },
+    ];
+  }
+  if (session.actionId === 'gitlab.configure') {
+    return [
+      { key: 'gitlabBaseUrl', label: 'GitLab 地址', type: 'text', placeholder: 'http://gitlab.example.com', value: v.gitlabBaseUrl ?? '', required: true },
+      { key: 'gitlabToken', label: 'Access Token', type: 'password', placeholder: 'GitLab Personal Access Token', hasValue: !!v.gitlabToken, hint: '留空则使用已保存的 Token', required: true },
+    ];
+  }
+  if (session.actionId === 'jmeter.configure') {
+    return [
+      {
+        key: 'jmeterEnabled', label: '启用 JMeter 压测', type: 'select', value: v.jmeterEnabled ?? '0',
+        options: [{ value: '1', label: '启用' }, { value: '0', label: '停用' }],
+      },
+      { key: 'jmeterPath', label: 'JMeter 路径', type: 'text', placeholder: '...\\apache-jmeter\\bin\\jmeter.bat', value: v.jmeterPath ?? '' },
+      { key: 'jmeterJavaHome', label: 'JAVA_HOME（可选）', type: 'text', placeholder: 'JDK 目录，可选', value: v.jmeterJavaHome ?? '' },
+    ];
+  }
+  if (session.actionId === 'browser.configure') {
+    return [
+      {
+        key: 'browserEnabled', label: '启用浏览器工具', type: 'select', value: v.browserEnabled ?? '0',
+        options: [{ value: '1', label: '启用' }, { value: '0', label: '停用' }],
+      },
+      { key: 'browserPath', label: '浏览器路径（可选）', type: 'text', placeholder: 'Chrome / Edge 可执行文件', value: v.browserPath ?? '' },
+      { key: 'browserMcpDir', label: '工具包目录（可选）', type: 'text', placeholder: '离线浏览器工具包目录', value: v.browserMcpDir ?? '' },
+    ];
+  }
+  if (session.actionId === 'office.configure') {
+    return [
+      {
+        key: 'officeAction', label: 'Office 文档工具', type: 'select', value: v.officeAction ?? 'enable',
+        options: [{ value: 'enable', label: '加载并启用 Office 工具' }, { value: 'disable', label: '停用 Office 工具' }],
+      },
+    ];
+  }
   return [
     { key: 'name', label: '名称', type: 'text', placeholder: '可选，默认用主机地址', value: v.name ?? '' },
     { key: 'host', label: '主机地址', type: 'text', placeholder: '10.201.2.38', value: v.host ?? '', required: true },
@@ -6007,43 +6124,67 @@ function homeActionPublicServer(s: NonNullable<ReturnType<typeof getServer>>) {
   return { id: s.id, name: s.name, host: s.host, port: s.port, username: s.username, keyName: s.keyName, note: s.note };
 }
 
+const HOME_ACTION_META: Record<HomeActionKind, { title: string; intro: string; submitLabel: string }> = {
+  'theme.configure': { title: '配置主题', intro: '目前有 3 套主题，点一个选项或直接回复「深色 / 浅色 / 跟随系统」，我可以立即切换。', submitLabel: '应用主题' },
+  'ragflow.configure': { title: '配置 RAGFlow', intro: '我来帮你配置 RAGFlow，确认下面的地址和 API Key 后保存并测试连接。', submitLabel: '保存并测试连接' },
+  'server.connect': { title: '连接服务器', intro: '我来帮你连接服务器，填写下面的信息后我会自动测试连接，并生成、安装智能体免密密钥。', submitLabel: '测试连接并生成密钥' },
+  'mattermost.configure': { title: '配置 Mattermost', intro: '我来帮你配置 Mattermost，确认地址、Token 和 OAuth 信息后保存并测试连接。', submitLabel: '保存并测试连接' },
+  'model.configure': { title: '添加模型服务', intro: '我来帮你添加模型服务，填写名称、Base URL、模型名和 API Key。', submitLabel: '添加模型服务' },
+  'seafile.configure': { title: '配置 Seafile 同步', intro: '我来帮你配置 Seafile 到 RAGFlow 的同步，填写地址、账号和同步间隔。', submitLabel: '保存并测试连接' },
+  'gitlab.configure': { title: '配置 GitLab', intro: '我来帮你配置 GitLab，填写地址和 Access Token 后保存并测试连接。', submitLabel: '保存并测试连接' },
+  'jmeter.configure': { title: '配置 JMeter 压测', intro: '我来帮你配置 JMeter 压测工具，填写 jmeter.bat 路径和可选的 JAVA_HOME。', submitLabel: '保存并检查' },
+  'browser.configure': { title: '配置浏览器工具', intro: '我来帮你配置浏览器工具，选择是否启用并填写可选的浏览器路径。', submitLabel: '保存并应用' },
+  'office.configure': { title: '配置 Office 工具', intro: '我来帮你配置 Office 文档工具，选择启用或停用。', submitLabel: '应用设置' },
+};
+
 function homeActionView(session: HomeActionSession): Record<string, unknown> {
-  let title = '工作台配置';
-  let reply = '';
+  const meta = HOME_ACTION_META[session.actionId];
+  let title = meta.title;
+  let reply = meta.intro;
   if (session.actionId === 'theme.configure') {
-    title = '配置主题';
     const label = HOME_THEME_OPTIONS.find((o) => o.value === session.values.theme)?.label;
     reply = session.status === 'completed'
       ? `已切换为${label || session.values.theme}主题。`
-      : '目前有 3 套主题，点一个选项或直接回复「深色 / 浅色 / 跟随系统」，我可以立即切换。';
+      : meta.intro;
   } else if (session.actionId === 'ragflow.configure') {
-    title = '配置 RAGFlow';
     if (session.status === 'select_kb') reply = 'RAGFlow 连接成功，请勾选要启用的知识库。';
     else if (session.status === 'completed') reply = `RAGFlow 已配置完成，已启用 ${session.selectedKbIds?.length ?? 0} 个知识库。`;
     else if (session.status === 'error') reply = `RAGFlow 配置失败：${session.error || '未知错误'}`;
-    else reply = '我来帮你配置 RAGFlow，确认下面的地址和 API Key 后保存并测试连接。';
-  } else {
-    title = '连接服务器';
+  } else if (session.actionId === 'server.connect') {
     if (session.status === 'completed') reply = '服务器已连接，智能体免密密钥已自动生成并验证，可以直接让智能体连接使用。';
     else if (session.status === 'error') reply = `服务器连接失败：${session.error || '未知错误'}`;
-    else reply = '我来帮你连接服务器，填写下面的信息后我会自动测试连接，并生成、安装智能体免密密钥。';
+  } else if (session.status === 'completed') {
+    reply = String(session.result?.summary || `${meta.title}已完成。`);
+  } else if (session.status === 'error') {
+    reply = `${meta.title}失败：${session.error || '未知错误'}`;
   }
+  const v = session.values;
   const publicValues = session.actionId === 'ragflow.configure'
-    ? { ragflowBaseUrl: session.values.ragflowBaseUrl ?? '' }
+    ? { ragflowBaseUrl: v.ragflowBaseUrl ?? '' }
     : session.actionId === 'server.connect'
-      ? {
-          name: session.values.name ?? '',
-          host: session.values.host ?? '',
-          port: session.values.port ?? '22',
-          username: session.values.username ?? 'root',
-        }
-      : { theme: session.values.theme ?? '' };
+      ? { name: v.name ?? '', host: v.host ?? '', port: v.port ?? '22', username: v.username ?? 'root' }
+      : session.actionId === 'mattermost.configure'
+        ? { mattermostUrl: v.mattermostUrl ?? '', mattermostClientId: v.mattermostClientId ?? '', mattermostBridgeEnabled: v.mattermostBridgeEnabled ?? '0' }
+        : session.actionId === 'model.configure'
+          ? { name: v.name ?? '', baseUrl: v.baseUrl ?? '', model: v.model ?? '', setDefault: v.setDefault ?? '1' }
+          : session.actionId === 'seafile.configure'
+            ? { seafileUrl: v.seafileUrl ?? '', seafileUsername: v.seafileUsername ?? '', seafileSyncEnabled: v.seafileSyncEnabled ?? '0', seafileSyncMinutes: v.seafileSyncMinutes ?? '30' }
+            : session.actionId === 'gitlab.configure'
+              ? { gitlabBaseUrl: v.gitlabBaseUrl ?? '' }
+              : session.actionId === 'jmeter.configure'
+                ? { jmeterEnabled: v.jmeterEnabled ?? '0', jmeterPath: v.jmeterPath ?? '', jmeterJavaHome: v.jmeterJavaHome ?? '' }
+                : session.actionId === 'browser.configure'
+                  ? { browserEnabled: v.browserEnabled ?? '0', browserPath: v.browserPath ?? '', browserMcpDir: v.browserMcpDir ?? '' }
+                  : session.actionId === 'office.configure'
+                    ? { officeAction: v.officeAction ?? 'enable' }
+                    : { theme: v.theme ?? '' };
   return {
     kind: 'workbench',
     id: session.id,
     actionId: session.actionId,
     title,
     reply,
+    submitLabel: meta.submitLabel,
     status: session.status,
     fields: homeActionFields(session),
     values: publicValues,
@@ -6058,9 +6199,16 @@ function detectHomeActionKind(prompt: string): HomeActionKind | null {
   const p = String(prompt ?? '').trim();
   if (!p) return null;
   if (/(主题|配色|深色模式|浅色模式|暗色模式)/.test(p) && /(配置|设置|切换|改|换|调整|选|用)/.test(p)) return 'theme.configure';
-  if (/ragflow/i.test(p) && /(配置|设置|连接|地址|key|密钥|知识库|接入|绑定)/i.test(p)) return 'ragflow.configure';
-  if (/(服务器|ssh)/i.test(p) && /(连接|添加|配置|新建|接入|维护|密钥|生成)/i.test(p)) return 'server.connect';
+  if (/ragflow/i.test(p) && /(配置|配一下|设置|连接|地址|key|密钥|知识库|接入|绑定)/i.test(p)) return 'ragflow.configure';
+  if (/(服务器|ssh)/i.test(p) && /(连接|添加|配置|配一下|新建|接入|维护|密钥|生成)/i.test(p)) return 'server.connect';
   if (/(连接|添加|配置).{0,12}(?:\d{1,3}\.){3}\d{1,3}/.test(p)) return 'server.connect';
+  if (/mattermost/i.test(p) && /(配置|配一下|设置|连接|地址|token|令牌|桥接|接入|启用|关闭)/i.test(p)) return 'mattermost.configure';
+  if (/seafile/i.test(p) && /(配置|配一下|设置|连接|同步|账号|地址)/i.test(p)) return 'seafile.configure';
+  if (/gitlab/i.test(p) && /(配置|配一下|设置|连接|地址|token|令牌|接入)/i.test(p)) return 'gitlab.configure';
+  if (/jmeter/i.test(p) && /(配置|配一下|设置|路径|启用|安装|压测环境)/i.test(p)) return 'jmeter.configure';
+  if (/(office|办公工具|文档工具)/i.test(p) && /(配置|配一下|设置|启用|停用|安装|加载)/i.test(p)) return 'office.configure';
+  if (/浏览器/.test(p) && /(配置|配一下|设置|启用|停用|路径|工具包|toolkit|mcp)/i.test(p)) return 'browser.configure';
+  if (/(模型服务|大模型|模型)/.test(p) && /(配置|配一下|添加|接入|设置|新建)/.test(p) && !/(主题|任务|智能体)/.test(p)) return 'model.configure';
   return null;
 }
 
@@ -6090,6 +6238,74 @@ function applyHomeActionText(session: HomeActionSession, text: string) {
     if (key) session.values.ragflowApiKey = key;
     return;
   }
+  if (session.actionId === 'mattermost.configure') {
+    const url = extractActionUrl(t);
+    if (url) session.values.mattermostUrl = url;
+    const token = t.match(/(?:bot\s*token|token|令牌)\s*(?:是|为|:|：|=)?\s*([A-Za-z0-9_.\-]{6,})/i);
+    if (token) session.values.mattermostToken = token[1]!;
+    const cid = t.match(/client\s*id\s*(?:是|为|:|：|=)?\s*([A-Za-z0-9]+)/i);
+    if (cid) session.values.mattermostClientId = cid[1]!;
+    const cs = t.match(/client\s*secret\s*(?:是|为|:|：|=)?\s*([A-Za-z0-9_\-]+)/i);
+    if (cs) session.values.mattermostClientSecret = cs[1]!;
+    if (/开启|启用|打开/.test(t)) session.values.mattermostBridgeEnabled = '1';
+    else if (/关闭|停用|禁用/.test(t)) session.values.mattermostBridgeEnabled = '0';
+    return;
+  }
+  if (session.actionId === 'model.configure') {
+    const url = extractActionUrl(t);
+    if (url) session.values.baseUrl = url;
+    const modelName = t.match(/(?:模型名?|model)\s*(?:是|为|:|：|=)?\s*([A-Za-z0-9_.:/-]+)/i);
+    if (modelName) session.values.model = modelName[1]!;
+    const displayName = t.match(/(?:名称|名字|服务名)\s*(?:是|为|:|：|=)?\s*([^\s，,。]+)/);
+    if (displayName) session.values.name = displayName[1]!;
+    const key = extractActionSecret(t);
+    if (key) session.values.apiKey = key;
+    if (/设为默认|默认模型/.test(t)) session.values.setDefault = '1';
+    return;
+  }
+  if (session.actionId === 'seafile.configure') {
+    const url = extractActionUrl(t);
+    if (url) session.values.seafileUrl = url;
+    const user = t.match(/(?:用户名|账号|邮箱|username)\s*(?:是|为|:|：|=)?\s*([^\s，,。]+)/i);
+    if (user) session.values.seafileUsername = user[1]!;
+    const pwd = t.match(/(?:密码|password)\s*(?:是|为|:|：|=)?\s*(\S+)/i);
+    if (pwd) session.values.seafilePassword = pwd[1]!;
+    if (/开启|启用/.test(t)) session.values.seafileSyncEnabled = '1';
+    else if (/关闭|停用/.test(t)) session.values.seafileSyncEnabled = '0';
+    const mins = t.match(/每\s*(\d+)\s*分钟/);
+    if (mins) session.values.seafileSyncMinutes = mins[1]!;
+    return;
+  }
+  if (session.actionId === 'gitlab.configure') {
+    const url = extractActionUrl(t);
+    if (url) session.values.gitlabBaseUrl = url;
+    const token = t.match(/(?:access\s*token|token|令牌|密钥)\s*(?:是|为|:|：|=)?\s*([A-Za-z0-9_\-]{6,})/i);
+    if (token) session.values.gitlabToken = token[1]!;
+    return;
+  }
+  if (session.actionId === 'jmeter.configure') {
+    const pathMatch = t.match(/(?:路径|path|jmeter)\s*(?:是|为|:|：|=)?\s*("?[A-Za-z]:\\[^，,。]+"?)/i) || t.match(/("?[A-Za-z]:\\[^，,。]+"?)/);
+    if (pathMatch) session.values.jmeterPath = pathMatch[1]!.replace(/^"|"$/g, '').trim();
+    const javaMatch = t.match(/(?:java_home|jdk)\s*(?:是|为|:|：|=)?\s*("?[A-Za-z]:\\[^，,。]+"?)/i);
+    if (javaMatch) session.values.jmeterJavaHome = javaMatch[1]!.replace(/^"|"$/g, '').trim();
+    if (/启用|开启/.test(t)) session.values.jmeterEnabled = '1';
+    else if (/停用|关闭/.test(t)) session.values.jmeterEnabled = '0';
+    return;
+  }
+  if (session.actionId === 'browser.configure') {
+    if (/启用|开启/.test(t)) session.values.browserEnabled = '1';
+    else if (/停用|关闭/.test(t)) session.values.browserEnabled = '0';
+    const pathMatch = t.match(/(?:路径|path)\s*(?:是|为|:|：|=)?\s*("?[A-Za-z]:\\[^，,。]+"?)/i) || t.match(/("?[A-Za-z]:\\[^，,。]+"?)/);
+    if (pathMatch) session.values.browserPath = pathMatch[1]!.replace(/^"|"$/g, '').trim();
+    const dirMatch = t.match(/(?:工具包目录|目录|dir)\s*(?:是|为|:|：|=)?\s*("?[A-Za-z]:\\[^，,。]+"?)/i);
+    if (dirMatch) session.values.browserMcpDir = dirMatch[1]!.replace(/^"|"$/g, '').trim();
+    return;
+  }
+  if (session.actionId === 'office.configure') {
+    if (/停用|关闭|禁用/.test(t)) session.values.officeAction = 'disable';
+    else if (/启用|开启|安装|加载/.test(t)) session.values.officeAction = 'enable';
+    return;
+  }
   const ip = t.match(/\b(?:\d{1,3}\.){3}\d{1,3}\b/);
   const hostName = t.match(/(?:主机|地址|服务器|host)\s*[:：=]?\s*([A-Za-z0-9._:-]+)/i);
   if (ip) session.values.host = ip[0]!;
@@ -6109,21 +6325,36 @@ function applyHomeActionText(session: HomeActionSession, text: string) {
 
 function mergeHomeActionValues(session: HomeActionSession, values: Record<string, unknown> | null | undefined) {
   if (!values || typeof values !== 'object') return;
+  const secretKeys = new Set([
+    'ragflowApiKey', 'mattermostToken', 'mattermostClientSecret', 'apiKey',
+    'seafilePassword', 'gitlabToken', 'password', 'keyContent', 'keyPassphrase',
+  ]);
   for (const [key, raw] of Object.entries(values)) {
-    if (raw === undefined || raw === null) continue;
+    if (!(key in session.values) || raw === undefined || raw === null) continue;
     const val = String(raw);
-    if (session.actionId === 'theme.configure') {
-      if (key === 'theme' && ['dark', 'light', 'system'].includes(val)) session.values.theme = val;
-    } else if (session.actionId === 'ragflow.configure') {
-      if (key === 'ragflowBaseUrl') session.values.ragflowBaseUrl = val.trim();
-      if (key === 'ragflowApiKey' && val.trim()) session.values.ragflowApiKey = val.trim();
-    } else if (session.actionId === 'server.connect') {
-      if (['password', 'keyContent', 'keyPassphrase'].includes(key)) {
-        if (val.trim()) session.values[key] = val;
-      } else if (['name', 'host', 'port', 'username'].includes(key)) {
-        session.values[key] = val.trim();
-      }
+    if (session.actionId === 'theme.configure' && key === 'theme' && !['dark', 'light', 'system'].includes(val)) continue;
+    if (secretKeys.has(key)) {
+      if (val.trim()) session.values[key] = val;
+    } else {
+      session.values[key] = val.trim();
     }
+  }
+}
+
+function isHomeActionReady(session: HomeActionSession): boolean {
+  const v = session.values;
+  switch (session.actionId) {
+    case 'theme.configure': return !!v.theme;
+    case 'ragflow.configure': return !!v.ragflowBaseUrl && !!v.ragflowApiKey;
+    case 'server.connect': return !!v.host && !!(v.password || v.keyContent);
+    case 'mattermost.configure': return !!v.mattermostUrl;
+    case 'model.configure': return !!(v.name && v.baseUrl && v.model);
+    case 'seafile.configure': return !!(v.seafileUrl && v.seafileUsername && v.seafilePassword);
+    case 'gitlab.configure': return !!(v.gitlabBaseUrl && v.gitlabToken);
+    case 'jmeter.configure': return v.jmeterEnabled !== '1' || !!(v.jmeterPath || '').trim();
+    case 'browser.configure': return v.browserEnabled === '0' || v.browserEnabled === '1';
+    case 'office.configure': return v.officeAction === 'enable' || v.officeAction === 'disable';
+    default: return false;
   }
 }
 
@@ -6169,6 +6400,206 @@ async function executeHomeActionSession(session: HomeActionSession): Promise<voi
       session.status = 'error';
       session.error = `连接成功，但读取知识库列表失败：${String((e as Error)?.message ?? e)}`;
     }
+    return;
+  }
+
+  if (session.actionId === 'mattermost.configure') {
+    const s = session.values;
+    const before = getSettings();
+    const url = String(s.mattermostUrl ?? '').trim();
+    if (!/^https?:\/\//i.test(url)) { session.status = 'error'; session.error = '请填写正确的 Mattermost 地址（http:// 或 https://）'; return; }
+    saveSettings({
+      mattermostUrl: url,
+      mattermostToken: String(s.mattermostToken ?? '').trim(),
+      mattermostClientId: String(s.mattermostClientId ?? '').trim(),
+      mattermostClientSecret: String(s.mattermostClientSecret ?? '').trim(),
+      mattermostBridgeEnabled: s.mattermostBridgeEnabled === '1',
+    });
+    refreshMattermostBridge();
+    try { restartSidecar(); } catch { /* ignore */ }
+    const st = await getMattermostStatus();
+    if (st.configured && !st.ok) {
+      saveSettings({
+        mattermostUrl: before.mattermostUrl,
+        mattermostToken: before.mattermostToken,
+        mattermostClientId: before.mattermostClientId,
+        mattermostClientSecret: before.mattermostClientSecret,
+        mattermostBridgeEnabled: before.mattermostBridgeEnabled,
+      });
+      refreshMattermostBridge();
+      try { restartSidecar(); } catch { /* ignore */ }
+      session.status = 'error';
+      session.error = st.error || 'Mattermost 连接测试失败';
+      return;
+    }
+    const bot = (st.bot as any);
+    session.status = 'completed';
+    session.result = {
+      summary: st.configured ? `Mattermost 已连接：${bot?.name || bot?.username || url}` : 'Mattermost 配置已保存（未填写 Token，当前为模拟模式）',
+      url,
+      bridgeEnabled: s.mattermostBridgeEnabled === '1',
+      mock: !st.configured,
+    };
+    return;
+  }
+
+  if (session.actionId === 'model.configure') {
+    const s = session.values;
+    const name = String(s.name ?? '').trim();
+    const baseUrl = String(s.baseUrl ?? '').trim();
+    const model = String(s.model ?? '').trim();
+    const apiKey = String(s.apiKey ?? '').trim();
+    if (!name) { session.status = 'error'; session.error = '请填写模型服务名称'; return; }
+    if (!baseUrl) { session.status = 'error'; session.error = '请填写 Base URL'; return; }
+    if (!model) { session.status = 'error'; session.error = '请填写模型名'; return; }
+    const created = createModel({ name, baseUrl, model, apiKey, tools: true, stream: true });
+    let isDefault = created.isDefault;
+    if (s.setDefault === '1') {
+      setDefaultModel(created.id);
+      isDefault = true;
+    }
+    try { syncModelConfig(); } catch { /* ignore */ }
+    session.status = 'completed';
+    session.result = {
+      summary: `已添加模型服务「${name}」${isDefault ? '并设为默认模型' : ''}`,
+      model: { id: created.id, name, model, baseUrl, isDefault },
+    };
+    return;
+  }
+
+  if (session.actionId === 'seafile.configure') {
+    const s = session.values;
+    const before = getSettings();
+    const url = String(s.seafileUrl ?? '').trim();
+    const username = String(s.seafileUsername ?? '').trim();
+    const password = String(s.seafilePassword ?? '').trim();
+    if (!/^https?:\/\//i.test(url)) { session.status = 'error'; session.error = '请填写正确的 Seafile 地址（http:// 或 https://）'; return; }
+    if (!username) { session.status = 'error'; session.error = '请填写 Seafile 用户名'; return; }
+    if (!password) { session.status = 'error'; session.error = '请填写 Seafile 密码'; return; }
+    const minutes = Math.min(1440, Math.max(1, Math.round(Number(s.seafileSyncMinutes) || 30)));
+    const syncEnabled = s.seafileSyncEnabled === '1';
+    saveSettings({
+      seafileUrl: url,
+      seafileUsername: username,
+      seafilePassword: password,
+      seafileSyncEnabled: syncEnabled,
+      seafileSyncMinutes: minutes,
+    });
+    refreshSeafileSync();
+    const test = await testSeafileConnection();
+    if (!test.ok) {
+      saveSettings({
+        seafileUrl: before.seafileUrl,
+        seafileUsername: before.seafileUsername,
+        seafilePassword: before.seafilePassword,
+        seafileSyncEnabled: before.seafileSyncEnabled,
+        seafileSyncMinutes: before.seafileSyncMinutes,
+      });
+      refreshSeafileSync();
+      session.status = 'error';
+      session.error = test.error || 'Seafile 连接失败';
+      return;
+    }
+    session.status = 'completed';
+    session.result = {
+      summary: `Seafile 已连接（${test.repos?.length ?? 0} 个资料库）${syncEnabled ? `，每 ${minutes} 分钟同步` : '，定时同步未开启'}`,
+      repos: test.repos?.length ?? 0,
+      syncEnabled,
+      minutes,
+    };
+    return;
+  }
+
+  if (session.actionId === 'gitlab.configure') {
+    const s = session.values;
+    const before = getSettings();
+    const baseUrl = String(s.gitlabBaseUrl ?? '').trim();
+    const token = String(s.gitlabToken ?? '').trim();
+    if (!/^https?:\/\//i.test(baseUrl)) { session.status = 'error'; session.error = '请填写正确的 GitLab 地址（http:// 或 https://）'; return; }
+    if (!token) { session.status = 'error'; session.error = '请填写 GitLab Access Token'; return; }
+    saveSettings({ gitlabBaseUrl: baseUrl, gitlabToken: token });
+    try {
+      const res = await fetch(`${baseUrl.replace(/\/+$/, '')}/api/v4/user`, {
+        headers: { 'PRIVATE-TOKEN': token },
+        signal: AbortSignal.timeout(15000),
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const user = await res.json() as { name?: string; username?: string };
+      session.status = 'completed';
+      session.result = { summary: `GitLab 已连接：${user?.name || user?.username || baseUrl}`, baseUrl, username: user?.username || '' };
+      return;
+    } catch (e) {
+      saveSettings({ gitlabBaseUrl: before.gitlabBaseUrl, gitlabToken: before.gitlabToken });
+      session.status = 'error';
+      session.error = `GitLab 连接失败：${String((e as Error)?.message ?? e)}`;
+      return;
+    }
+  }
+
+  if (session.actionId === 'jmeter.configure') {
+    const s = session.values;
+    const before = getSettings();
+    const enabled = s.jmeterEnabled === '1';
+    const path = String(s.jmeterPath ?? '').trim();
+    const javaHome = String(s.jmeterJavaHome ?? '').trim();
+    if (enabled && !path) { session.status = 'error'; session.error = '启用 JMeter 需要填写 jmeter.bat 路径'; return; }
+    saveSettings({ jmeterEnabled: enabled, jmeterPath: path, jmeterJavaHome: javaHome });
+    try { restartSidecar(); } catch { /* ignore */ }
+    let version = '';
+    if (path) {
+      const check = await checkJmeter(path, javaHome);
+      if (!check.ok) {
+        if (enabled) {
+          saveSettings({ jmeterEnabled: before.jmeterEnabled, jmeterPath: before.jmeterPath, jmeterJavaHome: before.jmeterJavaHome });
+          try { restartSidecar(); } catch { /* ignore */ }
+          session.status = 'error';
+          session.error = `JMeter 检查失败：${check.error || '未知错误'}`;
+          return;
+        }
+      } else {
+        version = check.version || '';
+      }
+    }
+    session.status = 'completed';
+    session.result = { summary: enabled ? `JMeter 已启用${version ? `（版本 ${version}）` : ''}` : 'JMeter 已停用', enabled, path, javaHome };
+    return;
+  }
+
+  if (session.actionId === 'browser.configure') {
+    const s = session.values;
+    const enabled = s.browserEnabled === '1';
+    saveSettings({
+      browserEnabled: enabled,
+      browserPath: String(s.browserPath ?? '').trim(),
+      browserMcpDir: String(s.browserMcpDir ?? '').trim(),
+      browserMcpCommand: String(s.browserMcpCommand ?? '').trim(),
+    });
+    try {
+      restartSidecar();
+      if (enabled) ensureBrowserMcpStarted();
+    } catch { /* ignore */ }
+    session.status = 'completed';
+    session.result = { summary: enabled ? '浏览器工具已启用' : '浏览器工具已停用', enabled };
+    return;
+  }
+
+  if (session.actionId === 'office.configure') {
+    const action = session.values.officeAction === 'disable' ? 'disable' : 'enable';
+    if (action === 'disable') {
+      saveSettings({ officeEnabled: false });
+      try { refreshConfig(); restartSidecar(); } catch { /* ignore */ }
+      session.status = 'completed';
+      session.result = { summary: 'Office 文档工具已停用', enabled: false };
+      return;
+    }
+    const result = installOffice(() => { try { refreshConfig(); restartSidecar(); } catch { /* ignore */ } });
+    if (!result.ok) { session.status = 'error'; session.error = result.error || '启用 Office 工具失败'; return; }
+    session.status = 'completed';
+    session.result = {
+      summary: result.started ? '已开始加载并启用 Office 工具（约 1 分钟，完成后生效）' : 'Office 工具已启用',
+      enabled: true,
+      started: result.started,
+    };
     return;
   }
 
@@ -6237,20 +6668,25 @@ async function executeHomeActionSession(session: HomeActionSession): Promise<voi
 
 async function replyHomeActionSession(session: HomeActionSession, input: { text?: string; values?: Record<string, unknown> }): Promise<void> {
   const text = String(input?.text ?? '').trim();
+  const beforeKey = JSON.stringify(session.values);
   if (text) applyHomeActionText(session, text);
   mergeHomeActionValues(session, input?.values);
   session.updatedAt = Date.now();
+  const changed = JSON.stringify(session.values) !== beforeKey;
   if (session.status === 'select_kb' || session.status === 'completed') return;
   if (session.actionId === 'theme.configure') {
     if (session.values.theme) await executeHomeActionSession(session);
     else if (text) { session.status = 'collecting'; session.error = '请选择深色、浅色或跟随系统'; }
     return;
   }
-  const ready = session.actionId === 'ragflow.configure'
-    ? !!session.values.ragflowBaseUrl && !!session.values.ragflowApiKey
-    : !!session.values.host && !!(session.values.password || session.values.keyContent);
-  if (ready) await executeHomeActionSession(session);
-  else { session.status = 'collecting'; session.error = ''; }
+  const ready = isHomeActionReady(session);
+  const confirmIntent = /保存|确认|应用|开始|执行|测试|连接/.test(text);
+  if (ready && (changed || confirmIntent || session.actionId === 'ragflow.configure' || session.actionId === 'server.connect')) {
+    await executeHomeActionSession(session);
+  } else {
+    session.status = 'collecting';
+    session.error = '';
+  }
 }
 
 app.post('/api/home/actions/:id/reply', async (c) => {
@@ -6366,9 +6802,7 @@ app.post('/api/task-chains', async (c) => {
       const replyText = String(json.reply ?? '').trim().slice(0, 500);
       if (kind === 'workbench') {
         const aid = String(json.actionId ?? '').trim();
-        if (aid === 'theme.configure' || aid === 'ragflow.configure' || aid === 'server.connect') {
-          workbenchActionId = aid;
-        }
+        if (aid in HOME_ACTION_META) workbenchActionId = aid as HomeActionKind;
       } else if (kind === 'chat' || (!json.steps && replyText)) {
         if (replyText) {
           chatReply = replyText;
