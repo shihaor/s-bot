@@ -971,6 +971,7 @@ app.post('/api/plugins/install', async (c) => {
     }
     if (!buffer || !buffer.length) return c.json({ error: '没有收到插件包文件' }, 400);
     const data = installPluginFromZip(buffer);
+    topologyCache = null;
     return c.json({ data }, 201);
   } catch (e) {
     return c.json({ error: String((e as Error)?.message ?? e) }, 400);
@@ -985,6 +986,7 @@ app.patch('/api/plugins/:id/config', async (c) => {
       enabled: typeof (b as any)?.enabled === 'boolean' ? (b as any).enabled : undefined,
       values: (b as any)?.values && typeof (b as any).values === 'object' ? (b as any).values : undefined,
     });
+    topologyCache = null;
     return c.json({ data });
   } catch (e) {
     return c.json({ error: String((e as Error)?.message ?? e) }, 400);
@@ -995,6 +997,7 @@ app.patch('/api/plugins/:id/config', async (c) => {
 app.delete('/api/plugins/:id', (c) => {
   try {
     const data = uninstallPluginById(c.req.param('id'));
+    topologyCache = null;
     return c.json({ data });
   } catch (e) {
     return c.json({ error: String((e as Error)?.message ?? e) }, 400);
@@ -1021,6 +1024,7 @@ app.post('/api/plugin-market/install', async (c) => {
     const b = await c.req.json().catch(() => ({} as Record<string, unknown>));
     const id = String((b as { id?: string })?.id ?? '').trim();
     const data = await installPluginFromMarket(id);
+    topologyCache = null;
     return c.json({ data }, 201);
   } catch (e) {
     return c.json({ error: String((e as Error)?.message ?? e) }, 400);
@@ -3872,6 +3876,46 @@ app.get('/api/topology', async (c) => {
         peers: peers.length,
         peerList: peers.map((p) => ({ id: p.id, name: p.name, role: p.role ?? '', host: p.host, port: p.port, color: p.color, initial: p.initial })),
       },
+    }),
+    ...listPluginSummaries().map((p) => {
+      const status: 'online' | 'warn' | 'offline' = p.enabled
+        ? (p.configured ? 'online' : 'warn')
+        : (p.configured ? 'offline' : 'warn');
+      const detail = !p.enabled
+        ? (p.configured
+          ? '已加载，未启用：在左侧「插件」面板点击「配置」，保存并启用后接入执行引擎。'
+          : `已加载，待配置：在左侧「插件」面板点击「配置」补全 ${p.missingFields.join('、')}`)
+        : p.configured
+          ? `已启用：${p.agents.length} 个智能体${p.skills.length ? ` · ${p.skills.length} 个技能` : ''}${p.mcpServers.length ? ` · ${p.mcpServers.length} 个 MCP 服务` : ''}。`
+          : `已启用但配置不完整：缺少 ${p.missingFields.join('、')}`;
+      return node({
+        id: `plugin:${p.id}`, name: p.name, sub: `PLUGIN · v${p.version}`, kind: 'service', status, icon: 'plugin',
+        detail,
+        address: p.author ? `${p.author} · v${p.version}` : `v${p.version}`,
+        meta: {
+          pluginId: p.id,
+          version: p.version,
+          enabled: p.enabled,
+          configured: p.configured,
+          missingFields: p.missingFields,
+          agentCount: p.agents.length,
+          skillCount: p.skills.length,
+          fields: p.fields.length,
+          mcpServers: p.mcpServers.map((s) => s.key),
+          tags: p.tags ?? [],
+          author: p.author,
+          readme: p.readme ?? '',
+          configGuide: p.configGuide ?? '',
+          homepage: p.homepage ?? '',
+          purpose: p.description || '扩展插件',
+          about: {
+            role: '扩展插件',
+            what: p.description || '插件模式扩展的智能体、技能与 MCP 能力。',
+            why: (p.features ?? []).length ? (p.features ?? []).join('；') : '通过插件包扩展 S-BOT 的配置面板、智能体模板、技能和 MCP 工具。',
+            form: `插件 ${p.id} v${p.version}：配置 ${p.fields.length} 项 · 智能体 ${p.agents.length} 个 · 技能 ${p.skills.length} 个${p.mcpServers.length ? ` · MCP ${p.mcpServers.length} 个` : ''}`,
+          },
+        },
+      });
     }),
     ...models.map((m) => {
       const u = usageByModel.get(m.id);

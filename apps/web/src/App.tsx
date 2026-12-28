@@ -6339,6 +6339,7 @@ export default function App() {
               <ModelTopology
                 onToast={showToast}
                 onOpenSettings={() => setView('settings')}
+                onOpenPlugins={() => setView('plugins')}
                 onOpenPeer={(p) => void openLanPeerDm({
                   id: p.id,
                   name: p.name,

@@ -149,16 +149,21 @@ function Glyph({ icon }: { icon: string }) {
   if (icon === 'penpot') {
     return <svg viewBox="0 0 24 24" {...common}><path d="M12 19l7-7 2 2-7 7-2-2z" /><path d="M18 13l-6-6" /><path d="M5 20l1.5-4.5L17 5a2.1 2.1 0 0 1 3 3L9.5 18.5 5 20z" /></svg>;
   }
+  if (icon === 'plugin') {
+    return <svg viewBox="0 0 24 24" {...common}><path d="M9 3.5a2 2 0 0 1 4 0V5h3.2a1.3 1.3 0 0 1 1.3 1.3V9h1.2a2 2 0 1 1 0 4h-1.2v3.2a1.3 1.3 0 0 1-1.3 1.3H13v1.5a2 2 0 1 1-4 0V17.5H6.3A1.3 1.3 0 0 1 5 16.2V13h1.2a2 2 0 1 0 0-4H5V6.3A1.3 1.3 0 0 1 6.3 5H9z" /></svg>;
+  }
   return <svg viewBox="0 0 24 24" {...common}><path d="M12 2.6 14.5 9l6.5 2.4-6.5 2.4L12 20.4 9.5 13.8 3 11.4 9.5 9z" /><circle cx="12" cy="11.4" r="1.8" /></svg>;
 }
 
 export function ModelTopology({
   onToast,
   onOpenSettings,
+  onOpenPlugins,
   onOpenPeer,
 }: {
   onToast: (msg: string) => void;
   onOpenSettings?: () => void;
+  onOpenPlugins?: () => void;
   onOpenPeer?: (peer: { id: string; name: string; role?: string; host: string; port: number; color?: string; initial?: string }) => void;
 }) {
   const [data, setData] = useState<TopologyData | null>(null);
@@ -698,9 +703,13 @@ export function ModelTopology({
                   </>
                 );
               })()}
-              {selected.kind !== 'model' && onOpenSettings && (
+              {selected.kind !== 'model' && (selected.id.startsWith('plugin:') ? onOpenPlugins : onOpenSettings) && (
                 <div className="topo-actions">
-                  <button className="btn" onClick={onOpenSettings}>去设置</button>
+                  {selected.id.startsWith('plugin:') ? (
+                    <button className="btn" onClick={onOpenPlugins}>去插件面板配置</button>
+                  ) : (
+                    <button className="btn" onClick={onOpenSettings}>去设置</button>
+                  )}
                 </div>
               )}
             </>
