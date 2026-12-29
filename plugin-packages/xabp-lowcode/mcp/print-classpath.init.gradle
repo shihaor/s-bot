@@ -1,0 +1,15 @@
+// S-BOT 低代码插件：通过 Gradle init 脚本给 business-basic-core-server 注入运行时 classpath 输出任务。
+// 仅用于读取 runtimeClasspath，不修改应用源码或构建脚本。
+allprojects {
+    afterEvaluate { p ->
+        if (p.path == ':business-basic-core-server' && p.plugins.hasPlugin('java')) {
+            p.tasks.register('sbotPrintRuntimeClasspath') {
+                doLast {
+                    println '___SBOT_CP_BEGIN___'
+                    println p.sourceSets.main.runtimeClasspath.asPath
+                    println '___SBOT_CP_END___'
+                }
+            }
+        }
+    }
+}

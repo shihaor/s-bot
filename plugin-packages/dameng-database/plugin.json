@@ -1,0 +1,107 @@
+{
+  "id": "dameng-database",
+  "name": "达梦数据库连接",
+  "version": "1.0.0",
+  "description": "通过本机 disql 客户端连接达梦（DM8）数据库：指定本地 disql 路径，智能体输入账号密码后即可测试连接、只读查询、查看模式/表结构，并在允许范围内执行受控写操作。",
+  "author": "S-BOT",
+  "icon": "D",
+  "minSbotVersion": "0.2.82",
+  "tags": ["达梦", "DM8", "数据库", "disql", "SQL", "MCP"],
+  "features": [
+    "指定本机达梦 disql 客户端路径（可填 disql.exe / disql 完整路径或 bin 目录）",
+    "智能体在对话中接收用户输入的 host / port / 账号 / 密码 / 模式后连接数据库，账号密码不写入插件配置",
+    "连接测试：dm_test_connection 验证 disql 路径、网络与账号密码",
+    "只读查询：dm_query 仅允许 SELECT / WITH / SHOW / DESC / EXPLAIN，拦截 FOR UPDATE 和写语句",
+    "元数据查看：dm_list_schemas / dm_list_tables / dm_describe_table 查看模式、表和字段结构",
+    "受控写操作：dm_execute 支持 INSERT/UPDATE/DELETE/MERGE/CREATE/ALTER 等，需开启「允许写操作」；DROP/TRUNCATE/无 WHERE 的 UPDATE/DELETE/存储过程等需再开启「允许破坏性操作」",
+    "支持中文 SQL 与 UTF-8 输出（自动注入 SET CHAR_CODE UTF8，并兼容 GB18030 输出解码）",
+    "promptScope=all：启用后所有智能体都能按需调用 dm_* 工具，同时内置「达梦数据库助手」智能体"
+  ],
+  "configGuide": "在左侧「插件」面板点击「达梦数据库连接」卡片的「配置」，必填「disql 客户端路径」（Windows 例如 C:\\dmdbms\\bin\\disql.exe，Linux 例如 /opt/dmdbms/bin/disql，也可填 bin 目录），确认默认主机/端口和超时，按需开启「允许写操作」「允许破坏性操作」，点击「保存并启用」。之后在聊天中直接说「连接达梦数据库 10.0.0.8:5236 用户 SYSDBA 密码 xxx 查一下 DMHR.EMPLOYEE 前 10 条」，或选择「达梦数据库助手」智能体即可。账号密码由对话输入并传给工具，不保存在插件配置里。",
+  "readme": "## 达梦数据库连接插件\n\n通过本机安装的达梦客户端 `disql` 连接 DM8 数据库，不依赖第三方 npm 包或数据库驱动；插件内置一个纯 Node.js 标准库实现的 MCP 服务。\n\n### 配置项\n- **disql 客户端路径（必填）**：本机 `disql.exe` / `disql` 的完整路径，也可以填 `bin` 目录（自动查找目录下的 `disql.exe` / `disql`）。\n- **默认数据库主机 / 端口**：智能体调用工具未传 host/port 时使用，默认 `127.0.0.1:5236`。\n- **SQL 执行超时（毫秒）**：单次 disql 执行超时，默认 `30000`。\n- **返回内容最大字符数**：超过后截断并提示，默认 `30000`。\n- **允许写操作**：默认关闭。开启后 `dm_execute` 可执行 INSERT/UPDATE/DELETE/MERGE/CREATE/ALTER 等。\n- **允许破坏性操作**：默认关闭。开启后 `dm_execute` 才允许 DROP/TRUNCATE、无 WHERE 的 UPDATE/DELETE、ALTER TABLE DROP、存储过程调用、用户/角色/表空间等系统级 DDL。\n\n> 账号密码不保存在插件配置中。每次由智能体从用户对话中获取后作为工具参数传入，仅用于当次 disql 连接；工具输出与错误信息中的密码会被脱敏。\n\n### MCP 工具\n- `dm_test_connection`：测试连接并返回当前用户。\n- `dm_query`：只读查询，仅允许 SELECT / WITH / SHOW / DESC / EXPLAIN，禁止 FOR UPDATE 与写语句。\n- `dm_execute`：执行写操作或 DDL（需开启「允许写操作」，部分语句需开启「允许破坏性操作」）。\n- `dm_list_schemas`：列出模式。\n- `dm_list_tables`：列出表（不传 schema 查 USER_TABLES，传 schema 查 ALL_TABLES）。\n- `dm_describe_table`：查看表字段结构（ALL_TAB_COLUMNS）。\n\n### 工作方式\n1. 智能体在对话中拿到 host、port、username、password、schema（可选）；\n2. 调用 `dm_test_connection`，插件通过 `disql -S -L -C \"SET CHAR_CODE UTF8\" 用户名/密码@主机:端口` 启动本机客户端，经标准输入执行 SQL 与 `exit;`；\n3. 返回结果被裁剪为 disql 输出主体；错误码（如 `[-2007]`、`[-2501]`）原样返回便于排查；\n4. 超时会终止 disql 进程。\n\n### 使用示例\n- 「连接达梦 10.200.1.10:5236，用户 DMHR，密码 ******，看看有哪些模式」\n- 「用 SYSDBA 查一下 DMHR.EMPLOYEE 前 10 条」\n- 「看一下 DMHR.EMPLOYEE 的表结构」\n- 「把 DMHR.TEST 表里 ID=5 的记录 NAME 改成 张三」（需开启允许写操作，写前先 SELECT 核对）\n\n### 安全说明\n- 密码只在工具调用参数中传递，不写入插件配置、不落盘；\n- `dm_query` 强制只读；`dm_execute` 默认未开启；破坏性语句默认拦截；\n- SQL 通过标准输入传给 disql，避免在命令行参数中出现 SQL 文本；\n- 如本机没有 disql 或路径错误，`dm_test_connection` 会明确提示检查插件配置。",
+  "homepage": "https://eco.dameng.com/document/dm/zh-cn/pm/getting-started-disql.html",
+  "config": {
+    "fields": [
+      {
+        "key": "disqlPath",
+        "label": "disql 客户端路径",
+        "type": "text",
+        "required": true,
+        "placeholder": "C:\\dmdbms\\bin\\disql.exe 或 /opt/dmdbms/bin/disql",
+        "help": "本机达梦客户端 disql 可执行文件完整路径；也可以填写 bin 目录（插件会自动查找 disql.exe / disql）。"
+      },
+      {
+        "key": "defaultHost",
+        "label": "默认数据库主机",
+        "type": "text",
+        "default": "127.0.0.1",
+        "placeholder": "127.0.0.1",
+        "help": "智能体调用工具未传 host 时使用；每次调用仍可由用户指定其它主机。"
+      },
+      {
+        "key": "defaultPort",
+        "label": "默认端口",
+        "type": "number",
+        "default": "5236",
+        "help": "达梦数据库默认端口 5236。"
+      },
+      {
+        "key": "timeoutMs",
+        "label": "SQL 执行超时（毫秒）",
+        "type": "number",
+        "default": "30000",
+        "help": "单次 disql 连接与执行的最大时间，默认 30000ms；超时会终止 disql 进程。"
+      },
+      {
+        "key": "maxOutputChars",
+        "label": "返回内容最大字符数",
+        "type": "number",
+        "default": "30000",
+        "help": "工具返回给智能体的最大字符数，超出会截断并提示缩小查询范围。"
+      },
+      {
+        "key": "allowWrite",
+        "label": "允许写操作",
+        "type": "switch",
+        "default": false,
+        "help": "开启后 dm_execute 可执行 INSERT/UPDATE/DELETE/MERGE/CREATE/ALTER 等写操作或 DDL；关闭时只能只读查询。"
+      },
+      {
+        "key": "allowDangerous",
+        "label": "允许破坏性操作",
+        "type": "switch",
+        "default": false,
+        "help": "开启后才允许 DROP/TRUNCATE、无 WHERE 的 UPDATE/DELETE、ALTER TABLE DROP、存储过程调用、用户/角色/表空间等系统级 DDL；请谨慎开启。"
+      }
+    ]
+  },
+  "agents": [
+    "agents/dameng-dba.json"
+  ],
+  "skills": [
+    "skills/dameng-database/SKILL.md"
+  ],
+  "prompts": [
+    "prompts/guide.md"
+  ],
+  "promptScope": "all",
+  "mcp": {
+    "servers": [
+      {
+        "key": "dameng",
+        "type": "local",
+        "command": ["node", "{{pluginDir}}/mcp/dameng-mcp.mjs"],
+        "environment": {
+          "DM_DISQL_PATH": "{{config.disqlPath}}",
+          "DM_DEFAULT_HOST": "{{config.defaultHost}}",
+          "DM_DEFAULT_PORT": "{{config.defaultPort}}",
+          "DM_TIMEOUT_MS": "{{config.timeoutMs}}",
+          "DM_MAX_OUTPUT_CHARS": "{{config.maxOutputChars}}",
+          "DM_ALLOW_WRITE": "{{config.allowWrite}}",
+          "DM_ALLOW_DANGEROUS": "{{config.allowDangerous}}"
+        },
+        "timeout": { "startup": 30000, "tool": 180000 }
+      }
+    ]
+  }
+}

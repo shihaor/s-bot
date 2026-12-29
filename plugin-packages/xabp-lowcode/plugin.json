@@ -1,0 +1,189 @@
+{
+  "id": "xabp-lowcode",
+  "name": "XABP 低代码应用",
+  "version": "1.0.0",
+  "description": "面向 XABP 低代码平台的本地应用开发插件：从模板仓库拉取代码，按所选前后端架构（前端 React / Vue 3，后端 Java）保留对应目录，改写应用标识与 Gradle 描述，返回本地代码路径与 IDEA 开发环境配置指引；支持环境检查、本地 Gradle 编译、前端 npm 构建、后台启动/停止以及日志和状态查看。",
+  "author": "S-BOT",
+  "icon": "X",
+  "minSbotVersion": "0.2.82",
+  "tags": ["低代码", "XABP", "应用模板", "Gradle", "IDEA", "MCP"],
+  "features": [
+    "新建应用：从模板仓库拉取代码到本地应用目录，按用户选择的前端（React / Vue 3）与后端（Java）架构精确保留模板目录并清理无关顶层文件",
+    "自动改写 settings.gradle 的 rootProject.name 为应用标识，同步清理已裁剪模块的 include，并更新 business-basic-core-server/gradle.properties 的 POM_NAME / POM_DESCRIPTION",
+    "创建完成返回本地代码路径、保留/清理目录清单，以及用 IntelliJ IDEA 打开、配置 JDK 8 与本地 Gradle 6.7.1、后端运行环境变量、前端启动方式的完整提示",
+    "环境检查：模板仓库、Git、JDK 8、本地 Gradle 6.7.1、Node.js 18+、npm、Maven 仓库（Nexus）、数据库与 RBAC 的 TCP 连通性检查",
+    "编译构建：使用本地 Gradle 编译后端并缓存运行时 classpath；在所选前端模板目录执行 npm install 与 npm run build（peer 依赖冲突时自动用 --legacy-peer-deps 重试）",
+    "后台启动：用本地 JDK 8 直接运行 com.sdt.basic.business.BasicBusinessServer，后台运行前端 Vite Dev Server，等待端口就绪后返回 PID、访问地址与日志路径，支持一键停止、状态查看和日志查看",
+    "安全配置：Git 密码使用 password 加密保存不回显；数据库用户名/密码与 RBAC_ADDRESS 每次启动在对话中询问，只注入本次后端进程环境变量，不写入插件配置、状态文件、代码或日志",
+    "内置「低代码应用开发助手」智能体与技能，promptScope=all，所有智能体都能在用户要求新建/编译/启动低代码应用时调用本插件"
+  ],
+  "configGuide": "在左侧「插件」面板打开「XABP 低代码应用」卡片的「配置」：必填「本地 Gradle 路径」（例如 J:\\shr\\gradle-6.7.1\\bin\\gradle.bat，或 Gradle 安装根目录 J:\\shr\\gradle-6.7.1），推荐填写「JDK 8 目录」（例如 C:\\Program Files\\Java\\jdk1.8.0_392）和「应用存放根目录」（留空默认用户目录\\xabp-apps）。模板仓库地址、Node/npm 路径、Git 账号密码（可选，密码加密保存）、端口与超时等按需调整。保存并启用后，直接在对话中说「新建一个应用」并按提示选择前端 React 或 Vue 3、后端 Java，提供应用名称、四段式应用标识和描述即可；创建完成后会返回本地代码路径和 IDEA 打开配置步骤。需要编译/启动时，先检查环境再编译，启动时助手会单独询问数据库连接与 RBAC_ADDRESS。",
+  "readme": "## XABP 低代码应用\n\n把 XABP 低代码应用模板的拉取、裁剪、项目信息改写、本地编译与启动流程搬到 S-BOT 对话中，全流程本地执行，不依赖原低代码后端服务（除了模板 Git 仓库与 Maven 仓库）。\n\n### 内置架构\n- 前端：`react`（React 18 + Vite + Ant Design，保留 `business-fronted-react-template`）或 `vue3`（Vue 3 + Vite + Ant Design Vue，保留 `business-fronted-vue3-template`）\n- 后端：`java`（Spring Boot，保留 `business-basic-core-server`、`business-basic-manager-template`、`business-safe-operator-plugins`）\n- 通用保留：`.git`、`scripts`、`.gitignore`、`.gitlab-ci.yml`、`build.gradle`、`gradle.properties`、`gradlew`、`gradlew.bat`、`publish.gradle`、`Readme.md`、`settings.gradle`\n\n### 配置项\n- **模板仓库地址**：默认 `http://10.100.254.65:30180/xabp/businessitem.git`，也支持本地路径（如 `J:\\shr\\platform\\businessitem`）或 `file://` 地址，便于离线验证。\n- **应用存放根目录**：留空默认 `用户目录/xabp-apps`。\n- **本地 Gradle 路径（必填）**：`gradle.bat` / `gradle` 可执行文件，或 Gradle 安装根目录；模板建议 Gradle 6.7.1。\n- **JDK 8 目录**：留空自动读取 `JAVA_HOME` 或 PATH 中的 java；模板要求 JDK 8（且需包含 `javac`）。\n- **Node.js / npm 路径**：前端构建/启动需要 Node.js 18+ 与 npm；留空自动读取 PATH。\n- **Maven 仓库（Nexus）**：仅用于环境检查；实际依赖地址以模板 `gradle.properties` 的 `NEXUS_URL` 为准。\n- **Git 路径 / 账号 / 密码 / 分支**：模板仓库为私有 HTTP Git 时填写；密码加密保存不回显；本地路径仓库可不填。\n- **后端端口 / 前端端口**：默认 `8090` / `3002`。\n- **超时与输出**：`commandTimeoutMs` 默认 600000，`gitTimeoutMs` 默认 180000，`startWaitMs` 默认 120000，`maxOutputChars` 默认 12000。\n\n### MCP 工具\n| 工具 | 用途 |\n| --- | --- |\n| `lowcode_list_architectures` | 列出内置前后端架构及保留目录 |\n| `lowcode_create_app` | 拉取模板、裁剪目录、改写项目名与描述，返回本地路径与 IDEA 指引 |\n| `lowcode_list_apps` | 列出已创建应用，或查看单个应用信息 |\n| `lowcode_check_env` | 检查 JDK 8、Gradle、Node、npm、Git、模板仓库、Nexus、数据库、RBAC |\n| `lowcode_build_app` | 编译后端并缓存运行时 classpath，或 npm 安装/构建前端 |\n| `lowcode_start_app` | 后台启动后端与前端，等待端口就绪，返回 PID/地址/日志 |\n| `lowcode_stop_app` | 停止后端/前端进程 |\n| `lowcode_status` | 查看运行状态（PID、端口、地址、日志） |\n| `lowcode_logs` | 查看后端/前端日志末尾 |\n\n### 启动方式说明\n- 后端启动不依赖 `gradlew`/`bootRun`：先由本地 Gradle 执行 `:business-basic-core-server:classes` 并缓存运行时 classpath，再用本地 JDK 直接运行主类 `com.sdt.basic.business.BasicBusinessServer`，便于准确停止进程且不受 Gradle daemon 影响。\n- Gradle 调用优先通过 `java -classpath <Gradle 安装目录>/lib/gradle-launcher-*.jar org.gradle.launcher.GradleMain` 直接启动（等价于官方 gradle 脚本最后一步），避免 Windows 批处理引号/空格或本机 `gradle.bat` 的 JVM 参数问题；找不到 launcher jar 时回退到 `gradlePath` 指向的可执行文件。\n- Windows 下 npm 调用使用 `node.exe <npm-cli.js>` 直接执行，避免 `npm.cmd` 经 `cmd.exe` 包装后后台进程树错位、日志丢失或无法停止；找不到 npm-cli.js 时回退到 `npmPath`。\n- 启动后端必须提供：`dbUrl`（JDBC URL）、`dbUser`、`dbPassword`；`dbDialect` 默认 `org.hibernate.dialect.MySQL8Dialect`，`dbDriver` 默认 `com.mysql.cj.jdbc.Driver`，`rbacAddress` 为 `RBAC_ADDRESS`（可为空）。\n- 每次启动都由助手在对话中向用户询问这些值，**不会**保存到插件配置、应用代码、状态文件或日志中。若数据库无密码，可显式传入空字符串。\n- 启动前请确认数据库与库已提前创建；Spring Boot 会通过 JPA 自动初始化/更新表结构（`ddl-auto=update`），首次启动请结合日志确认。\n- 模板没有完整 Gradle wrapper，IDEA 中请使用本地 Gradle 6.7.1，不要依赖 `${app}/gradlew`。\n- 前后端模板 Vite 默认端口均为 `3002`，插件通过 `--port` 传参；同一时间只启动一个应用的前端即可避免端口冲突。\n\n### 安全与边界\n- 插件不执行模板仓库中的任何前端脚本，只调用本地 Git、Gradle、JDK、npm。\n- 目录裁剪使用精确白名单匹配，不会误保留 `business-basic-*` 前缀的其他目录；创建失败会自动删除本次生成的目录。\n- 不覆盖已存在的应用目录；不自动把代码推送到模板仓库或任何远程仓库。\n- 数据库账号密码与 RBAC 地址不落盘；Git 密码以 S-BOT 密码字段加密保存、不回显。",
+  "homepage": "http://10.100.254.65:30180/xabp/businessitem",
+  "config": {
+    "fields": [
+      {
+        "key": "templateRepoUrl",
+        "label": "应用模板仓库地址",
+        "type": "text",
+        "required": true,
+        "default": "http://10.100.254.65:30180/xabp/businessitem.git",
+        "placeholder": "http://10.100.254.65:30180/xabp/businessitem.git",
+        "help": "XABP 应用模板 Git 仓库，支持 http(s)、ssh、本地绝对路径（如 J:\\shr\\platform\\businessitem）或 file:// 地址。"
+      },
+      {
+        "key": "appsRootDir",
+        "label": "应用存放根目录",
+        "type": "text",
+        "placeholder": "D:\\xabp-apps",
+        "help": "新建应用会放到该目录下的 <应用标识> 子目录；留空默认 用户目录\\xabp-apps。"
+      },
+      {
+        "key": "gradlePath",
+        "label": "本地 Gradle 路径",
+        "type": "text",
+        "required": true,
+        "placeholder": "J:\\shr\\gradle-6.7.1\\bin\\gradle.bat",
+        "help": "本地 Gradle 6.7.1 的 gradle.bat / bin\\gradle.bat（Linux/macOS 为 bin/gradle），也可填写 Gradle 安装根目录如 J:\\shr\\gradle-6.7.1。"
+      },
+      {
+        "key": "javaHome",
+        "label": "JDK 8 目录",
+        "type": "text",
+        "placeholder": "C:\\Program Files\\Java\\jdk1.8.0_392",
+        "help": "JDK 8 根目录（其下应有 bin\\java.exe 与 bin\\javac.exe）；留空自动使用 JAVA_HOME 或 PATH 中的 java。模板要求 JDK 8。"
+      },
+      {
+        "key": "nodePath",
+        "label": "Node.js 可执行文件",
+        "type": "text",
+        "placeholder": "C:\\Program Files\\nodejs\\node.exe",
+        "help": "前端构建/启动需要 Node.js 18+；留空自动在 PATH 中查找 node。"
+      },
+      {
+        "key": "npmPath",
+        "label": "npm 可执行文件",
+        "type": "text",
+        "placeholder": "C:\\Program Files\\nodejs\\npm.cmd",
+        "help": "留空自动在 Node.js 同目录或 PATH 中查找 npm。"
+      },
+      {
+        "key": "nexusUrl",
+        "label": "Maven 仓库（Nexus）地址",
+        "type": "url",
+        "default": "http://10.201.1.15:8081/nexus/content/groups/public/",
+        "placeholder": "http://10.201.1.15:8081/nexus/content/groups/public/",
+        "help": "仅用于环境检查时的 TCP 连通性探测；实际 Gradle 依赖地址以模板 gradle.properties 中的 NEXUS_URL 为准。"
+      },
+      {
+        "key": "gitPath",
+        "label": "Git 可执行文件",
+        "type": "text",
+        "placeholder": "C:\\Program Files\\Git\\cmd\\git.exe",
+        "help": "留空自动在 PATH 中查找 git；也可填写 Git 安装目录或 git.exe 完整路径。"
+      },
+      {
+        "key": "gitUsername",
+        "label": "模板仓库 Git 账号",
+        "type": "text",
+        "placeholder": "可选，仅私有 HTTP 仓库需要",
+        "help": "使用 HTTP(S) 拉取私有模板仓库时的用户名或 Token 用户名；本地路径/SSH 仓库可不填。"
+      },
+      {
+        "key": "gitPassword",
+        "label": "模板仓库 Git 密码/Token",
+        "type": "password",
+        "placeholder": "可选，加密保存不回显",
+        "help": "HTTP(S) 拉取私有模板仓库时的密码或访问令牌，加密保存且不回显。仅用于本次 Git 请求的临时认证头，不会写入应用仓库的 remote 地址。"
+      },
+      {
+        "key": "gitBranch",
+        "label": "模板默认分支",
+        "type": "text",
+        "placeholder": "留空使用模板仓库默认分支",
+        "help": "可选：拉取模板时使用的分支；创建应用时也可用 gitBranch 参数临时覆盖。"
+      },
+      {
+        "key": "backendPort",
+        "label": "后端服务端口",
+        "type": "number",
+        "default": "8090",
+        "help": "启动后端时通过 SERVER_PORT 注入，默认 8090；如修改，请同步调整前端 .env.development 的 VITE_SERVER_BASE_API。"
+      },
+      {
+        "key": "frontendPort",
+        "label": "前端开发服务器端口",
+        "type": "number",
+        "default": "3002",
+        "help": "前端 npm run dev 的端口，默认 3002（模板 vite 配置 strictPort=true）。"
+      },
+      {
+        "key": "commandTimeoutMs",
+        "label": "Gradle / npm 命令超时（毫秒）",
+        "type": "number",
+        "default": "600000",
+        "help": "单次后端编译或前端 npm install / build 的最长等待时间，默认 600000（10 分钟）。首次下载依赖较慢时可调大。"
+      },
+      {
+        "key": "gitTimeoutMs",
+        "label": "Git 拉取超时（毫秒）",
+        "type": "number",
+        "default": "180000",
+        "help": "模板仓库 clone 的最长等待时间，默认 180000（3 分钟）。"
+      },
+      {
+        "key": "startWaitMs",
+        "label": "启动等待端口就绪超时（毫秒）",
+        "type": "number",
+        "default": "120000",
+        "help": "启动后端或前端后等待端口监听的最长时间，默认 120000（2 分钟）；超时会停止本次启动的进程并返回日志末尾。"
+      },
+      {
+        "key": "maxOutputChars",
+        "label": "工具返回最大字符数",
+        "type": "number",
+        "default": "12000",
+        "help": "工具结果和编译错误输出片段的大致字符上限，默认 12000，避免日志占满对话上下文。"
+      }
+    ]
+  },
+  "agents": [
+    "agents/xabp-lowcode-dev.json"
+  ],
+  "skills": [
+    "skills/xabp-lowcode/SKILL.md"
+  ],
+  "prompts": [
+    "prompts/guide.md"
+  ],
+  "promptScope": "all",
+  "mcp": {
+    "servers": [
+      {
+        "key": "xabp-lowcode",
+        "type": "local",
+        "command": ["node", "{{pluginDir}}/mcp/xabp-lowcode-mcp.mjs"],
+        "environment": {
+          "LOWCODE_TEMPLATE_REPO": "{{config.templateRepoUrl}}",
+          "LOWCODE_APPS_ROOT": "{{config.appsRootDir}}",
+          "LOWCODE_GIT_PATH": "{{config.gitPath}}",
+          "LOWCODE_GIT_USERNAME": "{{config.gitUsername}}",
+          "LOWCODE_GIT_PASSWORD": "{{config.gitPassword}}",
+          "LOWCODE_GIT_BRANCH": "{{config.gitBranch}}",
+          "LOWCODE_GRADLE_PATH": "{{config.gradlePath}}",
+          "LOWCODE_JAVA_HOME": "{{config.javaHome}}",
+          "LOWCODE_NODE_PATH": "{{config.nodePath}}",
+          "LOWCODE_NPM_PATH": "{{config.npmPath}}",
+          "LOWCODE_NEXUS_URL": "{{config.nexusUrl}}",
+          "LOWCODE_GIT_TIMEOUT_MS": "{{config.gitTimeoutMs}}",
+          "LOWCODE_COMMAND_TIMEOUT_MS": "{{config.commandTimeoutMs}}",
+          "LOWCODE_START_WAIT_MS": "{{config.startWaitMs}}",
+          "LOWCODE_BACKEND_PORT": "{{config.backendPort}}",
+          "LOWCODE_FRONTEND_PORT": "{{config.frontendPort}}",
+          "LOWCODE_MAX_OUTPUT_CHARS": "{{config.maxOutputChars}}"
+        },
+        "timeout": { "startup": 30000, "tool": 1800000 }
+      }
+    ]
+  }
+}
