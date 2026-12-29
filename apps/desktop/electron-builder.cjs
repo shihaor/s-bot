@@ -22,6 +22,8 @@ module.exports = {
   appId: 'com.sbot.desktop',
   productName: 'S-BOT',
   directories: { output: 'release' },
+  // 使用本机已安装的 Electron 运行时，避免离线/内网构建时再去下载 Electron
+  electronDist: 'node_modules/electron/dist',
   files: ['dist/**/*', 'server/**/*', 'web/**/*', 'assets/**/*', 'package.json'],
   extraResources,
   asar: true,
