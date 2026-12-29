@@ -24,6 +24,7 @@ const mapAgent = (r: any): Agent => ({
   group: r.agent_group ?? '',
   tags: JSON.parse(r.tags || '[]'),
   shared: !!r.shared,
+  shareMemory: r.share_memory !== 0,
   version: r.agent_version ?? '1.0.0',
   owner: r.owner ?? '',
   manifest: (() => {
@@ -443,6 +444,7 @@ export function createAgent(input: {
   group?: string;
   tags?: string[];
   shared?: boolean;
+  shareMemory?: boolean;
   version?: string;
   owner?: string;
   manifest?: Record<string, unknown> | null;
@@ -454,7 +456,7 @@ export function createAgent(input: {
   const id = `ag_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
   const createdAt = Date.now();
   db.prepare(
-    'INSERT INTO agents (id, name, role, color, initial, model_id, system_prompt, description, visibility, tools, skills, kb_ids, owner_id, agent_group, tags, shared, created_at, route_mode, agent_version, owner, manifest, origin_agent_id, origin_instance_id, origin_owner) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+    'INSERT INTO agents (id, name, role, color, initial, model_id, system_prompt, description, visibility, tools, skills, kb_ids, owner_id, agent_group, tags, shared, share_memory, created_at, route_mode, agent_version, owner, manifest, origin_agent_id, origin_instance_id, origin_owner) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
   ).run(
     id,
     input.name,
@@ -472,6 +474,7 @@ export function createAgent(input: {
     input.group ?? '',
     JSON.stringify(input.tags ?? []),
     input.shared ? 1 : 0,
+    input.shareMemory === false ? 0 : 1,
     createdAt,
     input.manifest ? ((input.manifest as any).capabilities?.model?.mode === 'auto' ? 'auto' : 'bound') : 'bound',
     input.version ?? '1.0.0',
@@ -502,6 +505,7 @@ export function updateAgent(
     group?: string;
     tags?: string[];
     shared?: boolean;
+    shareMemory?: boolean;
     version?: string;
     owner?: string;
     manifest?: Record<string, unknown> | null;
@@ -526,6 +530,7 @@ export function updateAgent(
     agent_group: patch.group,
     tags: patch.tags === undefined ? undefined : JSON.stringify(patch.tags),
     shared: patch.shared === undefined ? undefined : (patch.shared ? 1 : 0),
+    share_memory: patch.shareMemory === undefined ? undefined : (patch.shareMemory ? 1 : 0),
   };
   const fields: string[] = [];
   const values: Array<string | number | null> = [];
@@ -1717,6 +1722,67 @@ export function updateTask(
 
 export function deleteTask(id: string): void {
   db.prepare('DELETE FROM tasks WHERE id = ?').run(id);
+}
+
+/* ---------- 首页任务链持久化 ---------- */
+
+export function listTaskChains(): Array<Record<string, unknown>> {
+  const rows = db.prepare('SELECT data, updated_at FROM task_chains ORDER BY updated_at DESC LIMIT 100').all() as Array<{ data: string; updated_at: number }>;
+  const out: Array<Record<string, unknown>> = [];
+  for (const row of rows) {
+    try {
+      const parsed = JSON.parse(row.data) as Record<string, unknown>;
+      if (!parsed || typeof parsed !== 'object') continue;
+      out.push({ ...parsed, updatedAt: row.updated_at });
+    } catch { /* 单条损坏不影响其他任务链 */ }
+  }
+  return out;
+}
+
+export function getTaskChain(id: string): Record<string, unknown> | null {
+  const row = db.prepare('SELECT data, updated_at FROM task_chains WHERE id = ?').get(id) as { data: string; updated_at: number } | undefined;
+  if (!row) return null;
+  try {
+    const parsed = JSON.parse(row.data) as Record<string, unknown>;
+    return parsed && typeof parsed === 'object' ? { ...parsed, updatedAt: row.updated_at } : null;
+  } catch {
+    return null;
+  }
+}
+
+export function upsertTaskChain(chain: Record<string, unknown>): Record<string, unknown> {
+  const id = String(chain?.id ?? '').trim();
+  if (!id) throw new Error('task chain id required');
+  const now = Date.now();
+  const createdAt = Number(chain?.createdAt) || now;
+  const clean: Record<string, unknown> = { ...chain, id, createdAt };
+  delete clean.updatedAt;
+  const data = JSON.stringify(clean);
+  db.prepare(
+    `INSERT INTO task_chains (id, title, summary, prompt, status, data, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(id) DO UPDATE SET
+       title = excluded.title,
+       summary = excluded.summary,
+       prompt = excluded.prompt,
+       status = excluded.status,
+       data = excluded.data,
+       updated_at = excluded.updated_at`,
+  ).run(
+    id,
+    String(clean.title ?? '').slice(0, 200),
+    String(clean.summary ?? '').slice(0, 600),
+    String(clean.prompt ?? '').slice(0, 4000),
+    String(clean.status ?? 'running').slice(0, 40),
+    data,
+    createdAt,
+    now,
+  );
+  return { ...clean, updatedAt: now };
+}
+
+export function deleteTaskChain(id: string): void {
+  db.prepare('DELETE FROM task_chains WHERE id = ?').run(id);
 }
 
 export function tasksForConversation(conversationId: string, status?: Task['status']): Task[] {

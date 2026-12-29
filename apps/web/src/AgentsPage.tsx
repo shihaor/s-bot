@@ -26,6 +26,8 @@ export interface AgentInput {
   tags?: string[];
   /** 共享到技术组件中心 */
   shared?: boolean;
+  /** 共享到技术组件中心时是否同时共享私聊记忆 */
+  shareMemory?: boolean;
 }
 
 interface FormState extends AgentInput {
@@ -51,6 +53,7 @@ const EMPTY: FormState = {
   kbIds: [],
   group: '',
   shared: false,
+  shareMemory: true,
 };
 
 interface Props {
@@ -154,6 +157,7 @@ export default function AgentsPage({ agents, models, kbs, userId, onOpen, onCrea
       tags: a.tags ?? [],
       tagsText: (a.tags ?? []).join('，'),
       shared: a.shared === true,
+      shareMemory: a.shareMemory !== false,
     });
   }
 
@@ -176,6 +180,7 @@ export default function AgentsPage({ agents, models, kbs, userId, onOpen, onCrea
       group: form.group?.trim() ?? '',
       tags: form.tagsText.split(/[,，]/).map((s) => s.trim()).filter(Boolean),
       shared: form.shared === true,
+      shareMemory: form.shareMemory !== false,
     };
     try {
       if (form.id) await onUpdate(form.id, payload);
@@ -345,6 +350,7 @@ export default function AgentsPage({ agents, models, kbs, userId, onOpen, onCrea
               {(a.tags ?? []).slice(0, 4).map((t) => <span key={t} className="tag-tag">{t}</span>)}
               {a.skills.slice(0, 3).map((s) => <span key={s} className="skill-tag">{s}</span>)}
               {a.kbIds.length > 0 && <span className="kb-tag">{a.kbIds.length} 个知识库</span>}
+              {a.shared && a.shareMemory === false && <span className="kb-tag" title="共享到技术组件中心时不共享私聊记忆，其他人同步时无法拉取记忆">共享不包含记忆</span>}
               {String(a.systemPrompt ?? '').includes('sbot:efficiency-optimizations') && (
                 <span className="kb-tag" title={`已采纳效能中心优化建议并写入系统提示词与结构化定义（当前版本 v${a.version ?? '1.0.0'}），可点「结构化定义 / 版本」查看完整内容与历史版本`}>效能优化已应用</span>
               )}
@@ -436,6 +442,18 @@ export default function AgentsPage({ agents, models, kbs, userId, onOpen, onCrea
                   onClick={() => setForm({ ...form, shared: !form.shared })}
                 />
               </div>
+              {form.shared && (
+                <div className="form-row">
+                  <div>
+                    <div className="k">共享私聊记忆</div>
+                    <div className="d">打开后，其他人从技术组件中心同步这个智能体时可以拉取你与它的私聊记忆；关闭后只共享智能体本体和提示词，别人无法拉取记忆</div>
+                  </div>
+                  <div
+                    className={`sw ${form.shareMemory !== false ? 'on' : ''}`}
+                    onClick={() => setForm({ ...form, shareMemory: form.shareMemory === false })}
+                  />
+                </div>
+              )}
               <div className="field">
                 <span>知识库（可多选，绑定的才会检索）</span>
                 {kbs.length === 0 ? (

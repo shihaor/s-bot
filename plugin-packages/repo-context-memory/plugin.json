@@ -1,0 +1,136 @@
+{
+  "id": "repo-context-memory",
+  "name": "仓库上下文记忆",
+  "version": "1.0.1",
+  "description": "为每个仓库维护固定上下文索引文件：自动生成项目地图，沉淀问答记忆与代码证据；支持 bge-m3 向量语义检索、evidence hash 校验和过期自动提示更新代码。",
+  "author": "S-BOT",
+  "icon": "M",
+  "minSbotVersion": "0.2.80",
+  "tags": ["代码上下文", "仓库记忆", "向量检索", "bge-m3", "MCP"],
+  "features": [
+    "每个仓库生成固定索引文件 .sbot/repo-context.json（基础项目地图 + 问答记忆 + evidence hash）",
+    "支持 bge-m3 向量模型语义检索（默认地址 http://10.200.25.17:8001/v1）",
+    "问题命中时校验 evidence 文件内容 hash，证据有效直接返回；失效返回 stale 让智能体核对更新",
+    "未命中时智能体检索代码后通过 context_record 写入，后续可直接复用",
+    "向量缓存独立保存 .sbot/repo-context.vectors.json，并可自动写入 .gitignore（默认开启，不污染 Git 提交）",
+    "向量服务不可用时自动降级为关键词/别名/中文 bigram 检索",
+    "支持项目地图自动生成/重建、批量校验、导出 Markdown 查看",
+    "禁止把密钥/Token/密码写入上下文，拒绝敏感文件作为 evidence",
+    "promptScope=all：启用后提示词注入所有智能体，其他智能体可直接使用 context_* 工具，无需逐个修改智能体提示词"
+  ],
+  "configGuide": "在左侧「插件」面板点击「仓库上下文记忆」→「配置」，确认向量模型地址（默认 http://10.200.25.17:8001/v1）和模型名称（默认 bge-m3）即可；其余保持默认。保存并启用后，智能体遇到仓库相关问题会先调用 context_lookup；若没有记录，会在检索代码后用 context_record 写回仓库内的 .sbot/repo-context.json。仓库目录可通过插件「默认仓库路径」配置，或调用工具时传 repoPath。",
+  "readme": "## 仓库上下文记忆插件 v1.0.1\n\n目标：S-BOT 智能体不用每次从零检索仓库；每个仓库维护一份固定上下文索引，沉淀项目地图、历史问题答案和代码证据，并用 evidence hash 校验保证不会直接使用过期答案。\n\n### v1.0.1 更新\n- `promptScope=all`：启用后提示词注入所有智能体，其他智能体无需逐个改提示词即可自动先调用 context_lookup；\n- 自动维护 `.gitignore`：默认将本地向量缓存 `.sbot/repo-context.vectors.json` 及临时文件加入仓库根目录 `.gitignore`（不忽略主索引、不覆盖已有规则，可在插件配置关闭）；\n- 默认向量模型 bge-m3，默认地址 http://10.200.25.17:8001/v1。\n\n### 文件\n- `<repo>/.sbot/repo-context.json`：主索引（项目地图 + 问答记忆 + evidence 路径/符号/行号/hash）\n- `<repo>/.sbot/repo-context.vectors.json`：本地向量缓存（bge-m3 向量，模型变化自动失效）；插件会自动将向量缓存路径追加到仓库根目录 `.gitignore`（默认开启，可在配置关闭；不会忽略主索引，也不会覆盖已有规则）\n\n### 工作流\n1. 提问前先调用 `context_lookup(repoPath, question)`；\n2. 返回 `hit`（evidence 校验通过）→ 直接使用答案与证据；\n3. 返回 `stale`（evidence 文件已变化）→ 智能体读取变化文件确认后调用 `context_update` 修正记录；\n4. 返回 `miss` → 智能体用 rg/读文件等工具检索代码，得到答案后调用 `context_record` 写入（必须提供 evidence）；\n5. 后续同类问题即可直接命中。\n\n### MCP 工具\n- `context_lookup` / `context_record` / `context_update`\n- `context_verify` / `context_status` / `context_rebuild`\n- `context_embedding_test` / `context_export_md`\n\n### 向量模型\n默认连接 `http://10.200.25.17:8001/v1`，模型 `bge-m3`（OpenAI 兼容 `/embeddings` 接口）。密钥可选、加密保存；向量接口不可用时自动降级关键词检索，不影响主流程。",
+  "homepage": "",
+  "config": {
+    "fields": [
+      {
+        "key": "embeddingBaseUrl",
+        "label": "向量模型地址",
+        "type": "text",
+        "default": "http://10.200.25.17:8001/v1",
+        "placeholder": "http://10.200.25.17:8001/v1",
+        "help": "OpenAI 兼容 embeddings 接口地址（自动请求 <address>/embeddings 与 /models）"
+      },
+      {
+        "key": "embeddingModel",
+        "label": "向量模型名称",
+        "type": "text",
+        "default": "bge-m3",
+        "placeholder": "bge-m3",
+        "help": "默认 bge-m3；留空时会尝试从 /models 自动探测"
+      },
+      {
+        "key": "embeddingApiKey",
+        "label": "向量模型 API Key（可选）",
+        "type": "password",
+        "secret": true,
+        "help": "向量服务需要鉴权时填写；加密保存不回显"
+      },
+      {
+        "key": "embeddingEnabled",
+        "label": "启用向量语义检索",
+        "type": "switch",
+        "default": true,
+        "help": "关闭后只用关键词/别名/中文 bigram 检索；开启时向量服务不可用会自动降级"
+      },
+      {
+        "key": "embeddingMinScore",
+        "label": "向量最低相似度",
+        "type": "number",
+        "default": "0.35",
+        "help": "0~1，低于该值的候选不参与命中；默认 0.35"
+      },
+      {
+        "key": "embeddingTimeoutMs",
+        "label": "向量请求超时（毫秒）",
+        "type": "number",
+        "default": "10000",
+        "help": "默认 10000ms；超时自动降级关键词检索"
+      },
+      {
+        "key": "defaultRepoPaths",
+        "label": "默认仓库路径（每行一个，可选）",
+        "type": "textarea",
+        "placeholder": "D:\\project\\order-service",
+        "help": "调用工具未传 repoPath 时依次尝试这些路径；建议智能体显式传当前工作区仓库路径"
+      },
+      {
+        "key": "indexFile",
+        "label": "索引文件（相对仓库根目录）",
+        "type": "text",
+        "default": ".sbot/repo-context.json",
+        "help": "默认固定为 .sbot/repo-context.json；向量缓存自动放在同目录 .vectors.json"
+      },
+      {
+        "key": "autoUpdateGitignore",
+        "label": "自动把向量缓存加入 .gitignore",
+        "type": "switch",
+        "default": true,
+        "help": "开启后插件会自动在仓库根目录 .gitignore 追加 .sbot/repo-context.vectors.json 忽略规则（不存在则创建）；不会忽略主索引 .sbot/repo-context.json，也不会删除/覆盖已有规则"
+      },
+      {
+        "key": "maxEntries",
+        "label": "最大问答条目数",
+        "type": "number",
+        "default": "500",
+        "help": "超过后需要先合并/清理再新增"
+      },
+      {
+        "key": "maxEvidencePerEntry",
+        "label": "每条最多 evidence 数",
+        "type": "number",
+        "default": "8",
+        "help": "默认 8 个证据文件/代码片段"
+      }
+    ]
+  },
+  "agents": [
+    "agents/context-maintainer.json"
+  ],
+  "skills": ["skills/repo-context-memory/SKILL.md"],
+  "prompts": ["prompts/guide.md"],
+  "promptScope": "all",
+  "mcp": {
+    "servers": [
+      {
+        "key": "repo-context",
+        "type": "local",
+        "command": ["node", "{{pluginDir}}/mcp/repo-context-mcp.mjs"],
+        "environment": {
+          "RC_EMBEDDING_BASE_URL": "{{config.embeddingBaseUrl}}",
+          "RC_EMBEDDING_MODEL": "{{config.embeddingModel}}",
+          "RC_EMBEDDING_API_KEY": "{{config.embeddingApiKey}}",
+          "RC_EMBEDDING_ENABLED": "{{config.embeddingEnabled}}",
+          "RC_EMBEDDING_MIN_SCORE": "{{config.embeddingMinScore}}",
+          "RC_EMBEDDING_TIMEOUT_MS": "{{config.embeddingTimeoutMs}}",
+          "RC_DEFAULT_REPOS": "{{config.defaultRepoPaths}}",
+          "RC_INDEX_FILE": "{{config.indexFile}}",
+          "RC_AUTO_GITIGNORE": "{{config.autoUpdateGitignore}}",
+          "RC_MAX_ENTRIES": "{{config.maxEntries}}",
+          "RC_MAX_EVIDENCE": "{{config.maxEvidencePerEntry}}"
+        },
+        "timeout": { "startup": 30000 }
+      }
+    ]
+  }
+}

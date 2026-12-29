@@ -24,6 +24,8 @@ export interface Agent {
   tags?: string[];
   /** 是否共享到技术组件中心（服务端只展示共享的） */
   shared?: boolean;
+  /** 共享到技术组件中心时是否同时共享私聊记忆（关闭后其他人同步时无法拉取记忆） */
+  shareMemory?: boolean;
   /** 结构化定义版本（如 1.2.0）与负责人 */
   version?: string;
   owner?: string;

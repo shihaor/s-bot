@@ -86,6 +86,8 @@ export interface PluginManifest {
   agents: PluginAgentTemplate[];
   skills: PluginSkillEntry[];
   prompts: string[];
+  /** 提示词注入范围：默认只注入插件自带智能体；all 表示注入所有智能体 */
+  promptScope?: 'all';
   mcp: { servers: PluginMcpServer[] };
 }
 
@@ -391,6 +393,7 @@ export function parsePluginManifest(rawInput: unknown, baseDir: string): PluginM
     agents,
     skills,
     prompts,
+    promptScope: raw.promptScope === 'all' ? 'all' : undefined,
     mcp: normalizeMcp(raw.mcp),
   };
 }
@@ -560,13 +563,7 @@ export function pluginMcpServers(): Record<string, unknown> {
   return out;
 }
 
-/** 只给插件自带智能体注入该插件的 prompts/*.md；其他智能体不受影响 */
-export function pluginPromptForAgent(agent: { originAgentId?: string }): string {
-  const origin = String(agent.originAgentId ?? '');
-  const m = origin.match(/^plugin:([a-z0-9][a-z0-9_-]*):/);
-  if (!m) return '';
-  const record = getPluginRecord(m[1]);
-  if (!record || !record.enabled || pluginMissingFields(record).length) return '';
+function readPluginPrompts(record: InstalledPluginRecord): string {
   if (!record.manifest.prompts.length) return '';
   const config = resolvedPluginConfig(record);
   const parts: string[] = [];
@@ -579,6 +576,29 @@ export function pluginPromptForAgent(agent: { originAgentId?: string }): string 
   }
   if (!parts.length) return '';
   return [`【插件：${record.manifest.name}】`, ...parts].join('\n');
+}
+
+/** 只给插件自带智能体注入该插件的 prompts/*.md；promptScope=all 的插件由全局注入负责 */
+export function pluginPromptForAgent(agent: { originAgentId?: string }): string {
+  const origin = String(agent.originAgentId ?? '');
+  const m = origin.match(/^plugin:([a-z0-9][a-z0-9_-]*):/);
+  if (!m) return '';
+  const record = getPluginRecord(m[1]);
+  if (!record || !record.enabled || pluginMissingFields(record).length) return '';
+  if (record.manifest.promptScope === 'all') return '';
+  return readPluginPrompts(record);
+}
+
+/** 全局插件提示词：promptScope=all 且已启用、配置完整的插件提示词注入所有智能体 */
+export function pluginGlobalPromptSections(): string {
+  const parts: string[] = [];
+  for (const record of readPluginRecords()) {
+    if (!record.enabled || pluginMissingFields(record).length) continue;
+    if (record.manifest.promptScope !== 'all') continue;
+    const text = readPluginPrompts(record);
+    if (text) parts.push(text);
+  }
+  return parts.join('\n\n');
 }
 
 export const DEFAULT_PENPOT_PLUGIN_ID = 'penpot';

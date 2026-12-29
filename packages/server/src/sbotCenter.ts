@@ -626,6 +626,7 @@ export async function reportToCenter(): Promise<ReportResult> {
         modelId: a.modelId,
         model: model?.name ?? model?.model ?? '',
         visibility: a.visibility,
+        shareMemory: a.shareMemory !== false,
         version: a.version || '1.0.0',
         owner: a.owner || a.originOwner || '',
         originAgentId: a.originAgentId ?? '',

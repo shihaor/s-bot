@@ -16,6 +16,9 @@ import {
   createGroup as createGroupApi,
   createTask as createTaskApi,
   createTaskChain,
+  fetchTaskChains,
+  saveTaskChain,
+  deleteTaskChain,
   deleteAgent as deleteAgentApi,
   deleteConversation as deleteConversationApi,
   deleteTask as deleteTaskApi,
@@ -105,7 +108,7 @@ import {
 } from './api';
 import { droppedPath, hasFileDrag, hasMemberDrag, isDirectoryDrag, readFileDrag, readMemberDrag, setFileDrag, setMemberDrag, type MemberPayload } from './drag';
 import { matchCopied } from './clip';
-import Home, { type ChainAgentDraft, type HomeChainStepView, type HomeChainView, type HomeCompanionMessage, type HomeSession } from './Home';
+import Home, { type ChainAgentDraft, type ChainPendingHandoff, type ChainPendingUserWait, type HomeChainStepView, type HomeChainView, type HomeCompanionMessage, type HomeSession } from './Home';
 import { getThemeMode, onThemeChange, setThemeMode, type ThemeMode } from './theme';
 import Intro from './Intro';
 import AgentsPage from './AgentsPage';
@@ -139,6 +142,57 @@ interface DispatchTaskOutcome {
   status: 'done' | 'error' | 'interrupted' | 'failed';
   output: string;
   error?: string;
+  /** 本轮回复带出的转派建议：任务链不能把它当 done，需要暂停等用户确认 */
+  handoff?: Record<string, any> | null;
+  /** 本轮回复表示智能体正在等待用户确认/补充信息：任务链不能继续下一步 */
+  waitUser?: { reason?: string; question?: string } | null;
+}
+
+/** 兜底识别智能体回复中“等待用户确认/补充信息”的表述（优先使用服务端解析的 wait-user part） */
+function detectWaitUserText(text: string): { reason: string; question: string } | null {
+  const t = String(text ?? '').trim();
+  if (!t) return null;
+  const tail = t.slice(-1400);
+  const re = /(?:^|[\n。！？!?；;])\s*([^\n]{0,260}?(?:请(?:你|您)?(?:确认|告诉我|提供|补充|选择|回复|授权|决定|拍板|明确|指定|说明)|需要(?:你|您)?(?:确认|提供|补充|授权|决定|选择|回复)|等待(?:你|您)|等你(?:确认|回复)|是否(?:继续|可以|需要|同意)|请告诉我|告诉我[^\n]{0,40}[?？])[^\n]{0,220})/;
+  const m = tail.match(re);
+  if (!m) return null;
+  const matched = m[1]!.trim();
+  const question = tail.slice(m.index ?? 0).trim().slice(0, 800);
+  // 已完成步骤的客套收尾（如“如有问题请告诉我”）不暂停任务链
+  const onlyCourtesy = /如[何有需还][^。\n]{0,30}(?:问题|需要|其他)?[^。\n]{0,30}(?:请告诉我|请联系我|随时告诉我)|(?:有问题|如有问题)[^。\n]{0,20}(?:请告诉我|随时告诉我|联系我)|随时(?:告诉我|联系我)/.test(question);
+  const strongWait = /请(?:你|您)?(?:确认|提供|补充|选择|授权|决定|拍板|明确|指定|说明)|需要(?:你|您)?(?:确认|提供|补充|授权|决定|选择|回复)|等待(?:你|您)|等你(?:确认|回复)|是否(?:继续|可以|需要|同意)|请告诉我[^。\n]{0,30}(?:目标|选择|信息|需求|方案|参数|服务|范围|地址|要求)/.test(question);
+  if (onlyCourtesy && !strongWait && !/需要确认|请确认/.test(matched)) return null;
+  return { reason: '智能体回复中在等待用户确认或补充信息', question };
+}
+
+function toPendingUserWait(
+  wait: { reason?: string; question?: string },
+  text: string,
+  sourceConvId?: string | null,
+): ChainPendingUserWait {
+  return {
+    reason: String(wait.reason ?? '智能体正在等待用户确认或补充信息').slice(0, 300),
+    question: String(wait.question ?? '').slice(0, 2000),
+    text: String(text ?? '').slice(0, 4000),
+    sourceConversationId: sourceConvId ?? null,
+    createdAt: Date.now(),
+  };
+}
+
+function toPendingHandoff(part: Record<string, any>, step: HomeChainStepView, sourceConvId?: string | null): ChainPendingHandoff {
+  return {
+    type: String(part?.type ?? ''),
+    targetId: part?.targetId ? String(part.targetId) : undefined,
+    targetName: part?.targetName ? String(part.targetName) : undefined,
+    targetRole: part?.targetRole ? String(part.targetRole) : undefined,
+    reason: part?.reason ? String(part.reason) : undefined,
+    summary: part?.summary ? String(part.summary) : undefined,
+    requestedTarget: part?.requestedTarget ? String(part.requestedTarget) : undefined,
+    candidates: Array.isArray(part?.candidates) ? part.candidates : [],
+    suggestedAgents: Array.isArray(part?.suggestedAgents) ? part.suggestedAgents : [],
+    fromAgentId: step.agentId ?? null,
+    sourceConversationId: sourceConvId ?? step.convId ?? null,
+  };
 }
 
 function truncateChainText(text: string, max: number): string {
@@ -171,7 +225,7 @@ async function waitForConversationIdle(convId: string, maxMs = 10 * 60 * 1000): 
 }
 
 /** 消息被服务端排队/插入正在跑的会话时，等会话空闲后从消息记录里取本轮回复 */
-async function waitForQueuedReply(convId: string, sinceAt: number): Promise<{ text: string; status: 'done' | 'error' | 'none' }> {
+async function waitForQueuedReply(convId: string, sinceAt: number): Promise<{ text: string; status: 'done' | 'error' | 'none'; handoff?: Record<string, any> | null; waitUser?: { reason?: string; question?: string } | null }> {
   const idle = await waitForConversationIdle(convId);
   const msgs = await fetchMessages(convId, 30).catch(() => []);
   const hits = msgs.filter((m) => m.authorType === 'agent'
@@ -180,7 +234,13 @@ async function waitForQueuedReply(convId: string, sinceAt: number): Promise<{ te
     && String(m.text ?? '').trim());
   const last = hits[hits.length - 1];
   if (!idle || !last) return { text: last?.text ?? '', status: 'none' };
-  return { text: last.text, status: last.status === 'error' ? 'error' : 'done' };
+  const parts = Array.isArray(last.parts) ? (last.parts as Array<Record<string, any>>) : [];
+  const handoff = parts.find((p) => p && (p.type === 'handoff' || p.type === 'handoff-new')) ?? null;
+  const waitPart = parts.find((p) => p && p.type === 'wait-user') ?? null;
+  const waitUser = waitPart
+    ? { reason: String(waitPart.reason ?? ''), question: String(waitPart.question ?? '') }
+    : detectWaitUserText(last.text);
+  return { text: last.text, status: last.status === 'error' ? 'error' : 'done', handoff, waitUser: handoff ? null : waitUser };
 }
 
 const DEFAULT_RAIL_ORDER: RailItemId[] = ['chat', 'agents', 'skills', 'models', 'plugins', 'servers', 'network', 'cloud', 'gitlab', 'work', 'tasks', 'efficiency', 'lab'];
@@ -891,32 +951,51 @@ function renderParts(
           );
         }
         const candidates = Array.isArray(hp.candidates) ? hp.candidates : [];
+        const suggested = Array.isArray(hp.suggestedAgents) ? hp.suggestedAgents : [];
         return (
           <div key={key} className="handoff-card">
-            <div className="handoff-head">没有合适的智能体，建议新建：</div>
+            <div className="handoff-head">
+              {hp.requestedTarget
+                ? <>未匹配到「<b>{String(hp.requestedTarget)}</b>」，请选择已有智能体或新建：</>
+                : '没有合适的智能体，建议新建：'}
+            </div>
             {hp.reason && <div className="handoff-reason">{hp.reason}</div>}
-            {candidates.length === 0 ? (
-              <div className="handoff-reason">没有可用的候选，先到「智能体」页面新建一个再试。</div>
-            ) : (
-              <div className="handoff-candidates">
-                {candidates.map((c: any, ci: number) => (
-                  <div key={ci} className="handoff-candidate">
-                    <div className="handoff-candidate-main">
-                      <b>{c.name}</b>
-                      <span>{c.role}</span>
-                      {c.prompt && <em>{String(c.prompt).slice(0, 80)}</em>}
-                    </div>
-                    <button
-                      className="btn"
-                      disabled={handoffCtl?.busy === key}
-                      onClick={() => handoffCtl?.onAccept(m, hp, c, key)}
-                    >
-                      {handoffCtl?.busy === key ? '处理中…' : '创建并转交'}
-                    </button>
+            <div className="handoff-candidates">
+              {suggested.map((ag: any) => (
+                <div key={String(ag.id)} className="handoff-candidate">
+                  <div className="handoff-candidate-main">
+                    <b>{String(ag.name ?? '')}</b>
+                    <span>{String(ag.role ?? '')}</span>
                   </div>
-                ))}
-              </div>
-            )}
+                  <button
+                    className="btn"
+                    disabled={handoffCtl?.busy === key}
+                    onClick={() => handoffCtl?.onAccept(m, hp, ag, key)}
+                  >
+                    {handoffCtl?.busy === key ? '处理中…' : `转交给「${String(ag.name ?? '')}」`}
+                  </button>
+                </div>
+              ))}
+              {candidates.map((c: any, ci: number) => (
+                <div key={ci} className="handoff-candidate">
+                  <div className="handoff-candidate-main">
+                    <b>{c.name}</b>
+                    <span>{c.role}</span>
+                    {c.prompt && <em>{String(c.prompt).slice(0, 80)}</em>}
+                  </div>
+                  <button
+                    className="btn"
+                    disabled={handoffCtl?.busy === key}
+                    onClick={() => handoffCtl?.onAccept(m, hp, c, key)}
+                  >
+                    {handoffCtl?.busy === key ? '处理中…' : '创建并转交'}
+                  </button>
+                </div>
+              ))}
+              {suggested.length === 0 && candidates.length === 0 && (
+                <div className="handoff-reason">没有可用的候选，先到「智能体」页面新建一个再试。</div>
+              )}
+            </div>
             <div className="handoff-actions">
               <button className="btn" disabled={handoffCtl?.busy === key} onClick={() => handoffCtl?.onDismiss(key)}>不用了</button>
             </div>
@@ -1044,6 +1123,8 @@ export default function App() {
   /** 首页任务链：AI 拆解 → 拆成任务 → 按步骤顺序派发给智能体 → 用户选择跟踪方式 */
   const [homeChain, setHomeChain] = useState<HomeChainView | null>(null);
   /** 正在后台顺序执行的任务链：防止同一任务链重复启动；删除历史会话时用于停止后续步骤 */
+  const chainSaveTimerRef = useRef<number | null>(null);
+  const chainSavePendingRef = useRef<HomeChainView | null>(null);
   const chainRunsRef = useRef<Map<string, {
     cancelled: boolean;
     /** 当前运行中的步骤副本：运行期间手动指派/更换智能体时同步修改，下一次循环即可读到 */
@@ -1103,6 +1184,47 @@ export default function App() {
   useEffect(() => {
     try { localStorage.setItem(HOME_SESSIONS_KEY, JSON.stringify(homeSessions)); } catch { /* ignore */ }
   }, [homeSessions]);
+  /** 启动时从服务端恢复任务链历史（刷新/重启/切换客户端不丢步骤和转派状态） */
+  useEffect(() => {
+    let cancelled = false;
+    void fetchTaskChains().then((chains) => {
+      if (cancelled || !Array.isArray(chains) || chains.length === 0) return;
+      setHomeSessions((prev) => {
+        const map = new Map(prev.map((s) => [s.id, s]));
+        for (const raw of chains) {
+          const id = String(raw?.id ?? '').trim();
+          if (!id || !Array.isArray(raw?.steps)) continue;
+          const serverUpdated = Number(raw.updatedAt) || Date.now();
+          const chain = { ...(raw as Record<string, any>), id, updatedAt: serverUpdated } as unknown as HomeChainView;
+          const existing = map.get(id);
+          if (existing?.kind === 'chain' && (existing.updatedAt ?? 0) > serverUpdated) continue;
+          map.set(id, {
+            id,
+            kind: 'chain',
+            title: chain.title || '任务链',
+            createdAt: chain.createdAt || Date.now(),
+            updatedAt: serverUpdated,
+            chain,
+          });
+        }
+        return [...map.values()].sort((a, b) => b.updatedAt - a.updatedAt).slice(0, 50);
+      });
+    }).catch(() => { /* 拉取失败时继续使用本地历史 */ });
+    return () => { cancelled = true; };
+  }, []);
+  /** 任务链状态变化时防抖保存到服务端；即使紧接着收起任务链，也会把最后状态写入 */
+  useEffect(() => {
+    const c = homeChain;
+    if (!c || c.status === 'planning' || c.id.startsWith('chain_planning_')) return;
+    chainSavePendingRef.current = c;
+    if (chainSaveTimerRef.current) window.clearTimeout(chainSaveTimerRef.current);
+    chainSaveTimerRef.current = window.setTimeout(() => {
+      const payload = chainSavePendingRef.current;
+      chainSaveTimerRef.current = null;
+      if (!payload) return;
+      void saveTaskChain({ ...payload, updatedAt: Date.now() }).catch(() => { /* 本地仍保留，网络恢复后下次状态变化再保存 */ });
+    }, 300);
+  }, [homeChain]);
   /** 左侧菜单顺序（可拖拽调整，本地记忆） */
   const [railOrder, setRailOrder] = useState<RailItemId[]>(loadRailOrder);
   const [railDragId, setRailDragId] = useState<RailItemId | null>(null);
@@ -3264,6 +3386,8 @@ export default function App() {
       onConv?: (convId: string) => void;
       /** 顺序执行时：进入/离开等待人工授权或确认阶段 */
       onPhase?: (phase: 'running' | 'waiting') => void;
+      /** 任务链步骤：要求智能体在需要用户确认/补充信息时输出 WAIT_USER 标记并停下 */
+      chainStep?: boolean;
     } = {},
   ): Promise<DispatchTaskOutcome> {
     const openSession = opts.open !== false;
@@ -3303,6 +3427,13 @@ export default function App() {
         prior
           ? '请基于以上前序步骤的结果，现在开始执行这个任务；遇到需要我授权或确认的步骤，先停下来等我。'
           : '请现在开始执行这个任务；遇到需要我授权或确认的步骤，先停下来等我。',
+        ...(opts.chainStep ? [
+          '【任务链执行规则（重要）】',
+          '只有真正完成本步骤目标后，才能把本步骤视为完成；如果缺少必要信息、需要用户确认/授权/拍板，或需要用户补充要求，请先说明并停下来等待，不要猜测后继续执行。',
+          '遇到上述等待用户的情况，请在回复正文末尾另起一行输出（必须只输出一次，合法 JSON）：',
+          '[[WAIT_USER:{"reason":"一句话说明为什么需要用户","question":"需要用户确认或补充的具体问题"}]]',
+          '正常完成本步骤时不要输出这个标记。',
+        ] : []),
       ].filter((part) => String(part ?? '').trim()).join('\n\n');
       if (!opts.quiet) showToast(`任务已派给智能体，正在执行会话中`);
       const runConv = conv.id;
@@ -3314,7 +3445,9 @@ export default function App() {
         error: string;
         sawEnd: boolean;
         queued: boolean;
-      } = { status: 'done', text: '', error: '', sawEnd: false, queued: false };
+        handoff: Record<string, any> | null;
+        waitUser: { reason?: string; question?: string } | null;
+      } = { status: 'done', text: '', error: '', sawEnd: false, queued: false, handoff: null, waitUser: null };
       let phasePaused = false;
       const startedAt = Date.now();
       const setPhase = (phase: 'running' | 'waiting') => {
@@ -3422,6 +3555,11 @@ export default function App() {
             runState.sawEnd = true;
             if (String(e.text ?? '').trim()) runState.text = e.text;
             runState.status = e.status === 'error' ? 'error' : e.status === 'interrupted' ? 'interrupted' : 'done';
+            const endParts = Array.isArray(e.parts) ? (e.parts as Array<Record<string, any>>) : [];
+            const handoffPart = endParts.find((p) => p && (p.type === 'handoff' || p.type === 'handoff-new')) ?? null;
+            if (handoffPart) runState.handoff = handoffPart;
+            const waitPart = endParts.find((p) => p && p.type === 'wait-user') ?? null;
+            if (waitPart) runState.waitUser = { reason: String(waitPart.reason ?? ''), question: String(waitPart.question ?? '') };
             setPhase('running');
             clearStreaming(runConv);
             markRunning(runConv, false);
@@ -3499,14 +3637,18 @@ export default function App() {
       const output = runState.text.trim();
       if (runState.queued) {
         const rec = await waitForQueuedReply(runConv, startedAt);
+        const recHandoff = rec.handoff ?? runState.handoff;
+        const recWait = recHandoff ? null : (rec.waitUser ?? runState.waitUser ?? detectWaitUserText(rec.text));
         if (rec.status === 'done' && rec.text.trim()) {
-          return { convId: conv.id, status: 'done', output: rec.text.trim() };
+          return { convId: conv.id, status: 'done', output: rec.text.trim(), handoff: recHandoff, waitUser: recWait };
         }
         return {
           convId: conv.id,
           status: 'error',
           output: rec.text.trim(),
           error: rec.status === 'error' ? (runState.error || '智能体执行失败') : '消息已进入队列，但未获取到智能体的执行结果',
+          handoff: recHandoff ?? null,
+          waitUser: recWait,
         };
       }
       if (runState.status === 'interrupted') {
@@ -3518,10 +3660,11 @@ export default function App() {
       if (!runState.sawEnd) {
         return { convId: conv.id, status: 'error', output, error: runState.error || '未收到智能体回复' };
       }
-      if (!output) {
+      const waitUser = runState.waitUser ?? (runState.handoff ? null : detectWaitUserText(output));
+      if (!output && !runState.handoff && !waitUser) {
         return { convId: conv.id, status: 'error', output, error: runState.error || '智能体未返回内容' };
       }
-      return { convId: conv.id, status: 'done', output };
+      return { convId: conv.id, status: 'done', output, handoff: runState.handoff, waitUser };
     } catch (e) {
       const msg = String((e as Error)?.message ?? e);
       if (!opts.quiet) showToast(`任务已创建，但派发给智能体失败：${msg}`);
@@ -3628,9 +3771,13 @@ export default function App() {
           if ((p.type === 'file' || p.type === 'image') && typeof p.fileId === 'string' && p.fileId) fileIds.add(p.fileId);
         }
       }
+      const candidateId = candidate && typeof candidate.id === 'string' ? candidate.id : '';
+      const newCandidate = candidate && !candidateId
+        ? { name: String(candidate.name ?? ''), role: candidate.role, prompt: candidate.prompt }
+        : undefined;
       const r = await acceptHandoffApi({
-        targetId: candidate ? undefined : part.targetId,
-        candidate: candidate ? { name: candidate.name, role: candidate.role, prompt: candidate.prompt } : undefined,
+        targetId: candidateId || (candidate ? undefined : part.targetId),
+        candidate: newCandidate,
         summary: part.summary,
         detail: m.text,
         files: [...files],
@@ -3641,42 +3788,59 @@ export default function App() {
       });
       setHandoffDone((prev) => new Set(prev).add(key));
       await refreshConversations();
-      if (candidate) void fetchAgents().then(setAgents).catch(() => { /* ignore */ });
+      if (newCandidate) void fetchAgents().then(setAgents).catch(() => { /* ignore */ });
 
-      // 如果转交来自首页任务链里的某个智能体：把对应步骤的跟踪会话切换到承接任务的智能体
+      // 如果转交来自首页任务链里的某个智能体：切到承接智能体，并把原始任务重新派发执行，而不是只切跟踪会话
       const sourceConv = m.conversationId;
-      const summaryText = `${String(part?.summary ?? '')} ${String(m.text ?? '')}`;
-      const chainSteps = (homeChain?.steps ?? []).filter((s) => s.convId === sourceConv);
-      const step = chainSteps.find((s) => summaryText.includes(s.title)) ?? chainSteps[0];
-      if (step) {
+      const chainStep = homeChain?.steps.find((s) => s.convId === sourceConv || s.pendingHandoff?.sourceConversationId === sourceConv);
+      if (chainStep && homeChain) {
+        const chain = homeChain;
+        const idx = chain.steps.findIndex((s) => s.taskId === chainStep.taskId);
+        const step = chain.steps[idx]!;
+        const note = [
+          part?.summary ? `转派说明：${String(part.summary)}` : '',
+          part?.reason ? `转派原因：${String(part.reason)}` : '',
+        ].filter(Boolean).join('\n');
+        const nextSteps = chain.steps.map((s, i) => {
+          if (i === idx) {
+            return {
+              ...s,
+              agentId: r.agent.id,
+              agentName: r.agent.name,
+              convId: r.conversationId,
+              dispatchState: 'pending' as const,
+              error: undefined,
+              result: undefined,
+              startedAt: undefined,
+              endedAt: undefined,
+              pendingHandoff: undefined,
+              pendingUserWait: undefined,
+              handoffNote: note || s.handoffNote,
+            };
+          }
+          if (i > idx && s.agentId && (s.dispatchState === 'blocked' || (s.dispatchState === 'pending' && /等待(转派|用户确认)/.test(s.error ?? '')))) {
+            return { ...s, dispatchState: 'pending' as const, error: undefined, endedAt: undefined };
+          }
+          return s;
+        });
+        const next: HomeChainView = { ...chain, steps: nextSteps, status: 'running', choiceOpen: false };
+        setHomeChain(next);
         try {
           await updateTaskApi(step.taskId, {
             assigneeId: r.agent.id,
             conversationId: r.conversationId,
-            status: 'doing',
+            status: 'todo',
           });
-        } catch { /* 任务更新失败不阻断跟踪切换 */ }
-        setHomeChain((prev) => (prev
-          ? {
-              ...prev,
-              steps: prev.steps.map((s) => (s.taskId === step.taskId
-                ? {
-                    ...s,
-                    agentId: r.agent.id,
-                    agentName: r.agent.name,
-                    convId: r.conversationId,
-                    dispatchState: s.dispatchState === 'done' ? 'done' : 'dispatched',
-                    error: undefined,
-                  }
-                : s)),
-            }
-          : prev));
+        } catch { /* 任务更新失败不阻断任务链继续 */ }
         void refreshTasks();
         setActiveId(r.conversationId);
-        showToast(`已转交给「${r.agent.name}」，跟踪会话已切换为「${r.agent.name}」`);
+        showToast(`已转交给「${r.agent.name}」，正在重新执行该步骤并继续后续步骤`);
+        window.setTimeout(() => {
+          if (!chainRunsRef.current.has(next.id)) void runHomeChain(next, false);
+        }, 80);
       } else {
         setActiveId(r.conversationId);
-        showToast(candidate ? `已创建智能体「${r.agent.name}」并转交` : `已转交给「${r.agent.name}」`);
+        showToast(newCandidate ? `已创建智能体「${r.agent.name}」并转交` : `已转交给「${r.agent.name}」`);
       }
     } catch (e) {
       showToast(String((e as Error).message ?? e));
@@ -4952,6 +5116,7 @@ export default function App() {
   /** 按步骤顺序执行首页任务链：等当前步骤执行完并收集输出，再把它作为前序结果交给下一步 */
   async function runHomeChain(initialChain: HomeChainView, openChoice = false): Promise<void> {
     const chainId = initialChain.id;
+    if (initialChain.status === 'confirming') return;
     if (chainRunsRef.current.has(chainId)) return;
     const handle: { cancelled: boolean; steps?: HomeChainStepView[]; activeIndex?: number; rerun?: boolean } = { cancelled: false };
     const steps: HomeChainStepView[] = initialChain.steps.map((s) => ({ ...s }));
@@ -4981,7 +5146,7 @@ export default function App() {
       try { await updateTaskApi(taskId, { status }); } catch { /* 任务状态更新失败不阻断任务链 */ }
     };
     /** 刷新/重开后恢复上一次还在执行中的步骤：等会话空闲后从消息记录里取输出；被中断的重新执行 */
-    const recoverStep = async (step: HomeChainStepView): Promise<{ ok: boolean; output?: string; retry?: boolean; error?: string }> => {
+    const recoverStep = async (step: HomeChainStepView): Promise<{ ok: boolean; output?: string; retry?: boolean; error?: string; handoff?: Record<string, any> | null; waitUser?: { reason?: string; question?: string } | null }> => {
       if (!step.convId) return { ok: false, retry: true };
       const deadline = Date.now() + 10 * 60 * 1000;
       for (;;) {
@@ -5001,11 +5166,21 @@ export default function App() {
       if (!last) return { ok: false, retry: true };
       if (last.status === 'error') return { ok: false, error: `上一步执行失败：${String(last.text).replace(/\s+/g, ' ').slice(0, 120)}` };
       if (last.status === 'interrupted' || last.status === 'streaming') return { ok: false, retry: true };
+      const lastParts = Array.isArray(last.parts) ? (last.parts as Array<Record<string, any>>) : [];
+      const handoffPart = lastParts.find((p) => p && (p.type === 'handoff' || p.type === 'handoff-new')) ?? null;
+      if (handoffPart) return { ok: false, handoff: handoffPart };
+      const waitPart = lastParts.find((p) => p && p.type === 'wait-user') ?? null;
+      const waitUser = waitPart
+        ? { reason: String(waitPart.reason ?? ''), question: String(waitPart.question ?? '') }
+        : detectWaitUserText(last.text);
+      if (waitUser) return { ok: false, output: last.text, waitUser };
       return { ok: true, output: last.text };
     };
 
     let failedStep: HomeChainStepView | null = null;
     let pausedUnassigned: HomeChainStepView | null = null;
+    let handoffStep: HomeChainStepView | null = null;
+    let waitingStep: HomeChainStepView | null = null;
     try {
       syncChain({ status: 'running' });
       // 先把刷新/重开时留在“执行中/等待确认”的步骤恢复或确认，再继续后面的步骤
@@ -5021,11 +5196,39 @@ export default function App() {
           patchStep(step.taskId, { dispatchState: 'dispatched' });
           const rec = await recoverStep(step);
           if (handle.cancelled) return;
-          if (rec.ok && rec.output) {
+          if (rec.handoff) {
+            patchStep(step.taskId, {
+              convId: step.convId ?? null,
+              dispatchState: 'handoff',
+              pendingHandoff: toPendingHandoff(rec.handoff, step, step.convId),
+              pendingUserWait: undefined,
+              error: undefined,
+              endedAt: Date.now(),
+            });
+            await setTaskStatusSafe(step.taskId, 'awaiting');
+            handoffStep = step;
+            break;
+          } else if (rec.waitUser) {
+            patchStep(step.taskId, {
+              convId: step.convId ?? null,
+              dispatchState: 'waiting_user',
+              pendingUserWait: toPendingUserWait(rec.waitUser, rec.output ?? '', step.convId),
+              pendingHandoff: undefined,
+              error: undefined,
+              result: undefined,
+              endedAt: Date.now(),
+            });
+            await setTaskStatusSafe(step.taskId, 'awaiting');
+            waitingStep = step;
+            break;
+          } else if (rec.ok && rec.output) {
             patchStep(step.taskId, {
               dispatchState: 'done',
               result: truncateChainText(rec.output, CHAIN_STEP_RESULT_MAX),
               error: undefined,
+              pendingHandoff: undefined,
+              pendingUserWait: undefined,
+              handoffNote: undefined,
               endedAt: Date.now(),
             });
             await setTaskStatusSafe(step.taskId, 'awaiting');
@@ -5040,7 +5243,7 @@ export default function App() {
           }
         }
       }
-      if (!failedStep && !pausedUnassigned) {
+      if (!failedStep && !pausedUnassigned && !handoffStep && !waitingStep) {
         for (let i = 0; i < steps.length; i++) {
           if (handle.cancelled) return;
           handle.activeIndex = i;
@@ -5051,11 +5254,22 @@ export default function App() {
             break;
           }
           if (step.dispatchState === 'done' || step.dispatchState === 'unassigned') continue;
+          if (step.dispatchState === 'handoff') {
+            handoffStep = step;
+            break;
+          }
+          if (step.dispatchState === 'waiting_user') {
+            waitingStep = step;
+            break;
+          }
           if (step.dispatchState === 'failed' || step.dispatchState === 'blocked') {
             failedStep = step;
             break;
           }
-          const prior = buildChainContext(steps, i);
+          const basePrior = buildChainContext(steps, i);
+          const prior = [basePrior, step.handoffNote ? `【转派交接说明】\n${step.handoffNote}` : '']
+            .filter((part) => String(part ?? '').trim())
+            .join('\n\n');
           patchStep(step.taskId, { dispatchState: 'dispatching', error: undefined, startedAt: Date.now(), endedAt: undefined });
           if (prior) {
             const prevDone = [...steps.slice(0, i)].reverse().find((s) => s.dispatchState === 'done');
@@ -5067,6 +5281,7 @@ export default function App() {
             quiet: true,
             awaitDone: true,
             context: prior,
+            chainStep: true,
             onConv: (convId) => {
               patchStep(step.taskId, { convId, dispatchState: 'dispatched' });
               if (!choiceShown) {
@@ -5077,12 +5292,45 @@ export default function App() {
             onPhase: (phase) => patchStep(step.taskId, { dispatchState: phase === 'waiting' ? 'paused' : 'dispatched' }),
           });
           if (handle.cancelled) return;
+          if (outcome.handoff) {
+            const outcomeConv = outcome.convId ?? step.convId ?? null;
+            patchStep(step.taskId, {
+              convId: outcomeConv,
+              dispatchState: 'handoff',
+              pendingHandoff: toPendingHandoff(outcome.handoff, step, outcomeConv),
+              pendingUserWait: undefined,
+              error: undefined,
+              result: outcome.output.trim() ? truncateChainText(outcome.output, CHAIN_STEP_RESULT_MAX) : undefined,
+              endedAt: Date.now(),
+            });
+            await setTaskStatusSafe(step.taskId, 'awaiting');
+            handoffStep = step;
+            break;
+          }
+          if (outcome.waitUser) {
+            const outcomeConv = outcome.convId ?? step.convId ?? null;
+            patchStep(step.taskId, {
+              convId: outcomeConv,
+              dispatchState: 'waiting_user',
+              pendingUserWait: toPendingUserWait(outcome.waitUser, outcome.output, outcomeConv),
+              pendingHandoff: undefined,
+              error: undefined,
+              result: undefined,
+              endedAt: Date.now(),
+            });
+            await setTaskStatusSafe(step.taskId, 'awaiting');
+            waitingStep = step;
+            break;
+          }
           if (outcome.status === 'done' && outcome.output.trim()) {
             patchStep(step.taskId, {
               convId: outcome.convId ?? step.convId ?? null,
               dispatchState: 'done',
               result: truncateChainText(outcome.output, CHAIN_STEP_RESULT_MAX),
               error: undefined,
+              pendingHandoff: undefined,
+              pendingUserWait: undefined,
+              handoffNote: undefined,
               endedAt: Date.now(),
             });
             await setTaskStatusSafe(step.taskId, 'awaiting');
@@ -5108,6 +5356,22 @@ export default function App() {
           }
         }
       }
+      if (handoffStep) {
+        for (const s of steps) {
+          if (s.index <= handoffStep.index) continue;
+          if (s.dispatchState === 'pending' || s.dispatchState === 'dispatching' || s.dispatchState === 'dispatched' || s.dispatchState === 'paused') {
+            patchStep(s.taskId, { dispatchState: 'blocked', error: `前序步骤「${handoffStep.title}」等待转派确认，未执行`, endedAt: Date.now() });
+          }
+        }
+      }
+      if (waitingStep) {
+        for (const s of steps) {
+          if (s.index <= waitingStep.index) continue;
+          if (s.dispatchState === 'pending' || s.dispatchState === 'dispatching' || s.dispatchState === 'dispatched' || s.dispatchState === 'paused') {
+            patchStep(s.taskId, { dispatchState: 'blocked', error: `前序步骤「${waitingStep.title}」等待用户确认，未执行`, endedAt: Date.now() });
+          }
+        }
+      }
       if (handle.cancelled) return;
       syncChain({ status: 'running', choiceOpen: false });
       await refreshTasks().catch(() => {});
@@ -5115,6 +5379,10 @@ export default function App() {
       const failedCount = steps.filter((s) => s.dispatchState === 'failed' || s.dispatchState === 'blocked').length;
       if (failedStep) {
         showToast(`任务链已暂停：「${failedStep.title}」失败，${failedCount} 个步骤未完成，可重试未完成步骤`);
+      } else if (handoffStep) {
+        showToast(`任务链已暂停：「${handoffStep.title}」需要确认转派，确认后会自动继续执行后续步骤`);
+      } else if (waitingStep) {
+        showToast(`任务链已暂停：「${waitingStep.title}」正在等待你确认或补充信息，回复后再继续下一步`);
       } else if (pausedUnassigned) {
         showToast(`任务链等待指派：步骤「${pausedUnassigned.title}」没有匹配到智能体，请选择或新建智能体后继续`);
       } else if (steps.length > 0) {
@@ -5146,7 +5414,7 @@ export default function App() {
     const steps = cur.steps.map((s) => {
       if (!s.agentId) return { ...s, dispatchState: 'unassigned' as const };
       if (s.dispatchState === 'failed' || s.dispatchState === 'blocked') {
-        return { ...s, dispatchState: 'pending' as const, error: undefined, result: undefined, endedAt: undefined };
+        return { ...s, dispatchState: 'pending' as const, error: undefined, result: undefined, pendingHandoff: undefined, pendingUserWait: undefined, endedAt: undefined };
       }
       return s;
     });
@@ -5156,7 +5424,11 @@ export default function App() {
   /** 手动继续/重试任务链：把失败和被中止的步骤恢复为待执行，再按顺序跑未完成的步骤 */
   function resumeHomeChain() {
     const cur = homeChain;
-    if (!cur || cur.status === 'planning' || chainRunsRef.current.has(cur.id)) return;
+    if (!cur || cur.status === 'planning' || cur.status === 'confirming' || chainRunsRef.current.has(cur.id)) return;
+    if (cur.steps.some((s) => s.dispatchState === 'handoff' || s.dispatchState === 'waiting_user')) {
+      showToast('还有步骤等待你确认或处理，请先处理步骤卡片中的确认项');
+      return;
+    }
     const next = buildResumeChain(cur);
     setHomeChain(next);
     void runHomeChain(next, false);
@@ -5174,6 +5446,13 @@ export default function App() {
       showToast('该步骤正在执行中，请等待完成后再更换智能体');
       return false;
     }
+    const pendingNote = target.pendingHandoff
+      ? [
+        target.pendingHandoff.summary ? `转派说明：${target.pendingHandoff.summary}` : '',
+        target.pendingHandoff.reason ? `转派原因：${target.pendingHandoff.reason}` : '',
+      ].filter(Boolean).join('\n')
+      : target.handoffNote;
+    const confirming = cur.status === 'confirming';
     const patch: Partial<HomeChainStepView> = {
       agentId: agent.id,
       agentName: agent.name,
@@ -5181,15 +5460,21 @@ export default function App() {
       dispatchState: 'pending',
       error: undefined,
       result: undefined,
+      pendingHandoff: undefined,
+      pendingUserWait: undefined,
+      handoffNote: pendingNote,
       startedAt: undefined,
       endedAt: undefined,
     };
     const wasFailed = target.dispatchState === 'failed';
+    const wasHandoff = target.dispatchState === 'handoff';
+    const wasWaitingUser = target.dispatchState === 'waiting_user';
     const blockedByEarlier = cur.steps.slice(0, targetIdx)
-      .some((s) => s.dispatchState === 'failed' || s.dispatchState === 'blocked');
+      .some((s) => s.dispatchState === 'failed' || s.dispatchState === 'blocked' || s.dispatchState === 'handoff' || s.dispatchState === 'waiting_user');
     const nextSteps = cur.steps.map((s, idx) => {
       if (idx === targetIdx) return { ...s, ...patch };
-      if (wasFailed && idx > targetIdx && s.agentId && s.dispatchState === 'blocked') {
+      if ((wasFailed || wasHandoff || wasWaitingUser) && idx > targetIdx && s.agentId
+        && (s.dispatchState === 'blocked' || /等待(转派|用户确认)/.test(s.error ?? ''))) {
         return { ...s, dispatchState: 'pending' as const, error: undefined, endedAt: undefined };
       }
       return s;
@@ -5211,7 +5496,7 @@ export default function App() {
         ? { ...s, updatedAt: Date.now(), chain: { ...s.chain, steps: s.chain.steps.map((x) => (x.taskId === taskId ? { ...x, ...patch } : x)) } }
         : s)));
     } else {
-      nextForRun = { ...cur, steps: nextSteps, status: 'running', choiceOpen: false };
+      nextForRun = { ...cur, steps: nextSteps, status: confirming ? 'confirming' : 'running', choiceOpen: false };
       setHomeChain(nextForRun);
       setHomeSessions((prev) => prev.map((s) => (s.kind === 'chain' && s.chain && s.id === cur.id
         ? { ...s, updatedAt: Date.now(), chain: nextForRun! }
@@ -5225,12 +5510,14 @@ export default function App() {
 
     const changed = !!target.agentId && target.agentId !== agent.id;
     const action = target.agentId ? (changed ? `已更换智能体为「${agent.name}」` : `已重新指派「${agent.name}」`) : `已指派智能体「${agent.name}」`;
-    if (!run && blockedByEarlier) {
-      showToast(`${action}；请先处理前序失败步骤后再继续执行`);
+    if (confirming) {
+      showToast(`${action}；确认执行后才会开始任务链`);
+    } else if (!run && blockedByEarlier) {
+      showToast(`${action}；请先处理前序等待处理的步骤后再继续执行`);
     } else {
       showToast(`${action}，任务链将继续执行`);
     }
-    if (!run && nextForRun && !blockedByEarlier) {
+    if (!confirming && !run && nextForRun && !blockedByEarlier) {
       const chainToRun = nextForRun;
       window.setTimeout(() => { void runHomeChain(chainToRun, false); }, 0);
     }
@@ -5241,6 +5528,188 @@ export default function App() {
     const agent = agents.find((a) => a.id === agentId);
     if (!agent) { showToast('找不到该智能体'); return false; }
     return assignChainAgentToStep(taskId, { id: agent.id, name: agent.name });
+  }
+
+  /** 接受任务链步骤的转派：切到目标智能体，把原始任务（含转派说明与前序结果）重新派发，完成后继续后续步骤 */
+  async function acceptChainHandoff(taskId: string, agentId: string): Promise<void> {
+    const cur = homeChain;
+    if (!cur || cur.status === 'planning') return;
+    const idx = cur.steps.findIndex((s) => s.taskId === taskId);
+    if (idx < 0) return;
+    const step = cur.steps[idx]!;
+    if (step.dispatchState !== 'handoff') return;
+    const agent = agents.find((a) => a.id === agentId);
+    if (!agent) { showToast('找不到要转交的智能体'); return; }
+    const pending = step.pendingHandoff;
+    const note = [
+      pending?.summary ? `转派说明：${pending.summary}` : '',
+      pending?.reason ? `转派原因：${pending.reason}` : '',
+    ].filter(Boolean).join('\n') || step.handoffNote;
+    const nextSteps = cur.steps.map((s, i) => {
+      if (i === idx) {
+        return {
+          ...s,
+          agentId: agent.id,
+          agentName: agent.name,
+          convId: null,
+          dispatchState: 'pending' as const,
+          error: undefined,
+          result: undefined,
+          startedAt: undefined,
+          endedAt: undefined,
+          pendingHandoff: undefined,
+          pendingUserWait: undefined,
+          handoffNote: note,
+        };
+      }
+      if (i > idx && s.agentId && (s.dispatchState === 'blocked' || /等待(转派|用户确认)/.test(s.error ?? ''))) {
+        return { ...s, dispatchState: 'pending' as const, error: undefined, endedAt: undefined };
+      }
+      return s;
+    });
+    const next: HomeChainView = { ...cur, steps: nextSteps, status: 'running', choiceOpen: false };
+    setHomeChain(next);
+    setHomeSessions((prev) => prev.map((s) => (s.kind === 'chain' && s.chain && s.id === cur.id
+      ? { ...s, updatedAt: Date.now(), chain: next }
+      : s)));
+    try {
+      await updateTaskApi(taskId, { assigneeId: agent.id, conversationId: null, status: 'todo' });
+    } catch { /* 任务同步失败不阻断任务链继续 */ }
+    void refreshTasks();
+    showToast(`已同意转交给「${agent.name}」，正在重新执行该步骤并继续后续步骤`);
+    window.setTimeout(() => {
+      if (!chainRunsRef.current.has(next.id)) void runHomeChain(next, false);
+    }, 80);
+  }
+
+  /** 智能体在等待用户确认/补充信息：用户在会话里回复并等它输出后，取最新回复作为步骤结果继续下一步 */
+  async function continueChainWait(taskId: string): Promise<void> {
+    const cur = homeChain;
+    if (!cur) return;
+    const idx = cur.steps.findIndex((s) => s.taskId === taskId);
+    if (idx < 0) return;
+    const step = cur.steps[idx]!;
+    if (step.dispatchState !== 'waiting_user') return;
+    if (!step.convId) { showToast('找不到该步骤的会话'); return; }
+    const lr = await fetchLiveRun(step.convId).catch(() => ({ running: false }));
+    if (lr.running) { showToast('智能体还在回复中，请等它输出完成后再继续'); return; }
+    const msgs = await fetchMessages(step.convId, 50).catch(() => []);
+    const waitAt = step.pendingUserWait?.createdAt ?? step.endedAt ?? step.startedAt ?? 0;
+    const replies = msgs.filter((m) => m.authorType === 'agent'
+      && m.role === 'assistant'
+      && String(m.text ?? '').trim()
+      && m.createdAt > waitAt + 100);
+    const last = replies[replies.length - 1];
+    if (!last) {
+      showToast('还没有看到智能体的新回复，请先在会话里回复并等它处理完成，再点「已回复，继续下一步」');
+      return;
+    }
+    const parts = Array.isArray(last.parts) ? (last.parts as Array<Record<string, any>>) : [];
+    const handoffPart = parts.find((p) => p && (p.type === 'handoff' || p.type === 'handoff-new')) ?? null;
+    const waitPart = parts.find((p) => p && p.type === 'wait-user') ?? null;
+    const text = String(last.text ?? '').trim();
+
+    if (handoffPart) {
+      const nextSteps = cur.steps.map((s, i) => {
+        if (i === idx) {
+          return {
+            ...s,
+            dispatchState: 'handoff' as const,
+            pendingHandoff: toPendingHandoff(handoffPart, s, step.convId),
+            pendingUserWait: undefined,
+            error: undefined,
+            result: truncateChainText(text, CHAIN_STEP_RESULT_MAX),
+            endedAt: Date.now(),
+          };
+        }
+        if (i > idx && s.agentId && (s.dispatchState === 'pending' || s.dispatchState === 'blocked')) {
+          return { ...s, dispatchState: 'blocked' as const, error: `前序步骤「${step.title}」等待转派确认，未执行`, endedAt: Date.now() };
+        }
+        return s;
+      });
+      const next: HomeChainView = { ...cur, steps: nextSteps, status: 'running', choiceOpen: false };
+      setHomeChain(next);
+      setHomeSessions((prev) => prev.map((s) => (s.kind === 'chain' && s.chain && s.id === cur.id
+        ? { ...s, updatedAt: Date.now(), chain: next }
+        : s)));
+      showToast('智能体建议转派，请确认转交后继续');
+      return;
+    }
+
+    const waitUser = waitPart
+      ? { reason: String(waitPart.reason ?? ''), question: String(waitPart.question ?? '') }
+      : detectWaitUserText(text);
+    if (waitUser) {
+      const nextSteps = cur.steps.map((s, i) => (i === idx
+        ? {
+            ...s,
+            pendingUserWait: toPendingUserWait(waitUser, text, step.convId),
+            error: undefined,
+            startedAt: step.startedAt ?? s.startedAt,
+            endedAt: Date.now(),
+          }
+        : s));
+      const next: HomeChainView = { ...cur, steps: nextSteps, status: 'running', choiceOpen: false };
+      setHomeChain(next);
+      setHomeSessions((prev) => prev.map((s) => (s.kind === 'chain' && s.chain && s.id === cur.id
+        ? { ...s, updatedAt: Date.now(), chain: next }
+        : s)));
+      showToast('智能体仍在等待你的确认或补充信息，请继续回复后再试');
+      return;
+    }
+
+    const nextSteps = cur.steps.map((s, i) => {
+      if (i === idx) {
+        return {
+          ...s,
+          dispatchState: 'done' as const,
+          result: truncateChainText(text, CHAIN_STEP_RESULT_MAX),
+          pendingUserWait: undefined,
+          pendingHandoff: undefined,
+          handoffNote: undefined,
+          error: undefined,
+          endedAt: Date.now(),
+        };
+      }
+      if (i > idx && s.agentId && (s.dispatchState === 'blocked' || (s.dispatchState === 'pending' && /等待(转派|用户确认)/.test(s.error ?? '')))) {
+        return { ...s, dispatchState: 'pending' as const, error: undefined, endedAt: undefined };
+      }
+      return s;
+    });
+    const next: HomeChainView = { ...cur, steps: nextSteps, status: 'running', choiceOpen: false };
+    setHomeChain(next);
+    setHomeSessions((prev) => prev.map((s) => (s.kind === 'chain' && s.chain && s.id === cur.id
+      ? { ...s, updatedAt: Date.now(), chain: next }
+      : s)));
+    try { await updateTaskApi(step.taskId, { status: 'awaiting' }); } catch { /* 任务同步失败不阻断任务链 */ }
+    void refreshTasks();
+    showToast('已确认智能体回复，任务链继续下一步');
+    window.setTimeout(() => {
+      if (!chainRunsRef.current.has(next.id)) void runHomeChain(next, false);
+    }, 80);
+  }
+
+  /** 暂不转派：保留原始任务，清除等待转派状态，后续可更换智能体或重试该步骤 */
+  function dismissChainHandoff(taskId: string): void {
+    const cur = homeChain;
+    if (!cur) return;
+    const next: HomeChainView = {
+      ...cur,
+      steps: cur.steps.map((s) => (s.taskId === taskId && s.dispatchState === 'handoff'
+        ? {
+            ...s,
+            dispatchState: 'failed' as const,
+            pendingHandoff: undefined,
+            error: '已暂不转派；可更换智能体，或点击「继续执行」重新尝试该步骤',
+            endedAt: Date.now(),
+          }
+        : s)),
+    };
+    setHomeChain(next);
+    setHomeSessions((prev) => prev.map((s) => (s.kind === 'chain' && s.chain && s.id === cur.id
+      ? { ...s, updatedAt: Date.now(), chain: next }
+      : s)));
+    showToast('已暂不转派，可更换智能体或重试该步骤');
   }
 
   async function handleCreateChainAgent(taskId: string, draft: ChainAgentDraft): Promise<{ id: string; name: string }> {
@@ -5454,16 +5923,43 @@ export default function App() {
       prompt: promptText,
       fallback: plan.fallback,
       sequential: true,
-      status: 'dispatching',
+      status: 'confirming',
       steps,
       choiceOpen: false,
       stayTracking: false,
       createdAt: Date.now(),
     };
     setHomeChain(chain);
+    void saveTaskChain({ ...chain, updatedAt: Date.now() }).catch(() => { /* 状态变化时仍会重试保存 */ });
     void refreshTasks();
-    // 顺序执行放到后台：先让任务链卡片立即出现，再按步骤依次等待智能体完成并把结果传给下一步
-    void runHomeChain(chain, true);
+    showToast('任务链已生成，请检查拆解步骤和智能体分配，确认无误后点击「确认执行」');
+  }
+
+  /** 用户确认任务链（未调整或调整完智能体后）才真正开始顺序执行 */
+  function confirmHomeChain(): void {
+    const cur = homeChain;
+    if (!cur || cur.status !== 'confirming') return;
+    if (cur.steps.length === 0) { showToast('任务链还没有步骤'); return; }
+    if (cur.steps.some((s) => !s.agentId)) {
+      showToast('还有步骤未指派智能体，请先选择或新建智能体');
+      return;
+    }
+    const next: HomeChainView = {
+      ...cur,
+      status: 'running',
+      choiceOpen: false,
+      steps: cur.steps.map((s) => ({
+        ...s,
+        dispatchState: s.dispatchState === 'unassigned' ? 'pending' : s.dispatchState,
+        error: undefined,
+      })),
+    };
+    setHomeChain(next);
+    setHomeSessions((prev) => prev.map((s) => (s.kind === 'chain' && s.chain && s.id === cur.id
+      ? { ...s, updatedAt: Date.now(), chain: next }
+      : s)));
+    void saveTaskChain({ ...next, updatedAt: Date.now() }).catch(() => { /* 后续状态变化仍会重试保存 */ });
+    void runHomeChain(next, true);
   }
 
   /** 打开/切换首页历史会话（陪伴对话或任务链） */
@@ -5482,6 +5978,7 @@ export default function App() {
       setHomeChain(stored);
       const unfinished = stored.sequential
         && stored.status !== 'planning'
+        && stored.status !== 'confirming'
         && !stored.steps.some((x) => !x.agentId || x.dispatchState === 'unassigned')
         && stored.steps.some((x) => x.agentId && (x.dispatchState === 'pending' || x.dispatchState === 'dispatching' || x.dispatchState === 'dispatched' || x.dispatchState === 'paused'));
       if (unfinished) void runHomeChain(stored, false);
@@ -5495,6 +5992,7 @@ export default function App() {
     const target = homeSessions.find((x) => x.id === id);
     const runningChain = chainRunsRef.current.get(id);
     if (runningChain) runningChain.cancelled = true;
+    if (target?.kind === 'chain') void deleteTaskChain(id);
     setHomeSessions((prev) => prev.filter((s) => s.id !== id));
     if (homeCurrentSessionId === id) {
       setHomeCurrentSessionId(null);
@@ -6258,6 +6756,10 @@ export default function App() {
               onResumeChain={resumeHomeChain}
               onAssignChainAgent={handleAssignChainAgent}
               onCreateChainAgent={handleCreateChainAgent}
+              onAcceptChainHandoff={acceptChainHandoff}
+              onDismissChainHandoff={dismissChainHandoff}
+              onConfirmChain={confirmHomeChain}
+              onContinueChainWait={continueChainWait}
               onEnterChainTracking={(convId) => {
                 setHomeChain((prev) => (prev ? { ...prev, choiceOpen: false, stayTracking: false } : prev));
                 if (convId) {

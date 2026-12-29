@@ -37,6 +37,41 @@ function formatSize(n: number): string {
   return `${n} B`;
 }
 
+function normalizePluginVersion(v: unknown): string {
+  return String(v ?? '').trim().replace(/^v/i, '');
+}
+
+function comparePluginVersions(a: string, b: string): number {
+  const parts = (v: string) => normalizePluginVersion(v).split(/[.\-+_]/).map((x) => {
+    const n = Number.parseInt(x, 10);
+    return Number.isFinite(n) ? n : 0;
+  });
+  const pa = parts(a);
+  const pb = parts(b);
+  const len = Math.max(pa.length, pb.length);
+  for (let i = 0; i < len; i++) {
+    const d = (pa[i] ?? 0) - (pb[i] ?? 0);
+    if (d) return d > 0 ? 1 : -1;
+  }
+  return normalizePluginVersion(a).localeCompare(normalizePluginVersion(b));
+}
+
+type PluginVersionRelation = 'same' | 'update' | 'different';
+
+function pluginVersionRelation(localVersion: string, remoteVersion: string): PluginVersionRelation {
+  const local = normalizePluginVersion(localVersion);
+  const remote = normalizePluginVersion(remoteVersion);
+  if (!remote) return 'same';
+  if (local === remote) return 'same';
+  return comparePluginVersions(remote, local) > 0 ? 'update' : 'different';
+}
+
+function versionRelationText(rel: PluginVersionRelation): string {
+  if (rel === 'update') return '有可用更新';
+  if (rel === 'different') return '版本不一致';
+  return '已是最新';
+}
+
 export default function PluginMarketPage({ onToast, onInstalled, onOpenSettings, onConfirm }: Props) {
   const [market, setMarket] = useState<PluginMarketIndex | null>(null);
   const [localPlugins, setLocalPlugins] = useState<PluginSummary[]>([]);
@@ -78,6 +113,7 @@ export default function PluginMarketPage({ onToast, onInstalled, onOpenSettings,
   }, [loadLocal, loadMarket]);
 
   const installedById = useMemo(() => new Map(localPlugins.map((p) => [p.id, p])), [localPlugins]);
+  const marketById = useMemo(() => new Map((market?.plugins ?? []).map((p) => [p.id, p])), [market]);
 
   const plugins = useMemo(() => {
     const list = market?.plugins ?? [];
@@ -89,6 +125,9 @@ export default function PluginMarketPage({ onToast, onInstalled, onOpenSettings,
 
   async function install(item: MarketPluginItem) {
     if (installingId) return;
+    const previous = installedById.get(item.id);
+    const previousVersion = previous?.version ?? '';
+    const relation = previous ? pluginVersionRelation(previous.version, item.version) : null;
     setInstallingId(item.id);
     try {
       const plugin = await installPluginFromMarket(item.id);
@@ -96,8 +135,13 @@ export default function PluginMarketPage({ onToast, onInstalled, onOpenSettings,
         const exists = prev.some((p) => p.id === plugin.id);
         return exists ? prev.map((p) => (p.id === plugin.id ? plugin : p)) : [...prev, plugin];
       });
-      onToast(`已加载插件「${plugin.name}」v${plugin.version}，点击卡片上的「配置」完成配置`);
+      onToast(relation && relation !== 'same'
+        ? `已从远程更新插件「${plugin.name}」：v${previousVersion} → v${plugin.version}`
+        : previous
+          ? `已重新加载插件「${plugin.name}」v${plugin.version}`
+          : `已加载插件「${plugin.name}」v${plugin.version}，点击卡片上的「配置」完成配置`);
       setSelected(null);
+      setDetailPlugin((cur) => (cur && cur.id === plugin.id ? null : cur));
       onInstalled(plugin);
     } catch (e) {
       onToast(String((e as Error)?.message ?? e));
@@ -190,6 +234,10 @@ export default function PluginMarketPage({ onToast, onInstalled, onOpenSettings,
   }
 
   const current = selected ? installedById.get(selected.id) : null;
+  const currentRelation = current && selected ? pluginVersionRelation(current.version, selected.version) : 'same';
+  const currentMismatch = !!current && currentRelation !== 'same';
+  const detailRemote = detailPlugin ? marketById.get(detailPlugin.id) ?? null : null;
+  const detailRelation = detailPlugin && detailRemote ? pluginVersionRelation(detailPlugin.version, detailRemote.version) : 'same';
   const marketReady = market?.configured === true && !market.error && !market.urlError;
 
   return (
@@ -265,6 +313,9 @@ export default function PluginMarketPage({ onToast, onInstalled, onOpenSettings,
               const st = !p.enabled
                 ? (p.configured ? { text: '已停用', cls: 'off' } : { text: '待配置', cls: 'warn' })
                 : (p.configured ? { text: '已启用', cls: 'on' } : { text: '待补全配置', cls: 'warn' });
+              const remote = marketById.get(p.id);
+              const relation = remote ? pluginVersionRelation(p.version, remote.version) : 'same';
+              const hasUpdate = !!remote && relation !== 'same';
               return (
                 <div
                   key={p.id}
@@ -272,16 +323,23 @@ export default function PluginMarketPage({ onToast, onInstalled, onOpenSettings,
                   onClick={() => setDetailPlugin(p)}
                   role="button"
                   tabIndex={0}
-                  onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setDetailPlugin(p); } }}
+                  onKeyDown={(e) => { if (e.target !== e.currentTarget) return; if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setDetailPlugin(p); } }}
                   title="点击查看插件详情"
                 >
                   <div className="market-card-top">
                     <span className="market-icon">{p.icon || '🧩'}</span>
                     <div className="market-card-title">
                       <b>{p.name}</b>
-                      <span className="market-version">v{p.version}</span>
+                      <span className="market-version">v{p.version}{hasUpdate && remote ? ` · 市场 v${remote.version}` : ''}</span>
                     </div>
-                    <span className={`market-installed ${st.cls}`}>{st.text}</span>
+                    <span className="market-badges">
+                      <span className={`market-installed ${st.cls}`}>{st.text}</span>
+                      {hasUpdate && (
+                        <span className={`market-installed ${relation === 'update' ? 'update' : 'warn'}`}>
+                          {relation === 'update' ? '可更新' : '版本不一致'}
+                        </span>
+                      )}
+                    </span>
                   </div>
                   <div className="market-card-desc">{p.description || '暂无描述'}</div>
                   <div className="market-card-tags">
@@ -296,12 +354,25 @@ export default function PluginMarketPage({ onToast, onInstalled, onOpenSettings,
                   )}
                   <div className="market-card-meta">
                     <span>{p.author || '本地插件'}</span>
-                    <button
-                      className="btn primary market-config-btn"
-                      onClick={(e) => { e.stopPropagation(); setConfigPlugin(p); }}
-                    >
-                      配置
-                    </button>
+                    <div className="market-card-actions">
+                      {hasUpdate && remote && (
+                        <button
+                          type="button"
+                          className="btn market-update-btn"
+                          disabled={installingId === p.id}
+                          onClick={(e) => { e.stopPropagation(); void install(remote); }}
+                          title={`本地 v${p.version}，插件市场 v${remote.version}`}
+                        >
+                          {installingId === p.id ? '更新中…' : `更新到 v${remote.version}`}
+                        </button>
+                      )}
+                      <button
+                        className="btn primary market-config-btn"
+                        onClick={(e) => { e.stopPropagation(); setConfigPlugin(p); }}
+                      >
+                        配置
+                      </button>
+                    </div>
                   </div>
                 </div>
               );
@@ -338,30 +409,56 @@ export default function PluginMarketPage({ onToast, onInstalled, onOpenSettings,
         <div className="market-grid">
           {plugins.map((item) => {
             const installed = installedById.get(item.id);
+            const relation = installed ? pluginVersionRelation(installed.version, item.version) : null;
+            const mismatch = !!relation && relation !== 'same';
             return (
-              <button
+              <div
                 key={item.id}
                 className="market-card"
+                role="button"
+                tabIndex={0}
                 onClick={() => setSelected(item)}
+                onKeyDown={(e) => { if (e.target !== e.currentTarget) return; if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setSelected(item); } }}
                 title="点击查看插件详情"
               >
                 <div className="market-card-top">
                   <span className="market-icon">{item.icon || '🧩'}</span>
                   <div className="market-card-title">
                     <b>{item.name}</b>
-                    <span className="market-version">v{item.version}</span>
+                    <span className="market-version">
+                      {installed && mismatch ? `本地 v${installed.version} → 远程 v${item.version}` : `v${item.version}`}
+                    </span>
                   </div>
-                  {installed && <span className={`market-installed ${installed.enabled ? 'on' : ''}`}>{installed.enabled ? '已启用' : '已安装'}</span>}
+                  <span className="market-badges">
+                    {installed && <span className={`market-installed ${installed.enabled ? 'on' : ''}`}>{installed.enabled ? '已启用' : '已安装'}</span>}
+                    {mismatch && (
+                      <span className={`market-installed ${relation === 'update' ? 'update' : 'warn'}`}>
+                        {relation === 'update' ? '可更新' : '版本不一致'}
+                      </span>
+                    )}
+                  </span>
                 </div>
                 <div className="market-card-desc">{item.description || '暂无描述'}</div>
                 <div className="market-card-tags">
                   {(item.tags ?? []).slice(0, 4).map((t) => <i key={t}>{t}</i>)}
                 </div>
                 <div className="market-card-meta">
-                  <span>{item.author || '未知作者'}</span>
-                  <span>{formatTime(item.publishedAt)}</span>
+                  <span>{item.author || '未知作者'}{item.publishedAt ? ` · ${formatTime(item.publishedAt)}` : ''}</span>
+                  <div className="market-card-actions">
+                    {installed && mismatch && (
+                      <button
+                        type="button"
+                        className="btn market-update-btn"
+                        disabled={installingId === item.id}
+                        onClick={(e) => { e.stopPropagation(); void install(item); }}
+                        title={`本地 v${installed.version}，插件市场 v${item.version}`}
+                      >
+                        {installingId === item.id ? '更新中…' : `更新到 v${item.version}`}
+                      </button>
+                    )}
+                  </div>
                 </div>
-              </button>
+              </div>
             );
           })}
         </div>
@@ -401,6 +498,11 @@ export default function PluginMarketPage({ onToast, onInstalled, onOpenSettings,
               <div className="market-meta-grid">
                 <div><span>作者</span><b>{detailPlugin.author || '—'}</b></div>
                 <div><span>本地状态</span><b>{detailPlugin.enabled ? '已启用' : detailPlugin.configured ? '已停用' : '待配置'}</b></div>
+                <div><span>本地版本</span><b>v{detailPlugin.version}</b></div>
+                <div><span>市场版本</span><b>{detailRemote ? `v${detailRemote.version}` : '未获取'}</b></div>
+                {detailRemote && detailRelation !== 'same' && (
+                  <div><span>版本状态</span><b style={{ color: '#f5a524' }}>{versionRelationText(detailRelation)}</b></div>
+                )}
                 <div><span>安装时间</span><b>{formatTime(detailPlugin.installedAt)}</b></div>
                 <div><span>更新时间</span><b>{formatTime(detailPlugin.updatedAt)}</b></div>
                 <div><span>要求 S-BOT</span><b>{detailPlugin.minSbotVersion ? `≥ ${detailPlugin.minSbotVersion}` : '不限'}</b></div>
@@ -449,11 +551,22 @@ export default function PluginMarketPage({ onToast, onInstalled, onOpenSettings,
             </div>
             <div className="sheet-foot market-detail-foot">
               <span className="sub" style={{ marginRight: 'auto' }}>
-                点击「配置」打开右侧抽屉填写插件配置并启用。
+                {detailRemote && detailRelation !== 'same'
+                  ? `本地 v${detailPlugin.version} 与市场 v${detailRemote.version} 不一致，可直接从远程更新（保留已填配置）。`
+                  : '点击「配置」打开右侧抽屉填写插件配置并启用。'}
               </span>
               <button className="btn" onClick={() => setDetailPlugin(null)}>关闭</button>
+              {detailRemote && detailRelation !== 'same' && (
+                <button
+                  className="btn primary"
+                  disabled={installingId === detailPlugin.id}
+                  onClick={() => void install(detailRemote)}
+                >
+                  {installingId === detailPlugin.id ? '更新中…' : `更新到 v${detailRemote.version}`}
+                </button>
+              )}
               <button
-                className="btn primary"
+                className={`btn${detailRemote && detailRelation !== 'same' ? '' : ' primary'}`}
                 onClick={() => {
                   const p = detailPlugin;
                   setDetailPlugin(null);
@@ -486,7 +599,15 @@ export default function PluginMarketPage({ onToast, onInstalled, onOpenSettings,
                 <div><span>更新时间</span><b>{formatTime(selected.updatedAt)}</b></div>
                 <div><span>插件大小</span><b>{formatSize(selected.size)}</b></div>
                 <div><span>要求 S-BOT</span><b>{selected.minSbotVersion ? `≥ ${selected.minSbotVersion}` : '不限'}</b></div>
-                <div><span>本地状态</span><b>{current ? `已安装 v${current.version}${current.enabled ? '（已启用）' : '（未启用）'}` : '未安装'}</b></div>
+                <div><span>远程版本</span><b>v{selected.version}</b></div>
+                <div><span>本地版本</span><b>{current ? `v${current.version}` : '未安装'}</b></div>
+                <div><span>本地状态</span><b>{current ? (current.enabled ? '已启用' : current.configured ? '已停用' : '待配置') : '未安装'}</b></div>
+                {current && (
+                  <div>
+                    <span>版本状态</span>
+                    <b style={currentMismatch ? { color: '#f5a524' } : undefined}>{versionRelationText(currentRelation)}</b>
+                  </div>
+                )}
               </div>
 
               {(selected.tags ?? []).length > 0 && (
@@ -533,10 +654,14 @@ export default function PluginMarketPage({ onToast, onInstalled, onOpenSettings,
               <button className="btn" onClick={() => setSelected(null)}>关闭</button>
               <button className="btn primary" disabled={!!installingId} onClick={() => void install(selected)}>
                 {installingId === selected.id
-                  ? '正在加载…'
-                  : current
-                    ? (current.version === selected.version ? '重新加载（覆盖安装）' : `更新到 v${selected.version}`)
-                    : '加载插件'}
+                  ? (currentMismatch ? '正在更新…' : '正在加载…')
+                  : !current
+                    ? '加载插件'
+                    : currentRelation === 'same'
+                      ? '重新加载（覆盖安装）'
+                      : currentRelation === 'update'
+                        ? `从远程更新到 v${selected.version}`
+                        : `以远程 v${selected.version} 覆盖本地 v${current.version}`}
               </button>
             </div>
           </div>

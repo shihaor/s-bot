@@ -4,6 +4,30 @@ import { fetchHomeGreeting, fetchMessageCenter, fetchMessages, type HomeActionVi
 import { EmojiPicker } from './EmojiPicker';
 import { Markdown } from './markdown';
 
+export interface ChainPendingHandoff {
+  type?: string;
+  targetId?: string;
+  targetName?: string;
+  targetRole?: string;
+  reason?: string;
+  summary?: string;
+  requestedTarget?: string;
+  candidates?: Array<{ name?: string; role?: string; prompt?: string }>;
+  suggestedAgents?: Array<{ id: string; name: string; role?: string; color?: string; initial?: string }>;
+  fromAgentId?: string | null;
+  fromName?: string;
+  sourceConversationId?: string | null;
+}
+
+export interface ChainPendingUserWait {
+  reason?: string;
+  question?: string;
+  /** 智能体等待前的回复正文（仅供展示，不作为完成结果传给下一步） */
+  text?: string;
+  sourceConversationId?: string | null;
+  createdAt?: number;
+}
+
 export interface HomeChainStepView {
   index: number;
   taskId: string;
@@ -18,6 +42,8 @@ export interface HomeChainStepView {
     | 'dispatching'
     | 'dispatched'
     | 'paused'
+    | 'handoff'
+    | 'waiting_user'
     | 'done'
     | 'failed'
     | 'blocked'
@@ -25,6 +51,12 @@ export interface HomeChainStepView {
   error?: string;
   /** 本步骤执行完成后的输出（会作为前序步骤结果传给下一步） */
   result?: string;
+  /** 当前步骤的智能体要求转派，等待用户确认；确认前任务链暂停 */
+  pendingHandoff?: ChainPendingHandoff | null;
+  /** 智能体正在等待用户确认或补充信息，确认前任务链暂停 */
+  pendingUserWait?: ChainPendingUserWait | null;
+  /** 接受转派后带给目标智能体的交接说明 */
+  handoffNote?: string;
   startedAt?: number;
   endedAt?: number;
 }
@@ -46,7 +78,8 @@ export interface HomeChainView {
   fallback?: boolean;
   /** 按步骤顺序执行：上一步完成并把输出传给下一步 */
   sequential?: boolean;
-  status: 'planning' | 'dispatching' | 'running';
+  /** confirming：任务链已生成，等待用户确认或调整智能体后再开始执行 */
+  status: 'planning' | 'confirming' | 'dispatching' | 'running';
   steps: HomeChainStepView[];
   choiceOpen: boolean;
   stayTracking: boolean;
@@ -119,6 +152,14 @@ interface Props {
   onAssignChainAgent?: (taskId: string, agentId: string) => Promise<boolean>;
   /** 给步骤新建智能体并自动指派 */
   onCreateChainAgent?: (taskId: string, draft: ChainAgentDraft) => Promise<{ id: string; name: string }>;
+  /** 接受任务链步骤的转派：切到目标智能体并重新执行该步骤，完成后继续后续步骤 */
+  onAcceptChainHandoff?: (taskId: string, agentId: string) => Promise<void>;
+  /** 暂不转派：清除待转派状态，等待手动处理或重试 */
+  onDismissChainHandoff?: (taskId: string) => void;
+  /** 任务链生成后由用户确认（未调整或调整完智能体后）才开始执行 */
+  onConfirmChain?: () => void;
+  /** 智能体等待用户确认/补充信息：用户在会话回复后点击继续下一步 */
+  onContinueChainWait?: (taskId: string) => Promise<void> | void;
   onEnterChainTracking: (convId?: string | null) => void;
   onStayHomeTracking: () => void;
   onDismissChain: () => void;
@@ -416,6 +457,8 @@ function chainStepStatusText(s: HomeChainStepView): string {
     case 'dispatching': return '准备中';
     case 'dispatched': return '执行中';
     case 'paused': return '等待确认';
+    case 'handoff': return '等待转派确认';
+    case 'waiting_user': return '等待用户确认';
     case 'done': return '已完成';
     case 'failed': return '执行失败';
     case 'blocked': return '未执行';
@@ -685,6 +728,8 @@ function chainStepState(s: HomeChainStepView, task?: Task): { key: string; label
   if (s.dispatchState === 'failed') return { key: 'failed', label: '执行失败', cls: 'high', no: '!' };
   if (s.dispatchState === 'blocked') return { key: 'blocked', label: '未执行', cls: 'orange', no: '–' };
   if (s.dispatchState === 'paused') return { key: 'paused', label: '等待确认', cls: 'orange', no: String(s.index) };
+  if (s.dispatchState === 'handoff') return { key: 'handoff', label: '等待转派', cls: 'orange', no: '↪' };
+  if (s.dispatchState === 'waiting_user') return { key: 'waiting_user', label: '等待确认', cls: 'orange', no: '?' };
   if (s.dispatchState === 'dispatching') return { key: 'dispatching', label: '准备中', cls: 'blue', no: String(s.index) };
   if (s.dispatchState === 'dispatched') return { key: 'doing', label: '执行中', cls: 'blue', no: String(s.index) };
   if (s.dispatchState === 'pending') return { key: 'pending', label: '排队中', cls: '', no: String(s.index) };
@@ -721,6 +766,10 @@ export default function Home({
   onResumeChain,
   onAssignChainAgent,
   onCreateChainAgent,
+  onAcceptChainHandoff,
+  onDismissChainHandoff,
+  onConfirmChain,
+  onContinueChainWait,
   onEnterChainTracking,
   onStayHomeTracking,
   onDismissChain,
@@ -1357,9 +1406,12 @@ export default function Home({
     : 0;
   const chainActive = !!chain && chain.steps.some((s) => s.dispatchState === 'dispatching' || s.dispatchState === 'dispatched' || s.dispatchState === 'paused');
   const chainHasUnassigned = !!chain && chain.steps.some((s) => s.dispatchState === 'unassigned' || !s.agentId);
-  const chainAllSettled = !!chain && chain.status !== 'planning' && !chainActive && !chainHasUnassigned && !chain.steps.some((s) => s.dispatchState === 'pending');
-  const chainStopped = !!chain && chain.steps.some((s) => s.dispatchState === 'failed' || s.dispatchState === 'blocked');
-  const chainResumable = !!chain && chain.status !== 'planning' && !chainActive && (
+  const chainHasHandoff = !!chain && chain.steps.some((s) => s.dispatchState === 'handoff');
+  const chainHasWaitingUser = !!chain && chain.steps.some((s) => s.dispatchState === 'waiting_user');
+  const chainConfirming = chain?.status === 'confirming';
+  const chainAllSettled = !!chain && chain.status !== 'planning' && !chainConfirming && !chainActive && !chainHasUnassigned && !chainHasHandoff && !chainHasWaitingUser && !chain.steps.some((s) => s.dispatchState === 'pending');
+  const chainStopped = !!chain && chain.steps.some((s) => s.dispatchState === 'failed' || s.dispatchState === 'blocked' || s.dispatchState === 'handoff' || s.dispatchState === 'waiting_user');
+  const chainResumable = !!chain && chain.status !== 'planning' && !chainConfirming && !chainHasHandoff && !chainHasWaitingUser && !chainActive && (
     chainStopped
     || (!chainHasUnassigned && chain.steps.some((s) => s.dispatchState === 'pending'))
   );
@@ -1690,6 +1742,8 @@ export default function Home({
                     <b>{chain.title}</b>
                     {chain.status === 'planning' ? (
                       <span className="hp-chain-state planning">AI 规划中…</span>
+                    ) : chainConfirming ? (
+                      <span className="hp-chain-state planning">待确认 · {chain.steps.length} 步</span>
                     ) : chainActive ? (
                       <span className="hp-chain-state planning">顺序执行中 · {doneSteps}/{chain.steps.length}</span>
                     ) : chainStopped ? (
@@ -1731,7 +1785,7 @@ export default function Home({
                         const state = chainStepState(s, task);
                         const agent = s.agentId ? agentById.get(s.agentId) : null;
                         const stepRunning = s.dispatchState === 'dispatching' || s.dispatchState === 'dispatched' || s.dispatchState === 'paused';
-                        const canAssign = !!onAssignChainAgent && s.dispatchState !== 'done' && !stepRunning;
+                        const canAssign = !!onAssignChainAgent && s.dispatchState !== 'done' && s.dispatchState !== 'handoff' && !stepRunning;
                         return (
                           <div key={s.taskId} className={`hp-chain-step ${state.key}`}>
                             <div className="hp-chain-step-no">{state.no}</div>
@@ -1751,6 +1805,99 @@ export default function Home({
                                 <p className="hp-chain-step-result" title={s.result}>
                                   输出：{compact(s.result.replace(/\s+/g, ' '), 96)}
                                 </p>
+                              )}
+                              {s.dispatchState === 'handoff' && s.pendingHandoff && (
+                                <div className="hp-chain-step-handoff">
+                                  <div className="hp-handoff-title">
+                                    {s.pendingHandoff.targetId
+                                      ? <>建议转交给 <b>{String(s.pendingHandoff.targetName || '智能体')}</b>{s.pendingHandoff.targetRole ? ` · ${String(s.pendingHandoff.targetRole)}` : ''}</>
+                                      : <>未匹配到转派目标 <b>{String(s.pendingHandoff.requestedTarget || '智能体')}</b>，请选择已有智能体</>}
+                                  </div>
+                                  {s.pendingHandoff.reason && (
+                                    <div className="hp-handoff-reason">原因：{String(s.pendingHandoff.reason)}</div>
+                                  )}
+                                  {s.pendingHandoff.summary && (
+                                    <div className="hp-handoff-summary" style={{ whiteSpace: 'pre-wrap', maxHeight: 180, overflow: 'auto' }}>
+                                      {String(s.pendingHandoff.summary)}
+                                    </div>
+                                  )}
+                                  <div className="hp-handoff-actions">
+                                    {s.pendingHandoff.targetId && onAcceptChainHandoff && (
+                                      <button
+                                        type="button"
+                                        className="hp-care-btn primary"
+                                        onClick={() => void onAcceptChainHandoff(s.taskId, s.pendingHandoff!.targetId!)}
+                                      >
+                                        同意，转交并继续执行
+                                      </button>
+                                    )}
+                                    {(s.pendingHandoff.suggestedAgents ?? []).slice(0, 3).map((ag) => (
+                                      <button
+                                        key={ag.id}
+                                        type="button"
+                                        className="hp-care-btn primary"
+                                        onClick={() => void onAcceptChainHandoff?.(s.taskId, ag.id)}
+                                      >
+                                        转交给「{ag.name}」
+                                      </button>
+                                    ))}
+                                    <button
+                                      type="button"
+                                      className="hp-care-btn"
+                                      onClick={() => openAgentPickerForStep(s.taskId, 'pick')}
+                                    >
+                                      选择其他智能体
+                                    </button>
+                                    {onDismissChainHandoff && (
+                                      <button
+                                        type="button"
+                                        className="hp-care-btn ghost"
+                                        onClick={() => onDismissChainHandoff(s.taskId)}
+                                      >
+                                        暂不转派
+                                      </button>
+                                    )}
+                                  </div>
+                                </div>
+                              )}
+                              {s.dispatchState === 'waiting_user' && s.pendingUserWait && (
+                                <div className="hp-chain-step-handoff">
+                                  <div className="hp-handoff-title">智能体正在等待你确认 / 补充信息</div>
+                                  {s.pendingUserWait.reason && (
+                                    <div className="hp-handoff-reason">原因：{String(s.pendingUserWait.reason)}</div>
+                                  )}
+                                  {s.pendingUserWait.question && (
+                                    <div className="hp-handoff-summary" style={{ whiteSpace: 'pre-wrap', maxHeight: 180, overflow: 'auto' }}>
+                                      {String(s.pendingUserWait.question)}
+                                    </div>
+                                  )}
+                                  {s.pendingUserWait.text && (
+                                    <details>
+                                      <summary className="hp-handoff-reason" style={{ cursor: 'pointer' }}>查看智能体完整回复</summary>
+                                      <div className="hp-handoff-summary" style={{ whiteSpace: 'pre-wrap', maxHeight: 220, overflow: 'auto', marginTop: 4 }}>
+                                        {String(s.pendingUserWait.text)}
+                                      </div>
+                                    </details>
+                                  )}
+                                  <div className="hp-handoff-actions">
+                                    {s.convId && (
+                                      <button
+                                        type="button"
+                                        className="hp-care-btn primary"
+                                        onClick={() => onOpenConversation(s.convId!)}
+                                      >
+                                        去会话回复
+                                      </button>
+                                    )}
+                                    <button
+                                      type="button"
+                                      className="hp-care-btn"
+                                      onClick={() => void onContinueChainWait?.(s.taskId)}
+                                    >
+                                      已回复，继续下一步
+                                    </button>
+                                  </div>
+                                </div>
                               )}
                               <div className="hp-chain-step-foot">
                                 <span className="hp-agent">
@@ -1790,40 +1937,58 @@ export default function Home({
                         );
                       })}
                     </div>
-                    {chain.status === 'running' && (
+                    {(chain.status === 'running' || chainConfirming) && (
                       <div className="hp-chain-foot">
                         <span>
-                          {chainHasUnassigned && chainStopped
-                            ? '部分步骤未指派智能体，且前序步骤失败 / 未执行；请先为步骤选择或新建智能体，再重试未完成步骤。'
-                            : chainHasUnassigned
-                              ? `${chain.steps.filter((s) => !s.agentId || s.dispatchState === 'unassigned').length} 个步骤未指派智能体：任务链已暂停在未指派步骤，点击该步骤下方「选择智能体」或「新建智能体」，指派后会自动按顺序继续执行。`
-                              : chain.steps.some((s) => s.dispatchState === 'blocked')
-                                ? `前序步骤失败，后续 ${chain.steps.filter((s) => s.dispatchState === 'blocked').length} 个步骤已暂停；可重试未完成步骤。`
-                                : chain.steps.some((s) => s.dispatchState === 'failed')
-                                  ? '有步骤执行失败，后续步骤已暂停；可重试未完成步骤。'
-                                  : chainAllSettled && !chainStopped
-                                    ? `任务链已按顺序执行完成：${doneSteps}/${chain.steps.length} 个步骤已完成`
-                                    : chainResumable
-                                      ? '还有步骤待执行，可点击「继续执行」按顺序跑完未完成步骤。'
-                                      : chain.stayTracking
-                                        ? `正在首页跟踪 ${chain.steps.length} 个任务（按步骤顺序执行，已派给 ${dispatchedAgents} 个智能体），状态会自动更新`
-                                        : `已指派给 ${dispatchedAgents} 个智能体按顺序执行`}
+                          {chainConfirming
+                            ? chainHasUnassigned
+                              ? `还有 ${chain.steps.filter((s) => !s.agentId || s.dispatchState === 'unassigned').length} 个步骤未指派智能体，请先选择或新建智能体，再确认执行。`
+                              : '任务链已生成，尚未执行。请检查拆解步骤和智能体分配，确认无需调整后点击「确认执行」。'
+                            : chainHasUnassigned && chainStopped
+                              ? '部分步骤未指派智能体，且前序步骤失败 / 未执行；请先为步骤选择或新建智能体，再重试未完成步骤。'
+                              : chainHasHandoff
+                                ? '有步骤需要转派确认：请在上方步骤卡片中同意转交、选择其他智能体，或暂不转派；确认前后续步骤不会继续执行。'
+                                : chainHasWaitingUser
+                                  ? '有步骤正在等待你确认或补充信息：请在步骤卡片中查看问题，去会话回复后点击「已回复，继续下一步」；确认前后续步骤不会继续执行。'
+                                  : chainHasUnassigned
+                                    ? `${chain.steps.filter((s) => !s.agentId || s.dispatchState === 'unassigned').length} 个步骤未指派智能体：任务链已暂停在未指派步骤，点击该步骤下方「选择智能体」或「新建智能体」，指派后会自动按顺序继续执行。`
+                                    : chain.steps.some((s) => s.dispatchState === 'blocked')
+                                      ? `前序步骤等待处理，后续 ${chain.steps.filter((s) => s.dispatchState === 'blocked').length} 个步骤已暂停；处理完前序步骤后会自动继续。`
+                                      : chain.steps.some((s) => s.dispatchState === 'failed')
+                                        ? '有步骤执行失败，后续步骤已暂停；可重试未完成步骤。'
+                                        : chainAllSettled && !chainStopped
+                                          ? `任务链已按顺序执行完成：${doneSteps}/${chain.steps.length} 个步骤已完成`
+                                          : chainResumable
+                                            ? '还有步骤待执行，可点击「继续执行」按顺序跑完未完成步骤。'
+                                            : chain.stayTracking
+                                              ? `正在首页跟踪 ${chain.steps.length} 个任务（按步骤顺序执行，已派给 ${dispatchedAgents} 个智能体），状态会自动更新`
+                                              : `已指派给 ${dispatchedAgents} 个智能体按顺序执行`}
                         </span>
                         <div className="hp-chain-actions">
-                          {chainResumable && onResumeChain && (
+                          {chainConfirming && onConfirmChain && (
+                            <button
+                              type="button"
+                              className="hp-care-btn primary"
+                              disabled={chainHasUnassigned}
+                              onClick={onConfirmChain}
+                            >
+                              确认执行
+                            </button>
+                          )}
+                          {!chainConfirming && chainResumable && onResumeChain && (
                             <button type="button" className="hp-care-btn primary" onClick={onResumeChain}>
                               {chain.steps.some((s) => s.dispatchState === 'failed') ? '重试未完成步骤' : '继续执行'}
                             </button>
                           )}
-                          {chainHasUnassigned && (
+                          {!chainConfirming && chainHasUnassigned && (
                             <button type="button" className="hp-care-btn" onClick={onGoAgents}>去智能体库</button>
                           )}
-                          {primaryConvId && (
+                          {!chainConfirming && primaryConvId && (
                             <button type="button" className="hp-care-btn primary" onClick={() => onEnterChainTracking(primaryConvId)}>
                               进入智能体跟踪
                             </button>
                           )}
-                          {primaryConvId && !chain.stayTracking && (
+                          {!chainConfirming && primaryConvId && !chain.stayTracking && (
                             <button type="button" className="hp-care-btn ghost" onClick={onStayHomeTracking}>
                               留在首页跟踪
                             </button>
@@ -1918,15 +2083,22 @@ export default function Home({
                                   }
                                   const busy = handoffBusy === key;
                                   const candidates = Array.isArray(p.candidates) ? p.candidates as Array<Record<string, any>> : [];
+                                  const suggested = Array.isArray(p.suggestedAgents) ? p.suggestedAgents as Array<Record<string, any>> : [];
                                   return (
                                     <div key={key} className="hp-handoff-card">
                                       <div className="hp-handoff-title">
                                         {p.type === 'handoff'
                                           ? <>建议转交给 <b>{String(p.targetName ?? '智能体')}</b>{p.targetRole ? ` · ${String(p.targetRole)}` : ''}</>
-                                          : '没有合适的智能体，建议新建'}
+                                          : p.requestedTarget
+                                            ? <>未匹配到「<b>{String(p.requestedTarget)}</b>」，请选择已有智能体或新建</>
+                                            : '没有合适的智能体，建议新建'}
                                       </div>
                                       {p.reason && <div className="hp-handoff-reason">原因：{String(p.reason)}</div>}
-                                      {p.summary && <div className="hp-handoff-summary">{String(p.summary).slice(0, 220)}</div>}
+                                      {p.summary && (
+                                        <div className="hp-handoff-summary" style={{ whiteSpace: 'pre-wrap', maxHeight: 200, overflow: 'auto' }}>
+                                          {String(p.summary)}
+                                        </div>
+                                      )}
                                       <div className="hp-handoff-actions">
                                         {p.type === 'handoff' ? (
                                           <button
@@ -1937,20 +2109,34 @@ export default function Home({
                                           >
                                             {busy ? '转交中…' : '同意，转交 TA'}
                                           </button>
-                                        ) : candidates.length === 0 ? (
-                                          <span className="hp-handoff-empty">没有可用候选，先到智能体页新建再试</span>
                                         ) : (
-                                          candidates.map((cand, ci) => (
-                                            <button
-                                              key={ci}
-                                              type="button"
-                                              className="hp-care-btn primary"
-                                              disabled={busy}
-                                              onClick={() => onAcceptHandoff(m, p, cand, key)}
-                                            >
-                                              {busy ? '处理中…' : `创建并转交「${String(cand.name ?? '')}」`}
-                                            </button>
-                                          ))
+                                          <>
+                                            {suggested.map((ag) => (
+                                              <button
+                                                key={String(ag.id)}
+                                                type="button"
+                                                className="hp-care-btn primary"
+                                                disabled={busy}
+                                                onClick={() => onAcceptHandoff(m, p, ag, key)}
+                                              >
+                                                {busy ? '处理中…' : `转交给「${String(ag.name ?? '')}」`}
+                                              </button>
+                                            ))}
+                                            {candidates.map((cand, ci) => (
+                                              <button
+                                                key={ci}
+                                                type="button"
+                                                className="hp-care-btn primary"
+                                                disabled={busy}
+                                                onClick={() => onAcceptHandoff(m, p, cand, key)}
+                                              >
+                                                {busy ? '处理中…' : `创建并转交「${String(cand.name ?? '')}」`}
+                                              </button>
+                                            ))}
+                                            {suggested.length === 0 && candidates.length === 0 && (
+                                              <span className="hp-handoff-empty">没有可用候选，先到智能体页新建再试</span>
+                                            )}
+                                          </>
                                         )}
                                         <button
                                           type="button"

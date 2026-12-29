@@ -33,6 +33,8 @@ export interface CloudSharedAgent {
   description?: string;
   systemPrompt?: string;
   model?: string;
+  /** 分享方是否允许同步私聊记忆；false 时只能拉取智能体本体 */
+  shareMemory?: boolean;
   skills?: string[];
   tags?: string[];
   tools?: string[];

@@ -45,7 +45,7 @@ function weekLabel(ts: number): string {
 function splitLines(text: string): string[] {
   return String(text ?? '')
     .split(/\r?\n/)
-    .map((s) => s.replace(/^\s*\d+[.、)]\s*/, '').trim())
+    .map((s) => s.replace(/^\s*(?:[-*•]|\d+[.、)])\s*/, '').trim())
     .filter(Boolean);
 }
 
@@ -248,12 +248,13 @@ export function WorkReportPage({ onToast }: { onToast: (msg: string) => void }) 
       projectTitle: title || undefined,
       start: range.start,
       end: range.end,
+      period,
     })
       .then((r) => { if (!cancelled) setAutoReports(r); })
       .catch(() => { if (!cancelled) setAutoReports(EMPTY_AUTO); })
       .finally(() => { if (!cancelled) setAutoLoading(false); });
     return () => { cancelled = true; };
-  }, [status?.loggedIn, dimension, projectId, projectMap, range.start, range.end, reloadTick]);
+  }, [status?.loggedIn, dimension, projectId, projectMap, range.start, range.end, period, reloadTick]);
 
   const dayReports = useMemo(
     () => reports.filter((r) => r.type === 'DAY').sort((a, b) => b.createTime - a.createTime),
@@ -272,11 +273,12 @@ export function WorkReportPage({ onToast }: { onToast: (msg: string) => void }) 
     return [...set].sort((a, b) => b - a);
   }, [reports, year, now]);
 
+  const autoCount = (p: Period) => autoReports.counts?.[p] ?? autoReports[p.toLowerCase() as 'day' | 'week' | 'month' | 'year'].length;
   const counts: Record<Period, number> = {
-    DAY: dayReports.length + autoReports.day.length,
-    WEEK: weekReports.length + autoReports.week.length,
-    MONTH: monthBlocks.length + autoReports.month.length,
-    YEAR: yearBlocks.length + autoReports.year.length,
+    DAY: dayReports.length + autoCount('DAY'),
+    WEEK: weekReports.length + autoCount('WEEK'),
+    MONTH: monthBlocks.length + autoCount('MONTH'),
+    YEAR: yearBlocks.length + autoCount('YEAR'),
   };
 
   function refresh() {
@@ -357,7 +359,7 @@ export function WorkReportPage({ onToast }: { onToast: (msg: string) => void }) 
       <div key={r.id} className="work-card work-auto-card">
         <div className="work-card-head">
           <b>{r.label} {PERIOD_NAME[r.type]}</b>
-          <span className="work-auto-tag">根据任务自动生成</span>
+          <span className="work-auto-tag">{r.ai ? 'AI 总结生成' : '规则汇总（AI 未启用）'}</span>
           <div className="work-meta">
             <span>任务 {r.taskCount} 个</span>
             <span>完成 {r.completedCount}</span>
@@ -377,10 +379,10 @@ export function WorkReportPage({ onToast }: { onToast: (msg: string) => void }) 
       : period === 'WEEK' ? autoReports.week
         : period === 'MONTH' ? autoReports.month
           : autoReports.year;
-    if (autoLoading) return <div className="work-empty"><p>正在根据任务生成工作内容…</p></div>;
+    if (autoLoading) return <div className="work-empty"><p>AI 正在总结工作内容…</p></div>;
     return list.length
       ? list.map(renderAutoCard)
-      : <div className="work-empty"><p>所选时间范围内没有任务，暂无自动生成的{PERIOD_NAME[period]}</p></div>;
+      : <div className="work-empty"><p>所选时间范围内没有任务，暂无 AI 生成的{PERIOD_NAME[period]}</p></div>;
   }
 
   function renderSummaryBlock(b: SummaryBlock, mode: 'MONTH' | 'YEAR') {
@@ -433,7 +435,7 @@ export function WorkReportPage({ onToast }: { onToast: (msg: string) => void }) 
         <div>
           <h2>工作内容</h2>
           <p>
-            根据任务自动生成日报、周报、月报、年报素材，并从技术组件中心拉取个人和参与项目的已填写报告。
+            AI 根据任务自动总结生成日报、周报、月报、年报素材，并从技术组件中心拉取个人和参与项目的已填写报告。
             {status?.loggedIn && status.user?.realName ? ` 当前中心用户：${status.user.realName}` : ''}
           </p>
         </div>
@@ -470,13 +472,16 @@ export function WorkReportPage({ onToast }: { onToast: (msg: string) => void }) 
                   </button>
                 ))}
               </div>
-              {autoLoading && <span className="sub" style={{ margin: 0 }}>正在根据任务生成…</span>}
+              {autoLoading && <span className="sub" style={{ margin: 0 }}>AI 正在总结工作内容…</span>}
             </div>
           </div>
           <div className="work-auto-notice">
-            未登录技术组件中心：当前展示根据本地任务自动生成的工作内容；登录后可同时查看中心日报/周报并切换到参与项目维度。
+            未登录技术组件中心：当前展示 AI 根据本地任务自动总结的工作内容；登录后可同时查看中心日报/周报并切换到参与项目维度。
             <button className="btn" onClick={() => void loadInit()}>重新检测登录</button>
           </div>
+          {autoReports.aiError && (
+            <div className="work-error">AI 总结生成失败，已回退为规则汇总：{autoReports.aiError}</div>
+          )}
           <div className="work-list">{renderAutoOnly(period)}</div>
           {status?.error && <div className="work-error">{status.error}</div>}
         </>
@@ -523,11 +528,14 @@ export function WorkReportPage({ onToast }: { onToast: (msg: string) => void }) 
                   </button>
                 ))}
               </div>
-              {(loading || autoLoading) && <span className="sub" style={{ margin: 0 }}>{autoLoading ? '正在根据任务生成工作内容…' : '正在拉取…'}</span>}
+              {(loading || autoLoading) && <span className="sub" style={{ margin: 0 }}>{autoLoading ? 'AI 正在总结工作内容…' : '正在拉取…'}</span>}
             </div>
           </div>
 
           {error && <div className="work-error">{error}</div>}
+          {autoReports.aiError && (
+            <div className="work-error">AI 总结生成失败，已回退为规则汇总：{autoReports.aiError}</div>
+          )}
 
           {dimension === 'project' && projects.length === 0 && (
             <div className="work-empty">

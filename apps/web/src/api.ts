@@ -331,6 +331,7 @@ export async function createAgent(input: {
   group?: string;
   tags?: string[];
   shared?: boolean;
+  shareMemory?: boolean;
 }): Promise<Agent> {
   const res = await apiFetch('/api/agents', {
     method: 'POST',
@@ -1666,6 +1667,31 @@ export async function createTaskChain(input: {
   return body.data;
 }
 
+/** 首页任务链服务端持久化：列出最近的任务链（刷新/重启/切换客户端后可恢复） */
+export async function fetchTaskChains(): Promise<Array<Record<string, any>>> {
+  const body = await getJson<{ data: Array<Record<string, any>> }>('/api/task-chains');
+  return Array.isArray(body.data) ? body.data : [];
+}
+
+export async function saveTaskChain(chain: Record<string, any>): Promise<void> {
+  const id = String(chain?.id ?? '').trim();
+  if (!id) return;
+  const res = await apiFetch(`/api/task-chains/${encodeURIComponent(id)}`, {
+    method: 'PUT',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(chain),
+  });
+  if (!res.ok) {
+    const body = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(body.error || `保存任务链失败（${res.status}）`);
+  }
+}
+
+export async function deleteTaskChain(id: string): Promise<void> {
+  if (!id) return;
+  await apiFetch(`/api/task-chains/${encodeURIComponent(id)}`, { method: 'DELETE' }).catch(() => undefined);
+}
+
 /* ---------- 首页 AI 问候 ---------- */
 
 export interface HomeGreetingFestival {
@@ -1867,6 +1893,8 @@ export interface AutoWorkReport {
   completedCount: number;
   openCount: number;
   canceledCount: number;
+  /** 是否由 AI 总结生成 */
+  ai?: boolean;
 }
 
 export interface AutoWorkReports {
@@ -1874,6 +1902,10 @@ export interface AutoWorkReports {
   week: AutoWorkReport[];
   month: AutoWorkReport[];
   year: AutoWorkReport[];
+  counts?: Partial<Record<'DAY' | 'WEEK' | 'MONTH' | 'YEAR', number>>;
+  ai?: boolean;
+  aiModel?: string;
+  aiError?: string;
 }
 
 export async function fetchAutoWorkReports(input: {
@@ -1882,12 +1914,14 @@ export async function fetchAutoWorkReports(input: {
   projectTitle?: string;
   start: number;
   end: number;
+  period: 'DAY' | 'WEEK' | 'MONTH' | 'YEAR';
 }): Promise<AutoWorkReports> {
   const params = new URLSearchParams({ dimension: input.dimension });
   if (input.projectId) params.set('projectId', input.projectId);
   if (input.projectTitle) params.set('projectTitle', input.projectTitle);
   params.set('start', String(input.start));
   params.set('end', String(input.end));
+  params.set('period', input.period);
   const res = await apiFetch(`/api/work/reports/auto?${params.toString()}`);
   const body = (await res.json().catch(() => ({}))) as { data?: AutoWorkReports; error?: string };
   if (!res.ok || !body.data) throw new Error(body.error || `生成工作内容失败（${res.status}）`);
@@ -3924,7 +3958,7 @@ export async function fetchNetworkPacketDetail(id: number): Promise<NetPacketDet
 
 export async function acceptHandoff(input: {
   targetId?: string;
-  candidate?: { name: string; role?: string; prompt?: string };
+  candidate?: { id?: string; name: string; role?: string; prompt?: string };
   summary?: string;
   /** 源消息正文：对方看到的交接内容，避免只转一句摘要 */
   detail?: string;
@@ -3976,6 +4010,8 @@ export interface CloudSharedAgent {
   description?: string;
   systemPrompt?: string;
   model?: string;
+  /** 分享方是否允许同步私聊记忆；false 时只能拉取智能体本体 */
+  shareMemory?: boolean;
   skills?: string[];
   tags?: string[];
   /** 对方终端随上报同步到技术组件中心的效能摘要 */

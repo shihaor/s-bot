@@ -2,6 +2,7 @@ import { serve } from '@hono/node-server';
 import { serveStatic } from '@hono/node-server/serve-static';
 import { createConnection } from 'node:net';
 import { exec, execFile, spawn, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { Readable } from 'node:stream';
 import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, relative, resolve } from 'node:path';
@@ -64,6 +65,10 @@ import {
   listServers,
   listModels,
   listTasks,
+  listTaskChains,
+  getTaskChain,
+  upsertTaskChain,
+  deleteTaskChain,
   removeMember,
   saveSettings,
   setDefaultModel,
@@ -174,7 +179,14 @@ import {
 } from './efficiency.js';
 import type { AgentRunStep } from './repo.js';
 import { inferTaskCategory, normalizeTaskCategory } from './taskCategory.js';
-import { generateAutoWorkReports } from './workReportAuto.js';
+import {
+  generateAutoWorkReports,
+  buildAutoWorkPeriodDetails,
+  buildAutoWorkAiPrompt,
+  mergeAutoWorkAiSummary,
+  type AutoWorkPeriod,
+  type AutoWorkReports,
+} from './workReportAuto.js';
 import { browserToolkitInfo, ensureBrowserMcpStarted, openBrowserDir } from './browserMcp.js';
 import { browserKitInstallState, browserKitStatus, installBrowserKit } from './browserKit.js';
 import { ensureGitBaseline, hasReadyBaseline, listDir, listTree, originalFile, readWorkspaceFile, refreshGitBaseline, safeRel, searchFiles, workspaceChanges } from './workspace.js';
@@ -192,7 +204,7 @@ import {
 import { manifestFromAgent, manifestToPrompt, manifestToYaml, normalizeAgentManifest, parseManifest, type AgentManifest } from './agentSchema.js';
 import { buildAgentUsage } from './agentUsage.js';
 import { parsePenpotInput, penpotStatusSnapshot, testPenpotMcpConnection } from './penpot.js';
-import { listPluginSummaries, pluginPromptForAgent, samplePluginZip } from './plugins.js';
+import { listPluginSummaries, pluginGlobalPromptSections, pluginPromptForAgent, samplePluginZip } from './plugins.js';
 import { ensureDefaultPlugins, installPluginFromZip, savePluginConfig, testPluginById, uninstallPluginById } from './pluginManager.js';
 import { fetchPluginMarket, installPluginFromMarket } from './pluginMarket.js';
 import { sharePluginToCenter } from './pluginShare.js';
@@ -4445,6 +4457,7 @@ app.post('/api/agents', async (c) => {
     group: String(b?.group ?? '').trim(),
     tags: Array.isArray(b?.tags) ? b.tags.map((s: unknown) => String(s).trim()).filter(Boolean) : [],
     shared: b?.shared === true,
+    shareMemory: b?.shareMemory !== false,
   });
   // 初始版本：完整配置快照 + 发布记录
   const actor = c.req.header('x-sbot-user') || '';
@@ -4480,6 +4493,7 @@ app.patch('/api/agents/:id', async (c) => {
     group: typeof b?.group === 'string' ? b.group.trim() : undefined,
     tags: Array.isArray(b?.tags) ? b.tags.map((s: unknown) => String(s).trim()).filter(Boolean) : undefined,
     shared: typeof b?.shared === 'boolean' ? b.shared : undefined,
+    shareMemory: typeof b?.shareMemory === 'boolean' ? b.shareMemory : undefined,
   });
   // 任何配置字段变更都自动落版本（仅共享开关等非配置字段变更时指纹不变，不会产生重复版本）
   const updated = getAgent(id)!;
@@ -5036,7 +5050,10 @@ app.get('/api/agents/:id/export', (c) => {
   const id = c.req.param('id');
   const agent = getAgent(id);
   if (!agent) return c.json({ error: '智能体不存在' }, 404);
-  const withMemory = ['1', 'true'].includes(String(c.req.query('withMemory') ?? '').toLowerCase());
+  const requestedMemory = ['1', 'true'].includes(String(c.req.query('withMemory') ?? '').toLowerCase());
+  const shareMemoryAllowed = agent.shareMemory !== false;
+  // 共享设置关闭了记忆共享时，即使调用方传 withMemory=1 也只返回智能体本体
+  const withMemory = requestedMemory && shareMemoryAllowed;
 
   const origin = {
     agentId: agent.originAgentId || agent.id,
@@ -5083,6 +5100,7 @@ app.get('/api/agents/:id/export', (c) => {
     agentName: agent.name,
     hasMemory: withMemory,
     memoryCount,
+    memoryWithheld: requestedMemory && !shareMemoryAllowed,
     conversationId,
     exportedAt: Date.now(),
   }, null, 2), 'utf8'));
@@ -5217,6 +5235,7 @@ function importAgentPackBuffer(buf: Buffer, fallbackOrigin?: { agentId?: string;
     group: String(a.group ?? ''),
     tags: Array.isArray(a.tags) ? a.tags.map((s: unknown) => String(s)) : [],
     shared: false,
+    shareMemory: a?.shareMemory !== false,
     owner: originOwner || (typeof a.owner === 'string' ? a.owner : ''),
     originAgentId,
     originInstanceId,
@@ -5303,6 +5322,7 @@ function createAgentFromShared(a: any, origin?: { agentId?: string; instanceId?:
     group: String(a.group ?? ''),
     tags: Array.isArray(a.tags) ? a.tags.map((s: unknown) => String(s)) : [],
     shared: false,
+    shareMemory: a?.shareMemory !== false,
     owner: originOwner,
     originAgentId,
     originInstanceId,
@@ -5358,7 +5378,7 @@ app.post('/api/cloud/sync/agent', async (c) => {
   const b = await c.req.json().catch(() => ({} as any));
   const terminalId = Number(b?.terminalId);
   const agentId = String(b?.agentId ?? '');
-  const withMemory = b?.withMemory !== false;
+  const requestedMemory = b?.withMemory !== false;
   if (!terminalId || !agentId) return c.json({ error: '缺少终端或智能体 ID' }, 400);
 
   let shared: any = null;
@@ -5377,6 +5397,10 @@ app.post('/api/cloud/sync/agent', async (c) => {
     instanceId: String(shared?.originInstanceId || terminalInstanceId || ''),
     owner: String(shared?.originOwner || shared?.owner || terminalName || ''),
   };
+  // 分享方关闭了记忆共享时，即使拉取方勾选了带记忆也只同步智能体本体
+  const shareMemoryAllowed = shared ? shared.shareMemory !== false : true;
+  const withMemory = requestedMemory && shareMemoryAllowed;
+  const memoryWithheld = requestedMemory && !shareMemoryAllowed;
 
   if (withMemory) {
     try {
@@ -5397,7 +5421,14 @@ app.post('/api/cloud/sync/agent', async (c) => {
 
   if (!shared) return c.json({ error: '这台终端没有共享该智能体' }, 404);
   const data = createAgentFromShared(shared, origin);
-  return c.json({ data: { ...data, messages: 0, memory: false } }, data.duplicate ? 200 : 201);
+  return c.json({
+    data: {
+      ...data,
+      messages: 0,
+      memory: false,
+      ...(memoryWithheld ? { warning: '对方未共享记忆，仅同步了智能体本体' } : {}),
+    },
+  }, data.duplicate ? 200 : 201);
 });
 
 /* ---------- 智能体转交 ---------- */
@@ -5577,7 +5608,7 @@ const ASSIGN_AGENT_PROMPT = `你是 S-BOT 的任务指派专家。请为下面�
 
 指派原则：
 1. 逐条对照步骤的标题、描述、所需能力（need）与智能体的角色、分组、标签、擅长技能、简介、系统提示节选，必须专业对口。
-2. 必须尊重智能体的职责边界：系统提示/简介里明确写了“不碰 / 不管 / 不负责 / 只做…”的领域绝对不能派给它。例如写了“不碰接口压测”的浏览器测试助手不能派去压测；写了“不碰技术实现”的方向顾问不能派去写代码。
+2. 必须尊重智能体的职责边界：系统提示/简介里明确写了“不碰 / 不管 / 不负责 / 不做 / 只负责登记 / 只做提示 / 只回答使用问题”的领域绝对不能派给它。只负责登记、提示、咨询、回答使用手册的智能体只能做对应辅助工作，不能派去实际执行、编写脚本或改动系统。
 3. 每步的 keywordCandidates 只是系统按关键词给出的参考，可能不准确；合适可优先考虑，不合适就忽略它，从完整名单中按实际职责选择，绝不能因为候选里有就硬选；不要默认选第一个或名字顺眼的。
 4. 参考：内网/堡垒机/服务器巡检选堡垒机或运维相关；数据库/SQL 选数据库相关；前端页面选前端；后端接口选后端；压测/测试/用例选测试相关；文档/纪要/方案整理选文档相关；浏览器巡检选浏览器/黑盒测试相关。
 5. 同一步骤只选 1 个智能体；多个步骤专业不同时，应分别分给各自对口的不同智能体。
@@ -5659,6 +5690,19 @@ function agentForbiddenReason(agent: AgentLike, text: string): string {
   return '';
 }
 
+/** 仅做登记/提示/使用向导/咨询的智能体不参与实际任务执行指派（除非步骤本身就是登记类） */
+function agentIsNonExecutorForStep(agent: AgentLike, stepText: string): boolean {
+  if (/登记|录入|建单|工单|创建任务|记录任务/.test(stepText)) return false;
+  const nameRole = `${agent.name ?? ''} ${agent.role ?? ''}`;
+  const profile = `${nameRole} ${agent.description ?? ''} ${String(agent.systemPrompt ?? '').replace(/<!--[\s\S]*?-->/g, ' ')}`;
+  const advisory = /操作任务登记|任务登记员|使用向导|使用手册|使用说明/.test(nameRole)
+    || /只负责[^。；\n]{0,40}(登记|提示|回答|咨询|引导)/.test(profile)
+    || /仅负责[^。；\n]{0,40}(登记|提示|回答|咨询|引导)/.test(profile)
+    || /只回答[^。；\n]{0,30}(使用|怎么用|问题)/.test(profile)
+    || /仅回答[^。；\n]{0,30}(使用|怎么用|问题)/.test(profile);
+  return advisory;
+}
+
 function matchAgentScore(agent: AgentLike, text: string): number {
   const s = text.toLowerCase();
   const hay = [agent.name, agent.role, agent.group ?? '', ...(agent.tags ?? []), ...(agent.skills ?? []), agent.description ?? '', agentPromptForMatch(agent)].join(' ').toLowerCase();
@@ -5699,7 +5743,7 @@ async function assignAgentsForSteps(
   const stepText = (s: { title: string; description: string; need: string }) => `${s.need} ${s.title} ${s.description}`;
   const allowedRanked = (s: { title: string; description: string; need: string }) => {
     const text = stepText(s);
-    return rankAgentsForText(text, agents).filter((x) => !agentForbiddenReason(x.agent, text));
+    return rankAgentsForText(text, agents).filter((x) => !agentForbiddenReason(x.agent, text) && !agentIsNonExecutorForStep(x.agent, text));
   };
   const fallbackLocal = () => steps.map((s) => {
     const ranked = allowedRanked(s);
@@ -5741,8 +5785,8 @@ async function assignAgentsForSteps(
             ? { agentId: top.agent.id, agentName: top.agent.name }
             : { agentId: null, agentName: '未指派' };
         }
-        // AI 选了明确声明“不碰/不负责”该领域的智能体：拒绝这次选择
-        if (agentForbiddenReason(agent, text)) {
+        // AI 选了明确声明“不碰/不负责/只负责登记提示”的智能体：拒绝这次选择
+        if (agentForbiddenReason(agent, text) || agentIsNonExecutorForStep(agent, text)) {
           const top = allowedRanked(s)[0];
           return top && top.score >= 8
             ? { agentId: top.agent.id, agentName: top.agent.name }
@@ -7291,17 +7335,104 @@ app.post('/api/task-chains', async (c) => {
   return c.json({ data: { kind: 'chain', id: chainId, title, summary, fallback, prompt, steps: createdSteps } }, 201);
 });
 
+/* ---------- 首页任务链持久化：刷新/重启/切换客户端后不丢步骤和转派状态 ---------- */
+
+app.get('/api/task-chains', (c) => c.json({ data: listTaskChains() }));
+
+app.get('/api/task-chains/:id', (c) => {
+  const chain = getTaskChain(c.req.param('id'));
+  if (!chain) return c.json({ error: 'task chain not found' }, 404);
+  return c.json({ data: chain });
+});
+
+app.put('/api/task-chains/:id', async (c) => {
+  const id = c.req.param('id');
+  const b = await c.req.json().catch(() => null);
+  if (!b || typeof b !== 'object' || Array.isArray(b)) return c.json({ error: 'invalid task chain' }, 400);
+  if (b.id && String(b.id) !== id) return c.json({ error: 'task chain id mismatch' }, 400);
+  try {
+    const saved = upsertTaskChain({ ...(b as Record<string, unknown>), id });
+    return c.json({ data: saved });
+  } catch (e) {
+    return c.json({ error: String((e as Error)?.message ?? e) }, 400);
+  }
+});
+
+app.delete('/api/task-chains/:id', (c) => {
+  deleteTaskChain(c.req.param('id'));
+  return c.json({ ok: true });
+});
+
 /* ---------- 技术组件中心：按当前 Mattermost 身份读取项目 / 登记任务 / 工作内容 ---------- */
 app.get('/api/center/status', async (c) => c.json({ data: await getCenterStatus() }));
-/** 根据本地任务自动生成工作内容（日报 / 周报 / 月报 / 年报素材），不依赖中心登录 */
-app.get('/api/work/reports/auto', (c) => {
+/** 根据本地任务用 AI 总结工作内容（日报 / 周报 / 月报 / 年报素材），不依赖中心登录 */
+const autoWorkAiCache = new Map<string, { at: number; data: AutoWorkReports }>();
+const AUTO_WORK_AI_CACHE_TTL = 5 * 60 * 1000;
+
+app.get('/api/work/reports/auto', async (c) => {
   try {
-    const dimension = String(c.req.query('dimension') ?? 'personal') === 'project' ? 'project' : 'personal';
+    const dimension: 'personal' | 'project' = String(c.req.query('dimension') ?? 'personal') === 'project' ? 'project' : 'personal';
     const projectId = String(c.req.query('projectId') ?? '').trim();
     const projectTitle = String(c.req.query('projectTitle') ?? '').trim();
     const start = Number(c.req.query('start') ?? 0) || 0;
     const end = Number(c.req.query('end') ?? 0) || Date.now();
-    return c.json({ data: generateAutoWorkReports({ dimension, projectId, projectTitle, start, end }) });
+    const periodRaw = String(c.req.query('period') ?? 'DAY').toUpperCase();
+    const period: AutoWorkPeriod = periodRaw === 'WEEK' || periodRaw === 'MONTH' || periodRaw === 'YEAR' ? periodRaw : 'DAY';
+    const key = period.toLowerCase() as 'day' | 'week' | 'month' | 'year';
+    const input = { dimension, projectId, projectTitle, start, end };
+    const full = generateAutoWorkReports(input);
+    const counts = {
+      DAY: full.day.length,
+      WEEK: full.week.length,
+      MONTH: full.month.length,
+      YEAR: full.year.length,
+    };
+    const base = full[key];
+    const shell: AutoWorkReports = { day: [], week: [], month: [], year: [], counts, ai: false };
+    if (!base.length) return c.json({ data: { ...shell, ai: true } });
+
+    const details = buildAutoWorkPeriodDetails(input, period);
+    const prompt = buildAutoWorkAiPrompt(details, period);
+    const model = getDefaultModel();
+    const cacheKey = createHash('sha256')
+      .update(`${period}|${model?.id ?? ''}|${model?.baseUrl ?? ''}|${model?.model ?? ''}|${prompt.system}|${prompt.user}`)
+      .digest('hex');
+    const cached = autoWorkAiCache.get(cacheKey);
+    if (cached && Date.now() - cached.at < AUTO_WORK_AI_CACHE_TTL) return c.json({ data: cached.data });
+
+    try {
+      let timer: NodeJS.Timeout | undefined;
+      const reply = await Promise.race([
+        coachReply(prompt.system, [{ role: 'user', content: prompt.user }], {
+          temperature: 0.2,
+          maxTokens: 4000,
+          model,
+        }),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error('AI 总结超时（90 秒），请稍后重试')), 90_000);
+          timer.unref?.();
+        }),
+      ]).finally(() => { if (timer) clearTimeout(timer); });
+      const merged = mergeAutoWorkAiSummary(base, reply);
+      const data: AutoWorkReports = {
+        ...shell,
+        [key]: merged,
+        ai: true,
+        aiModel: model?.name || model?.model || '',
+      } as AutoWorkReports;
+      if (autoWorkAiCache.size > 60) autoWorkAiCache.clear();
+      autoWorkAiCache.set(cacheKey, { at: Date.now(), data });
+      return c.json({ data });
+    } catch (e) {
+      // AI 不可用或解析失败：回退到规则汇总，并把失败原因返回给前端提示
+      const data: AutoWorkReports = {
+        ...shell,
+        [key]: base,
+        ai: false,
+        aiError: String((e as Error)?.message ?? e).slice(0, 300),
+      } as AutoWorkReports;
+      return c.json({ data });
+    }
   } catch (e) {
     return c.json({ error: String((e as Error)?.message ?? e), data: { day: [], week: [], month: [], year: [] } }, 400);
   }
@@ -9041,19 +9172,20 @@ function buildOpencodePrompt(
     : [];
 
   const mentionedSelf = new RegExp(`@\\s*${agent.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`).test(text) || text.includes(agent.name);
-  /** 私聊可转交的智能体目录：只给名字/角色/描述，避免把别人的聊天内容带进来 */
-  const referable = isGroup ? [] : listAgents().filter((a) => a.id !== agent.id).slice(0, 15);
+  /** 私聊可转交的智能体目录：给全部智能体（带 id 和精确名称），避免截断后模型看不到合适对象 */
+  const referable = isGroup ? [] : listAgents().filter((a) => a.id !== agent.id).slice(0, 60);
   const referral = referable.length
     ? [
       '可转交的智能体（只用于判断是否转交，不要讨论它们的具体内容）：',
-      ...referable.map((a) => `- ${a.name}（${a.role || '智能体'}）：${(a.description || '').slice(0, 60)}`),
+      ...referable.map((a) => `- id=${a.id}｜名称=${a.name}｜角色=${a.role || '智能体'}：${(a.description || '').slice(0, 60)}`),
     ].join('\n')
     : '';
   const handoffRule = isGroup
     ? ''
     : [
       '如果用户的需求明显超出你的职责范围（例如你只负责方案、用户要你实际执行，或你不具备对应领域能力），不要硬答：先用一两句话说明，然后另起一行输出交接标记（必须是合法 JSON，只输出一次）：',
-      '[[HANDOFF:{"target":"要转交的智能体名字","reason":"一句话原因","summary":"给对方的交接正文，800 字以内"}]]',
+      '[[HANDOFF:{"target":"要转交的智能体 id 或名称","reason":"一句话原因","summary":"给对方的交接正文，800 字以内"}]]',
+      'target 必须原样填写上面智能体列表里的 id，或者「名称=」后面的精确名称；不要附加角色、括号说明或描述，例如填「朱兴坤（AI）」而不是「朱兴坤（AI）（服务器管理专家）」。',
       'summary 是对方能看到的唯一内容，必须写成可以独立执行的材料：把方案要点、结论、已确认的参数、待办事项直接写进去；不要写"用户提供了某文档""我指出了几处问题"这种描述，对方看不到你的聊天记录，也打不开你的工作区。',
       '如果对方还需要原始文档或代码，请在 summary 里写明文件的完整路径（用户上传的文档路径、代码目录路径）。',
       '如果没有合适的智能体，改用：',
@@ -9110,8 +9242,8 @@ function buildOpencodePrompt(
     ].join('\n')
     : '';
 
-  // 插件模式：插件自带智能体注入该插件的 prompts/*.md（配置占位符已解析）
-  const pluginSection = pluginPromptForAgent(agent);
+  // 插件模式：插件自带智能体注入该插件的 prompts/*.md（配置占位符已解析）；promptScope=all 的插件注入所有智能体
+  const pluginSection = [pluginPromptForAgent(agent), pluginGlobalPromptSections()].filter(Boolean).join('\n\n');
 
   // 定时任务能力：告诉智能体当前时间和必须调用工具，避免只口头答应却不创建任务
   const nowDate = new Date();
@@ -9164,6 +9296,69 @@ function buildOpencodePrompt(
   ].join('\n');
 }
 
+/** 转派目标归一化：忽略括号里的角色/说明、空格和标点 */
+function handoffNormalizeTargetName(value: string): string {
+  return String(value ?? '')
+    .toLowerCase()
+    .replace(/[(（\[【][^)）\]】]*[)）\]】]/g, '')
+    .replace(/[\s\u3000·•\-_/|｜:：,，。.]+/g, '');
+}
+
+/** 把模型输出的 target 解析成本机智能体：支持 id、精确名称、带角色括号的名称、名称包含 */
+function resolveHandoffTarget(rawTarget: string): ReturnType<typeof listAgents>[number] | null {
+  const raw = String(rawTarget ?? '').trim();
+  if (!raw) return null;
+  const agents = listAgents();
+  const exact = agents.find((a) => a.id === raw || a.name === raw);
+  if (exact) return exact;
+  const norm = handoffNormalizeTargetName(raw);
+  if (!norm) return null;
+  const byNorm = agents
+    .filter((a) => {
+      const n = handoffNormalizeTargetName(a.name);
+      return n.length >= 2 && n === norm;
+    })
+    .sort((a, b) => b.name.length - a.name.length);
+  if (byNorm.length) return byNorm[0]!;
+  const byContain = agents
+    .filter((a) => a.name.length >= 2 && raw.includes(a.name))
+    .sort((a, b) => b.name.length - a.name.length);
+  if (byContain.length) return byContain[0]!;
+  const byNormContain = agents
+    .filter((a) => {
+      const n = handoffNormalizeTargetName(a.name);
+      return n.length >= 2 && norm.includes(n);
+    })
+    .sort((a, b) => b.name.length - a.name.length);
+  return byNormContain[0] ?? null;
+}
+
+/** 转派目标未匹配时，按名称/角色/描述给出现有智能体候选，避免卡片变成空候选死路 */
+function suggestHandoffAgents(rawTarget: string, reason: string, summary: string): Array<{ id: string; name: string; role: string; color: string; initial: string }> {
+  const raw = String(rawTarget ?? '').toLowerCase();
+  const rawNorm = handoffNormalizeTargetName(rawTarget);
+  const pieces = String(rawTarget ?? '')
+    .replace(/[(（\[【][^)）\]】]*[)）\]】]/g, ' ')
+    .split(/[\s\u3000,，、/|｜:：\-]+/)
+    .map((x) => x.trim().toLowerCase())
+    .filter((x) => x.length >= 2);
+  const scored = listAgents().map((a) => {
+    const name = a.name.toLowerCase();
+    const nNorm = handoffNormalizeTargetName(a.name);
+    const role = String(a.role ?? '').toLowerCase();
+    const desc = `${a.description ?? ''} ${(a.skills ?? []).join(' ')}`.toLowerCase();
+    let score = 0;
+    if (nNorm.length >= 2 && (rawNorm.includes(nNorm) || raw.includes(name))) score += 12;
+    for (const t of pieces) {
+      if (name.includes(t) || role.includes(t)) score += 6;
+      else if (desc.includes(t)) score += 3;
+    }
+    if (role && raw.includes(role)) score += 5;
+    return { a, score };
+  }).filter((x) => x.score > 0).sort((x, y) => y.score - x.score).slice(0, 5);
+  return scored.map(({ a }) => ({ id: a.id, name: a.name, role: a.role || '', color: a.color, initial: a.initial }));
+}
+
 /** 从智能体回复里提取交接标记，并把标记从正文里去掉 */
 function extractHandoff(text: string): { text: string; part: Record<string, unknown> | null } {
   const m = text.match(/\[\[HANDOFF:([\s\S]*?)\]\]/);
@@ -9186,11 +9381,18 @@ function extractHandoff(text: string): { text: string; part: Record<string, unkn
       return { text: cleaned, part: { type: 'handoff-new', candidates, reason, summary } };
     }
     const targetName = String(spec?.target ?? '').trim();
-    const target = listAgents().find((a) => a.id === targetName || a.name === targetName);
+    const target = resolveHandoffTarget(targetName);
     if (!target) {
       return {
         text: cleaned,
-        part: { type: 'handoff-new', candidates: [], reason: reason || `建议转交给「${targetName}」，但本机没有这个智能体`, summary },
+        part: {
+          type: 'handoff-new',
+          candidates: [],
+          suggestedAgents: suggestHandoffAgents(targetName, reason, summary),
+          requestedTarget: targetName,
+          reason: reason || `建议转交给「${targetName}」，但本机没有这个智能体`,
+          summary,
+        },
       };
     }
     return {
@@ -9208,6 +9410,26 @@ function extractHandoff(text: string): { text: string; part: Record<string, unkn
     };
   } catch {
     return { text: cleaned, part: null };
+  }
+}
+
+/** 智能体在等待用户确认/补充信息时输出的标记；从正文里移除并转成结构化 part */
+function extractWaitUser(text: string): { text: string; part: Record<string, unknown> | null } {
+  const m = text.match(/\[\[WAIT_USER:([\s\S]*?)\]\]/);
+  if (!m) return { text, part: null };
+  const cleaned = text.replace(m[0], '').trim();
+  try {
+    const spec = JSON.parse(m[1]!);
+    return {
+      text: cleaned,
+      part: {
+        type: 'wait-user',
+        reason: String(spec?.reason ?? '').slice(0, 300),
+        question: String(spec?.question ?? '').slice(0, 2000),
+      },
+    };
+  } catch {
+    return { text: cleaned, part: { type: 'wait-user', reason: '等待用户确认', question: '智能体需要你确认或补充信息后继续' } };
   }
 }
 
@@ -11652,10 +11874,14 @@ app.post('/api/conversations/:id/messages', async (c) => {
       }
       const handoff = extractHandoff(full);
       full = handoff.text;
+      const waitUserRaw = extractWaitUser(full);
+      full = waitUserRaw.text;
+      const waitUser = handoff.part ? { text: full, part: null } : waitUserRaw;
       const messageParts = [
         ...tools,
         ...citations.map((c) => ({ type: 'citation', ...c })),
         ...(handoff.part ? [handoff.part] : []),
+        ...(waitUser.part ? [waitUser.part] : []),
       ];
 
       const saved = addMessage({

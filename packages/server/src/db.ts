@@ -114,6 +114,19 @@ CREATE TABLE IF NOT EXISTS tasks (
   completed_at INTEGER
 );
 
+CREATE TABLE IF NOT EXISTS task_chains (
+  id TEXT PRIMARY KEY,
+  title TEXT NOT NULL DEFAULT '',
+  summary TEXT NOT NULL DEFAULT '',
+  prompt TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'running',
+  data TEXT NOT NULL DEFAULT '{}',
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_task_chains_updated ON task_chains(updated_at);
+
 CREATE TABLE IF NOT EXISTS agent_sessions (
   conversation_id TEXT NOT NULL,
   agent_id TEXT NOT NULL,
@@ -439,6 +452,8 @@ ensureColumn('servers', 'password_enc', "password_enc TEXT NOT NULL DEFAULT ''")
 ensureColumn('servers', 'passphrase_enc', "passphrase_enc TEXT NOT NULL DEFAULT ''");
 /** 是否共享到技术组件中心（默认不共享） */
 ensureColumn('agents', 'shared', 'shared INTEGER NOT NULL DEFAULT 0');
+/** 共享智能体时是否同时共享私聊记忆（默认允许；关闭后其他人同步时无法拉取记忆） */
+ensureColumn('agents', 'share_memory', 'share_memory INTEGER NOT NULL DEFAULT 1');
 ensureColumn('tasks', 'assignee_id', 'assignee_id TEXT');
 /** 备注：给真人起的别名，只在本机显示 */
 ensureColumn('humans', 'remark', "remark TEXT NOT NULL DEFAULT ''");

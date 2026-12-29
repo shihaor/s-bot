@@ -23,6 +23,8 @@ export interface AutoWorkReport {
   completedCount: number;
   openCount: number;
   canceledCount: number;
+  /** 是否由 AI 总结生成 */
+  ai?: boolean;
 }
 
 export interface AutoWorkReports {
@@ -30,6 +32,11 @@ export interface AutoWorkReports {
   week: AutoWorkReport[];
   month: AutoWorkReport[];
   year: AutoWorkReport[];
+  /** 各时间粒度的分桶数量（前端用于 tab 计数） */
+  counts?: Partial<Record<AutoWorkPeriod, number>>;
+  ai?: boolean;
+  aiModel?: string;
+  aiError?: string;
 }
 
 const PERIODS: AutoWorkPeriod[] = ['DAY', 'WEEK', 'MONTH', 'YEAR'];
@@ -241,4 +248,169 @@ export function generateAutoWorkReports(input: {
     month: build('MONTH'),
     year: build('YEAR'),
   };
+}
+
+export interface AutoWorkTaskDetail {
+  title: string;
+  description: string;
+  priority: string;
+  status: string;
+  projectTitle: string;
+  dueDate?: number;
+  completedAt?: number;
+}
+
+export interface AutoWorkPeriodBucket {
+  key: string;
+  label: string;
+  createTime: number;
+  done: AutoWorkTaskDetail[];
+  open: AutoWorkTaskDetail[];
+  canceled: AutoWorkTaskDetail[];
+}
+
+function filterAutoTasks(input: {
+  dimension: 'personal' | 'project';
+  projectId?: string;
+  projectTitle?: string;
+}): Task[] {
+  const projectId = String(input.projectId ?? '').trim();
+  const projectTitle = String(input.projectTitle ?? '').trim();
+  return listTasks().filter((t) => {
+    if (input.dimension === 'project') {
+      if (!projectId && !projectTitle) return false;
+      const matchId = !!projectId && String(t.projectId ?? '').trim() === projectId;
+      const matchTitle = !!projectTitle && String(t.projectTitle ?? '').trim() === projectTitle;
+      return matchId || matchTitle;
+    }
+    return true;
+  });
+}
+
+function toAutoTaskDetail(t: Task): AutoWorkTaskDetail {
+  return {
+    title: shortTitle(t),
+    description: String(t.description ?? '').replace(/\s+/g, ' ').trim().slice(0, 240),
+    priority: String(t.priority ?? 'mid'),
+    status: String(t.status ?? 'todo'),
+    projectTitle: String(t.projectTitle ?? '').trim().slice(0, 80),
+    dueDate: t.dueDate ?? undefined,
+    completedAt: t.completedAt ?? undefined,
+  };
+}
+
+/** 给 AI 总结准备某个时间粒度下每个分桶的任务明细（仅包含所选时间范围内的任务） */
+export function buildAutoWorkPeriodDetails(input: {
+  dimension: 'personal' | 'project';
+  projectId?: string;
+  projectTitle?: string;
+  start: number;
+  end: number;
+}, period: AutoWorkPeriod): AutoWorkPeriodBucket[] {
+  const start = Number(input.start) || 0;
+  const end = Number(input.end) || Date.now();
+  if (!start || end <= 0 || end < start) return [];
+  const tasks = filterAutoTasks(input);
+  const buckets = new Map<string, { done: Task[]; open: Task[]; canceled: Task[] }>();
+  const inRange = (ts: number | null | undefined) => !!ts && ts >= start && ts <= end;
+  const getBucket = (key: string) => {
+    let b = buckets.get(key);
+    if (!b) { b = { done: [], open: [], canceled: [] }; buckets.set(key, b); }
+    return b;
+  };
+  for (const t of tasks) {
+    if (t.status === 'done') {
+      const ts = inRange(t.completedAt) ? t.completedAt! : (inRange(t.createdAt) ? t.createdAt : 0);
+      if (ts) getBucket(keyOf(ts, period)).done.push(t);
+    } else if (t.status === 'canceled') {
+      const ts = inRange(t.completedAt) ? t.completedAt! : (inRange(t.createdAt) ? t.createdAt : 0);
+      if (ts) getBucket(keyOf(ts, period)).canceled.push(t);
+    } else {
+      const ts = inRange(t.createdAt) ? t.createdAt : (inRange(t.dueDate) ? t.dueDate! : 0);
+      if (ts) getBucket(keyOf(ts, period)).open.push(t);
+    }
+  }
+  return [...buckets.entries()]
+    .sort((a, b) => b[0].localeCompare(a[0]))
+    .map(([key, b]) => {
+      const done = [...b.done]
+        .sort((a, c) => (c.completedAt ?? c.createdAt) - (a.completedAt ?? a.createdAt))
+        .slice(0, 20);
+      const open = [...b.open]
+        .sort((a, c) => priorityRank(a.priority) - priorityRank(c.priority) || a.createdAt - c.createdAt)
+        .slice(0, 20);
+      const canceled = [...b.canceled]
+        .sort((a, c) => c.createdAt - a.createdAt)
+        .slice(0, 10);
+      return {
+        key,
+        label: labelOf(key, period),
+        createTime: timeOfKey(key, period),
+        done: done.map(toAutoTaskDetail),
+        open: open.map(toAutoTaskDetail),
+        canceled: canceled.map(toAutoTaskDetail),
+      };
+    });
+}
+
+/** 构造 AI 总结工作内容的提示词：一次总结所选时间粒度下的所有分桶 */
+export function buildAutoWorkAiPrompt(details: AutoWorkPeriodBucket[], period: AutoWorkPeriod): { system: string; user: string } {
+  const periodName = period === 'DAY' ? '日报' : period === 'WEEK' ? '周报' : period === 'MONTH' ? '月报' : '年报';
+  const system = [
+    '你是 S-BOT 的工作内容总结助手。请根据用户本机任务记录，客观、简洁地总结成可直接用于工作汇报的素材。',
+    '硬性要求：',
+    '1. 只能使用输入中真实存在的任务信息（标题、描述、状态、优先级、项目等），禁止编造未出现的工作、数据、成果或结论。',
+    '2. 对每个时间分桶分别生成三段内容：',
+    '   - workContent：本期已完成工作/工作内容（把相似任务归并成简洁的工作项，突出完成结果；没有已完成任务时返回空字符串）；',
+    '   - nextWorkContent：进行中/待处理任务及下一步计划（说明当前进展和下一步动作；没有时返回空字符串）；',
+    '   - issue：问题、阻塞与风险（只写取消、高优未完成、逾期或描述中明确的阻塞/风险；没有时返回空字符串）。',
+    '3. 每条内容单独一行，尽量简洁，每条不超过 80 个汉字；不要使用 Markdown 标记、不要输出序号前缀。',
+    '4. 必须覆盖输入中的每一个分桶 key，key 必须原样返回，不能遗漏或改动。',
+    '5. 只输出合法 JSON，不要输出解释文字或其他内容，格式如下：',
+    '{"reports":[{"key":"分桶key","workContent":"第一行\\n第二行","nextWorkContent":"...","issue":"..."}]}',
+  ].join('\n');
+  const payload = details.map((d) => ({
+    key: d.key,
+    label: d.label,
+    done: d.done.map((t) => ({ ...t, dueDate: t.dueDate ? dateText(t.dueDate) : undefined, completedAt: t.completedAt ? dateText(t.completedAt) : undefined })),
+    open: d.open.map((t) => ({ ...t, dueDate: t.dueDate ? dateText(t.dueDate) : undefined })),
+    canceled: d.canceled.map((t) => ({ title: t.title, description: t.description, projectTitle: t.projectTitle })),
+  }));
+  const user = [
+    `请生成以下 ${periodName} 分桶的 AI 总结：`,
+    JSON.stringify({ period, buckets: payload }, null, 2),
+  ].join('\n\n');
+  return { system, user };
+}
+
+/** 解析 AI 返回的 JSON 并合并到分桶报告；解析失败时抛出错误，由调用方回退规则汇总 */
+export function mergeAutoWorkAiSummary(base: AutoWorkReport[], rawText: string): AutoWorkReport[] {
+  const m = String(rawText ?? '').match(/\{[\s\S]*\}/);
+  if (!m) throw new Error('AI 返回内容不是合法 JSON');
+  let parsed: any;
+  try { parsed = JSON.parse(m[0]); } catch { throw new Error('AI 返回 JSON 解析失败'); }
+  const list: any[] = Array.isArray(parsed?.reports) ? parsed.reports : Array.isArray(parsed) ? parsed : [];
+  if (!list.length) throw new Error('AI 返回结果缺少 reports');
+  const map = new Map<string, any>();
+  for (const item of list) {
+    const key = String(item?.key ?? item?.bucketKey ?? '').trim();
+    if (key) map.set(key, item);
+  }
+  if (!map.size) throw new Error('AI 未返回任何分桶总结');
+  const textField = (hit: any, field: string, fallback: string): string => {
+    if (!hit || !Object.prototype.hasOwnProperty.call(hit, field)) return fallback;
+    const v = hit[field];
+    return typeof v === 'string' ? v.trim() : fallback;
+  };
+  return base.map((r) => {
+    const hit = map.get(r.bucketKey);
+    if (!hit) return r;
+    return {
+      ...r,
+      workContent: textField(hit, 'workContent', r.workContent),
+      nextWorkContent: textField(hit, 'nextWorkContent', r.nextWorkContent),
+      issue: textField(hit, 'issue', r.issue),
+      ai: true,
+    };
+  });
 }

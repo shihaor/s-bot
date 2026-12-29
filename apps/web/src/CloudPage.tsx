@@ -168,7 +168,7 @@ export default function CloudPage({ onToast, onSynced }: Props) {
                     {` · ${selected.online ? '在线' : `最后上报 ${ago(selected.lastSeen)}`}`}
                   </p>
                 </div>
-                <label className="cloud-memory" title="终端在线时可以从对方拉取带私聊记忆的智能体包">
+                <label className="cloud-memory" title="终端在线且对方允许共享记忆时，可以从对方拉取带私聊记忆的智能体包；对方关闭记忆共享时只能同步智能体本体">
                   <input type="checkbox" checked={withMemory} onChange={(e) => setWithMemory(e.target.checked)} />
                   带私聊记忆
                 </label>
@@ -211,8 +211,9 @@ export default function CloudPage({ onToast, onSynced }: Props) {
                             <div className="cloud-asset-main">
                               <EfficiencyShareCard agent={eff} />
                               {a.description && <div className="cloud-asset-desc">{a.description}</div>}
-                              {((a.skills ?? []).length > 0 || (a.tags ?? []).length > 0) && (
+                              {((a.skills ?? []).length > 0 || (a.tags ?? []).length > 0 || a.shareMemory === false) && (
                                 <div className="cloud-asset-tags">
+                                  {a.shareMemory === false && <i className="tag">不共享记忆</i>}
                                   {(a.skills ?? []).slice(0, 6).map((s) => <i key={s}>{s}</i>)}
                                   {(a.tags ?? []).slice(0, 4).map((s) => <i key={`t-${s}`} className="tag">{s}</i>)}
                                 </div>
@@ -235,6 +236,7 @@ export default function CloudPage({ onToast, onSynced }: Props) {
                             </div>
                             <div className="cloud-asset-desc">{a.description || a.systemPrompt?.slice(0, 120) || '没有描述'}</div>
                             <div className="cloud-asset-tags">
+                              {a.shareMemory === false && <i className="tag">不共享记忆</i>}
                               {(a.skills ?? []).slice(0, 6).map((s) => <i key={s}>{s}</i>)}
                               {(a.tags ?? []).slice(0, 4).map((s) => <i key={`t-${s}`} className="tag">{s}</i>)}
                             </div>
@@ -295,6 +297,9 @@ export default function CloudPage({ onToast, onSynced }: Props) {
                     : <p className="cloud-asset-note cloud-eff-empty">该智能体尚未上报效能评分；对方在效能中心生成评分并上报后，这里会自动显示分享卡片。</p>}
                   {detailAgent.description && (
                     <p className="cloud-asset-note">{detailAgent.description}</p>
+                  )}
+                  {detailAgent.shareMemory === false && (
+                    <p className="cloud-asset-note cloud-eff-empty">对方已关闭记忆共享：同步到本机时只能获取智能体本体、提示词和技能，无法拉取私聊记忆。</p>
                   )}
                   <h4>系统提示词</h4>
                   <pre>{detailAgent.systemPrompt || '（对方没有共享系统提示词）'}</pre>
