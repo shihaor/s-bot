@@ -5570,7 +5570,9 @@ app.post('/api/tasks', async (c) => {
 const TASK_CHAIN_PROMPT = `你是 S-BOT 的工作助手兼陪伴伙伴。先判断用户这句话的意图，再二选一输出：
 如果提供了历史对话，请务必结合上文理解用户当前这句话的指代、追问和情绪变化，保持连贯；不要重复询问上文已经说过的信息。
 
-【A. 闲聊 / 陪伴】用户是在打招呼、表达心情、问天气、说累/困/开心/焦躁、感谢、回应关怀、请你就近期任务给点安排/优先级建议，或随便聊聊 → kind="chat"，像贴心的工作伙伴或朋友一样自然聊天。
+【A. 闲聊 / 陪伴】用户是在打招呼、表达心情、问天气、说累/困/开心/焦躁、感谢、回应关怀、请你就近期任务给点安排/优先级建议、讲笑话/故事，或随便聊聊 → kind="chat"，像贴心的工作伙伴或朋友一样自然聊天。
+- 用户说「再来一个 / 继续 / 还有吗 / 换一个 / 下一个 / 然后呢」等短句时，必须结合历史判断：如果上一轮在闲聊（例如讲笑话、聊生活、聊心情），这是在延续闲聊，必须继续 kind="chat"，不要把「讲笑话」当成工作任务，也不要生成任务链。
+- 只有用户明确要求交付工作成果，或要求操作电脑/系统/文件/服务器时才用 kind="chain"；拿不准是不是工作任务时，优先 kind="chat"。
 - 闲聊时不要过于简短、不要像客服一样三言两语：结合用户的话自然展开到 150–300 字左右，有温度、有细节、有来有回，让人愿意继续说下去。
 - 先接住情绪，再主动找一个轻松、安全的话题延展（例如今天的小确幸、最近在听/看的、休息方式、呼吸或伸展、饮食、天气体感、周末打算等）；每次最多问 1–2 个开放式问题，避免连环追问。
 - 如果用户焦躁、压力大或很累：先共情和安抚，再给一个很小的落地建议（比如先深呼吸几次、把担心的事写下来、今天只做最小的一步），不要催任务，也不要讲大道理。
@@ -5594,10 +5596,11 @@ const TASK_CHAIN_PROMPT = `你是 S-BOT 的工作助手兼陪伴伙伴。先判�
 当前工作上下文（给 AI 参考，用于关怀、建议和任务拆解）：
 {TASK_CONTEXT}
 
-只输出 JSON，不要输出其他文字：
+只输出一个合法 JSON 对象，不要输出 Markdown 代码块或其他文字：
 闲聊：{"kind":"chat","reply":"自然、温暖、有延展的中文回复（约150-300字）","suggestions":["可点击气泡1","可点击气泡2"]}
 任务：{"kind":"chain","title":"任务链标题（15字内）","summary":"一句话说明整体推进思路","steps":[{"title":"步骤标题","description":"具体要做什么","priority":"mid","need":"所需能力/岗位（10字内）"}]}
-工作台：{"kind":"workbench","actionId":"theme.configure|ragflow.configure|server.connect|mattermost.configure|mattermost.send|model.configure|seafile.configure|gitlab.configure|jmeter.configure|browser.configure|office.configure","reply":"一句话说明"}`;
+工作台：{"kind":"workbench","actionId":"theme.configure|ragflow.configure|server.connect|mattermost.configure|mattermost.send|model.configure|seafile.configure|gitlab.configure|jmeter.configure|browser.configure|office.configure","reply":"一句话说明"}
+JSON 格式要求：reply 等字符串里如果需要换行，必须写成 \\n，英文双引号必须转义，不要把未转义的换行直接写进 JSON 字符串。`;
 
 const ASSIGN_AGENT_PROMPT = `你是 S-BOT 的任务指派专家。请为下面每个任务步骤，从可用智能体名单中选出最匹配的一个智能体（只能使用名单里的 id；没有合适人选就留空字符串，不要硬凑）。
 
@@ -5857,6 +5860,171 @@ function casualCompanionFallback(prompt: string): string | null {
     return '我在这儿呢，今天过得怎么样？开心的、烦的、或者没什么特别的事，都可以慢慢说给我听。如果一时不知道从哪儿说起，我们可以先聊点轻松的：最近有没有在听什么歌、看什么剧，或者吃到什么好吃的？';
   }
   return null;
+}
+
+const GENERIC_CASUAL_REPLY = '我在呢，很高兴陪你聊聊。今天过得怎么样？如果只是想放松一下，我们可以聊聊最近让你觉得轻松的小事；如果你正好有想推进的事情，也可以直接告诉我目标，我来帮你。';
+
+/** 从模型回复中解析 JSON 对象：兼容 Markdown 代码块、字符串内未转义的换行/制表符和尾随逗号 */
+function parseAiJsonObject(text: string): Record<string, unknown> | null {
+  const raw = String(text ?? '').replace(/^\uFEFF/, '').trim();
+  if (!raw) return null;
+  const candidates: string[] = [];
+  const add = (s: string) => {
+    const t = String(s ?? '').trim();
+    if (t && !candidates.includes(t)) candidates.push(t);
+  };
+  add(raw);
+  for (const m of raw.matchAll(/```(?:json)?\s*([\s\S]*?)```/gi)) add(m[1] ?? '');
+  const start = raw.indexOf('{');
+  if (start >= 0) {
+    let depth = 0;
+    let inString = false;
+    let escaped = false;
+    let balancedEnd = -1;
+    for (let i = start; i < raw.length; i++) {
+      const ch = raw[i]!;
+      if (inString) {
+        if (escaped) { escaped = false; continue; }
+        if (ch === '\\') { escaped = true; continue; }
+        if (ch === '"') inString = false;
+        continue;
+      }
+      if (ch === '"') { inString = true; continue; }
+      if (ch === '{') depth++;
+      else if (ch === '}') {
+        depth--;
+        if (depth === 0) { balancedEnd = i; break; }
+      }
+    }
+    if (balancedEnd > start) add(raw.slice(start, balancedEnd + 1));
+    const last = raw.lastIndexOf('}');
+    if (last > start && last !== balancedEnd) add(raw.slice(start, last + 1));
+  }
+
+  const repairStrings = (s: string, stripTrailingCommas: boolean): string => {
+    let out = '';
+    let inString = false;
+    let escaped = false;
+    for (let i = 0; i < s.length; i++) {
+      const ch = s[i]!;
+      if (inString) {
+        if (escaped) { out += ch; escaped = false; continue; }
+        if (ch === '\\') { out += ch; escaped = true; continue; }
+        if (ch === '"') { inString = false; out += ch; continue; }
+        if (ch === '\n') { out += '\\n'; continue; }
+        if (ch === '\r') { out += '\\r'; continue; }
+        if (ch === '\t') { out += '\\t'; continue; }
+        if (ch.charCodeAt(0) < 0x20) { out += ' '; continue; }
+        out += ch;
+        continue;
+      }
+      if (ch === '"') { inString = true; out += ch; continue; }
+      if (stripTrailingCommas && ch === ',') {
+        let j = i + 1;
+        while (j < s.length && /\s/.test(s[j]!)) j++;
+        if (s[j] === '}' || s[j] === ']') continue;
+      }
+      out += ch;
+    }
+    return out;
+  };
+
+  const tryParse = (s: string): Record<string, unknown> | null => {
+    for (const candidate of [s, repairStrings(s, false), repairStrings(s, true)]) {
+      try {
+        const obj = JSON.parse(candidate);
+        if (obj && typeof obj === 'object' && !Array.isArray(obj)) return obj as Record<string, unknown>;
+      } catch { /* try next */ }
+    }
+    return null;
+  };
+
+  for (const c of candidates) {
+    const obj = tryParse(c);
+    if (obj) return obj;
+  }
+
+  // 模型把 reply 写成跨行文本且引号未转义时，至少保住 kind=chat 的意图
+  if (/"kind"\s*:\s*"chat"/i.test(raw)) {
+    const m = raw.match(/"reply"\s*:\s*"([\s\S]*?)"\s*(?:,\s*"suggestions"\s*:|}\s*$)/i);
+    if (m?.[1]) {
+      const reply = m[1].replace(/\\n/g, '\n').replace(/\\r/g, '\r').replace(/\\t/g, '\t').replace(/\\"/g, '"').replace(/\\\\/g, '\\').trim();
+      if (reply) return { kind: 'chat', reply, suggestions: [] };
+    }
+  }
+  return null;
+}
+
+const CASUAL_TASK_VERB_RE = /(排查|检查|分析|实现|编写|写一|写个|写份|修改|修复|部署|安装|配置|连接|登录|上传|下载|生成|创建|新建|整理|总结|翻译|转换|测试|压测|巡检|监控|优化|评审|重构|迁移|备份|恢复|清理|查询|查一下|帮我查|帮我看|处理|解决|安排|搜索|发消息|通知|提醒|定时|转交|开发|设计|搭建|启动|重启|停止|运行|执行|核对|确认一下|对比|统计|导出|导入|做一个|做个|做一|完成|推进)/;
+
+/** 明显的闲聊/情绪表达/生活话题，不能被当成工作任务拆链 */
+function isClearlyCasualPrompt(prompt: string): boolean {
+  const p = String(prompt ?? '').trim();
+  if (!p || p.length > 120) return false;
+  if (CASUAL_TASK_VERB_RE.test(p)) return false;
+  if (/(服务器|数据库|接口|代码|仓库|分支|文档|报告|脚本|页面|前端|后端|日志|密码|端口|部署|测试|工单|项目|需求|方案|表格|excel|word|ppt|pdf)/i.test(p) && !/(笑话|故事|段子)/.test(p)) return false;
+  return /^(你好|您好|嗨|hi|hello|在吗|早安|早上好|上午好|中午好|下午好|晚上好|晚安|谢谢|感谢|辛苦了)[！!。.\s]*$/i.test(p)
+    || /天气|下雨|晴天|降温|温度|好冷|好热|穿什么/.test(p)
+    || /心情|难过|不开心|开心|高兴|郁闷|烦|焦虑|压力|好累|太累|疲惫|撑不住|无聊|孤独|伤心|想哭/.test(p)
+    || /困|失眠|熬夜/.test(p)
+    || /聊聊|陪我|安慰|聊会|说说话|讲个笑话|讲笑话|笑话|故事|段子|逗我|夸夸我|唱歌/.test(p)
+    || /周末|放假|午饭|晚饭|吃什么|出去玩|电影|音乐|游戏/.test(p);
+}
+
+/** 上一轮正在闲聊时，用户说“再来一个 / 继续 / 还有吗”等短追问仍属于闲聊 */
+function isChatFollowUp(prompt: string, history: Array<{ role: string; content: string }>): boolean {
+  if (!history.length) return false;
+  if (!history.some((m) => m.role === 'assistant' && m.content.trim())) return false;
+  const p = String(prompt ?? '').trim().replace(/[！!。.?？~\s]+$/g, '');
+  if (!p || p.length > 12) return false;
+  if (CASUAL_TASK_VERB_RE.test(p)) return false;
+  return /^(再来|再来一个|再来一次|再来个|再讲|再讲一个|再讲个|继续|接着|接着来|还有吗|还有呢|还有没有|换一个|换一个吧|换一个别的|下一个|然后呢|多说点|再说一个|再给我讲|再给我说|讲一个|来一个|快讲|快点|真的吗|为什么|是吗|好呀|好啊|好的|可以|不错|太逗了|太好笑了|好笑|哈哈|哈哈哈|嗯|嗯嗯|对|对的)$/i.test(p);
+}
+
+/** AI 不可用时，根据是否像工作请求决定走任务兜底还是闲聊兜底 */
+function looksLikeTaskRequest(prompt: string): boolean {
+  const p = String(prompt ?? '').trim();
+  if (!p) return false;
+  if (isClearlyCasualPrompt(p)) return false;
+  if (CASUAL_TASK_VERB_RE.test(p)) return true;
+  return /(帮我|请帮|麻烦|替我|给我)/.test(p) && p.length >= 4;
+}
+
+const COMPANION_CHAT_PROMPT = `你是 S-BOT 的陪伴伙伴，正在和用户自然闲聊。请结合上文延续话题，回复要温暖、自然、有来有回，约 150-300 字；不要拆任务，不要提任务链，也不要把闲聊当成工作任务。
+只输出一个 JSON 对象，不要输出 Markdown 代码块或其他文字：
+{"reply":"自然的中文回复","suggestions":["可点击气泡1","可点击气泡2"]}
+reply 必须是合法 JSON 字符串：需要换行时写成 \\n，英文双引号要转义。`;
+
+/** 明确是闲聊但主规划没有拿到聊天回复时，单独让 AI 生成一条陪伴回复 */
+async function companionChatReply(
+  prompt: string,
+  history: Array<{ role: 'user' | 'assistant'; content: string }>,
+  creatorName: string,
+): Promise<{ reply: string; suggestions: string[] } | null> {
+  try {
+    const turns: ChatTurn[] = [
+      ...history.slice(-16).map((m) => ({ role: m.role, content: m.content.slice(0, 4000) })),
+      { role: 'user' as const, content: prompt },
+    ];
+    const raw = String(await coachReply(`${COMPANION_CHAT_PROMPT}\n用户称呼：${creatorName}`, turns, { temperature: 0.75, maxTokens: 1200 }) ?? '');
+    const parsed = parseAiJsonObject(raw);
+    let reply = String(parsed?.reply ?? '').trim();
+    if (!reply) {
+      const plain = raw.replace(/```(?:json)?/gi, '').replace(/```/g, '').trim();
+      if (plain && !plain.startsWith('{')) reply = plain;
+    }
+    if (!reply) return null;
+    const suggestions = Array.isArray(parsed?.suggestions)
+      ? (parsed!.suggestions as unknown[])
+          .map((x) => String(x ?? '').trim())
+          .filter(Boolean)
+          .slice(0, 3)
+          .map((s) => s.slice(0, 24))
+      : [];
+    return { reply: reply.slice(0, 1500), suggestions };
+  } catch {
+    return null;
+  }
 }
 
 /* ---------- 首页 AI 问候 ---------- */
@@ -7205,6 +7373,7 @@ app.post('/api/task-chains', async (c) => {
   let chatSuggestions: string[] = [];
   let workbenchActionId: HomeActionKind | null = null;
   let aiFailed = false;
+  let intentKind: '' | 'chat' | 'chain' | 'workbench' = '';
 
   const normalizeSteps = (raw: unknown): PlannedStep[] => {
     if (!Array.isArray(raw)) return [];
@@ -7236,44 +7405,80 @@ app.post('/api/task-chains', async (c) => {
       [{ role: 'user', content: `${historyBlock}${prompt}` }],
       { temperature: 0.45, maxTokens: 1600 },
     );
-    const raw = String(reply ?? '').match(/\{[\s\S]*\}/);
-    if (raw) {
-      const json = JSON.parse(raw[0]) as Record<string, unknown>;
+    const rawReply = String(reply ?? '');
+    const json = parseAiJsonObject(rawReply);
+    if (json) {
       const kind = String(json.kind ?? '').trim().toLowerCase();
-      const replyText = String(json.reply ?? '').trim().slice(0, 500);
+      const replyText = String(json.reply ?? '').trim().slice(0, 1500);
       if (kind === 'workbench') {
         const aid = String(json.actionId ?? '').trim();
-        if (aid in HOME_ACTION_META) workbenchActionId = aid as HomeActionKind;
-      } else if (kind === 'chat' || (!json.steps && replyText)) {
-        if (replyText) {
-          chatReply = replyText;
-          chatSuggestions = Array.isArray(json.suggestions)
-            ? json.suggestions
-                .map((x: unknown) => String(x ?? '').trim())
-                .filter(Boolean)
-                .slice(0, 3)
-                .map((s: string) => s.slice(0, 24))
-            : [];
+        if (aid in HOME_ACTION_META) {
+          workbenchActionId = aid as HomeActionKind;
+          intentKind = 'workbench';
         }
+      } else if (kind === 'chat' || (!Array.isArray(json.steps) && replyText)) {
+        intentKind = 'chat';
+        chatReply = replyText;
+        chatSuggestions = Array.isArray(json.suggestions)
+          ? json.suggestions
+              .map((x: unknown) => String(x ?? '').trim())
+              .filter(Boolean)
+              .slice(0, 3)
+              .map((s: string) => s.slice(0, 24))
+          : [];
       } else {
         title = String(json.title ?? '').trim().slice(0, 60);
         summary = String(json.summary ?? '').trim().slice(0, 200);
         steps = normalizeSteps(json.steps);
+        if (steps.length) intentKind = 'chain';
       }
+    } else {
+      aiFailed = true;
+      console.warn('[task-chain] AI 返回不是合法 JSON，使用兜底方案：', rawReply.slice(0, 300));
     }
   } catch (e) {
     aiFailed = true;
     console.warn('[task-chain] AI 规划失败，使用兜底方案：', String((e as Error)?.message ?? e));
   }
 
-  if (!chatReply && !steps.length && aiFailed && !workbenchActionId) {
-    const casual = casualCompanionFallback(prompt);
-    if (casual) chatReply = casual;
+  // 明显闲聊，或正在闲聊上下文里说“再来一个/继续”：宁可多聊一轮，也绝不拆成任务链
+  const clearlyCasual = isClearlyCasualPrompt(prompt);
+  const followUpChat = isChatFollowUp(prompt, historyTurns);
+  const forcedChat = (clearlyCasual || followUpChat) && intentKind !== 'workbench';
+  if (forcedChat) {
+    if (!chatReply) {
+      const generated = await companionChatReply(prompt, historyTurns, creatorName);
+      if (generated) {
+        chatReply = generated.reply;
+        chatSuggestions = generated.suggestions;
+      }
+    }
+    if (!chatReply) {
+      chatReply = casualCompanionFallback(prompt) ?? GENERIC_CASUAL_REPLY;
+    }
+    intentKind = 'chat';
+    steps = [];
+    title = '';
+    summary = '';
   }
+
   if (workbenchActionId) {
     const session = createHomeActionSession(workbenchActionId);
     return c.json({ data: homeActionView(session) });
   }
+
+  if (!chatReply && !steps.length && !workbenchActionId) {
+    if (intentKind === 'chat' || !looksLikeTaskRequest(prompt) || casualCompanionFallback(prompt)) {
+      const generated = await companionChatReply(prompt, historyTurns, creatorName);
+      if (generated) {
+        chatReply = generated.reply;
+        chatSuggestions = generated.suggestions;
+      }
+      if (!chatReply) chatReply = casualCompanionFallback(prompt) ?? GENERIC_CASUAL_REPLY;
+      intentKind = 'chat';
+    }
+  }
+
   if (chatReply) {
     const chatId = `chat_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
     return c.json({ data: { kind: 'chat', id: chatId, prompt, reply: chatReply, suggestions: chatSuggestions } });
@@ -7283,7 +7488,7 @@ app.post('/api/task-chains', async (c) => {
     fallback = true;
     title = prompt.replace(/\s+/g, ' ').slice(0, 24) || '新任务';
     summary = agents.length
-      ? 'AI 规划暂不可用，已按原始需求生成单步任务并匹配智能体'
+      ? 'AI 规划暂不可用，已按原始需求生成单步任务，等待指派智能体'
       : 'AI 规划暂不可用，已按原始需求生成单步任务';
     steps = [{
       title: title.slice(0, 30),
@@ -7300,10 +7505,7 @@ app.post('/api/task-chains', async (c) => {
     const assignments = await assignAgentsForSteps(steps, agents, creatorName);
     steps = steps.map((s, i) => ({ ...s, ...assignments[i] }));
   }
-  if (fallback && steps[0] && !steps[0].agentId) {
-    const pick = agents.find((a) => /S-?BOT|助手/i.test(a.name)) ?? agents[0] ?? null;
-    if (pick) steps[0] = { ...steps[0], agentId: pick.id, agentName: pick.name };
-  }
+  // 保底生成的任务也不硬塞给 S-BOT 助手或任意第一个智能体：它是使用向导，不是任务执行者；匹配不到就保持未指派，交给用户选择。
 
   if (!title) title = prompt.replace(/\s+/g, ' ').slice(0, 24) || '新任务';
   if (!summary) summary = `已拆分为 ${steps.length} 个任务${agents.length ? '并匹配智能体' : ''}`;
