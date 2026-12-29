@@ -14,6 +14,7 @@ import { ensureMcpShim, kitChromium } from './browserKit.js';
 import { kbMcpConfig } from './kbMcp.js';
 import { mattermostMcpConfig } from './mattermostMcp.js';
 import { jmeterMcpConfig } from './jmeterMcp.js';
+import { scheduleMcpConfig } from './scheduleMcp.js';
 import { penpotTlsSidecarEnv } from './penpot.js';
 import { pluginMcpServers } from './plugins.js';
 import { LOOP_LIMITS, TextLoopGuard, ToolLoopGuard } from './loopGuard.js';
@@ -671,6 +672,9 @@ function writeConfig(preferred?: ModelInfo | null) {
     const jmeter = jmeterMcpConfig();
     if (jmeter) servers['sbot-jmeter'] = jmeter;
     else delete servers['sbot-jmeter'];
+    const schedule = scheduleMcpConfig();
+    if (schedule) servers['sbot-schedule'] = schedule;
+    else delete servers['sbot-schedule'];
     // Penpot 已迁移为默认插件：通过插件声明的 MCP 服务（serverKey=penpot）注入，保持原有 penpot_ 工具前缀
     for (const key of Object.keys(servers)) {
       if (key.startsWith('sbot-plugin-')) delete servers[key];

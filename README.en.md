@@ -121,6 +121,14 @@ You can also add models directly in **Settings → Model Services**. Once config
 
 ## 🧩 Features
 
+### ⏰ Scheduled Tasks
+
+- Tell the agent “tomorrow at 9:30 send a message to the dev-team channel”, “every day at 09:00 send a reminder to the AI daily channel” or “in 10 minutes send…”; the agent creates a persistent scheduled job via the built-in `sbot-schedule` MCP tool `schedule_message` and returns the job ID and next run time;
+- Natural time expressions are supported (today/tomorrow/weekday + time, exact date-time, “in N minutes”, daily repeat), resolved in the local timezone; channels can be resolved by display name/name or `channel_id`;
+- Currently supports sending messages to Mattermost channels, once or daily; a background scheduler checks every 5 seconds, retries failed sends up to 3 times, and marks missed one-time jobs when S-BOT was not running;
+- Use `schedule_list` / `schedule_cancel` to manage jobs; the system prompt requires the agent to call the tool and receive a job ID before claiming a task is scheduled, and to state clearly when a requested task type is unsupported;
+- S-BOT must stay running at the scheduled time (it can be minimized to the tray).
+
 ### 🧩 Extension Plugins (Plugin Mode)
 
 - Each loaded plugin automatically appears as a card in **Connection Topology** (name, version, enabled/configured status; click to view role/composition and jump to the Plugins panel to configure); installing, configuring, enabling/disabling or uninstalling a plugin invalidates the topology cache automatically;

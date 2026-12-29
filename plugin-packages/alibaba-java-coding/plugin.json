@@ -1,0 +1,95 @@
+{
+  "id": "alibaba-java-coding",
+  "name": "阿里巴巴 Java 开发规范",
+  "version": "1.0.0",
+  "description": "依据《阿里巴巴 Java 开发手册》规约辅助 Java 编码与评审：内置规范检查 MCP、开发/评审/修复智能体和编码技能。",
+  "author": "S-BOT",
+  "icon": "A",
+  "minSbotVersion": "0.2.80",
+  "tags": ["Java", "编码规范", "代码评审", "阿里巴巴", "质量"],
+  "features": [
+    "内置阿里巴巴 Java 开发规范编码智能体：按规范编写/修改 Java 代码",
+    "内置规范评审智能体：按 强制/推荐/参考 分级输出问题与修改建议",
+    "内置规范修复智能体：自动修复违规并复扫验证",
+    "本地 MCP 工具 alibaba_java_scan：扫描常见命名/格式/集合/并发/异常/日志/SQL 规范问题（纯 Node 无依赖）",
+    "本地 MCP 工具 alibaba_java_rules：按类别查询手册规约速查清单",
+    "可配置严格级别、Java 版本、默认项目目录与单行长度限制"
+  ],
+  "configGuide": "安装后在插件面板点击「配置」，按需填写默认项目目录、严格级别（强制+推荐 / 仅强制 / 全部）、Java 版本和最大行长度，点击「保存并启用」。启用后可直接在聊天里选择或 @「阿里巴巴 Java 开发工程师」「阿里巴巴 Java 规范评审员」「阿里巴巴 Java 规范修复员」，也可以在任意智能体对话中让它使用 alibaba_java_scan / alibaba_java_rules。",
+  "readme": "## 阿里巴巴 Java 开发规范插件\n\n本插件把《阿里巴巴 Java 开发手册》的编程规约、异常日志、单元测试、安全、MySQL 与工程结构等核心要求，做成 S-BOT 可直接调用的编码能力。\n\n### 自带智能体\n- **阿里巴巴 Java 开发工程师**：按手册规范写新代码/改旧代码，并调用扫描工具自检。\n- **阿里巴巴 Java 规范评审员**：只读评审，按「强制 / 推荐 / 参考」分级输出问题、定位、依据和修改建议。\n- **阿里巴巴 Java 规范修复员**：按评审结果和扫描结果修复代码，复扫并运行测试/编译验证。\n\n### MCP 工具\n- `alibaba_java_rules`：按类别查询规约速查清单（命名、常量、格式、OOP、集合、并发、控制、注释、异常、日志、测试、安全、SQL、工程结构）。\n- `alibaba_java_scan`：扫描指定目录/文件的常见违规，输出严重级别、文件行号、规则、问题与修改建议；支持扫描 Java 文件及可选 SQL/MyBatis XML。\n\n### 配置项\n- 默认项目目录（可选）\n- 严格级别：强制+推荐 / 仅强制 / 全部（含参考）\n- Java 版本：8 / 11 / 17 / 21\n- 单行最大字符数（默认 120）\n- 是否包含 SQL / MyBatis XML 扫描\n\n> `alibaba_java_scan` 是基于规则启发式的快速扫描，能覆盖常见高频违规；完整规范审查仍由评审智能体结合技能手册逐项判断。",
+  "homepage": "https://github.com/alibaba/p3c",
+  "config": {
+    "fields": [
+      {
+        "key": "projectDir",
+        "label": "默认项目目录（可选）",
+        "type": "text",
+        "placeholder": "例如 D:\\project\\order-service；留空则调用扫描工具时再传目录",
+        "help": "扫描工具 alibaba_java_scan 未传 path 时会使用该目录"
+      },
+      {
+        "key": "strictness",
+        "label": "检查严格级别",
+        "type": "select",
+        "default": "standard",
+        "options": [
+          { "label": "强制 + 推荐（默认）", "value": "standard" },
+          { "label": "仅强制规约", "value": "mandatory" },
+          { "label": "全部（含参考规约）", "value": "all" }
+        ],
+        "help": "控制编码/评审/扫描关注哪些级别的规约"
+      },
+      {
+        "key": "javaVersion",
+        "label": "Java 版本",
+        "type": "select",
+        "default": "17",
+        "options": [
+          { "label": "Java 8", "value": "8" },
+          { "label": "Java 11", "value": "11" },
+          { "label": "Java 17", "value": "17" },
+          { "label": "Java 21", "value": "21" }
+        ],
+        "help": "影响推荐写法（如集合工厂方法、switch 表达式、record 等）"
+      },
+      {
+        "key": "maxLineLength",
+        "label": "单行最大字符数",
+        "type": "number",
+        "default": "120",
+        "help": "扫描时检测超长代码行，默认 120"
+      },
+      {
+        "key": "includeSql",
+        "label": "同时扫描 SQL / MyBatis XML",
+        "type": "switch",
+        "default": true,
+        "help": "检测 select *、SQL 命名/索引等常见数据库规约问题"
+      }
+    ]
+  },
+  "agents": [
+    "agents/developer.json",
+    "agents/reviewer.json",
+    "agents/fixer.json"
+  ],
+  "skills": ["skills/alibaba-java-coding/SKILL.md"],
+  "prompts": ["prompts/guide.md"],
+  "mcp": {
+    "servers": [
+      {
+        "key": "alibaba-java",
+        "type": "local",
+        "command": ["node", "{{pluginDir}}/mcp/alibaba-java-mcp.mjs"],
+        "environment": {
+          "ALIBABA_PROJECT_DIR": "{{config.projectDir}}",
+          "ALIBABA_STRICTNESS": "{{config.strictness}}",
+          "ALIBABA_JAVA_VERSION": "{{config.javaVersion}}",
+          "ALIBABA_MAX_LINE": "{{config.maxLineLength}}",
+          "ALIBABA_INCLUDE_SQL": "{{config.includeSql}}"
+        },
+        "timeout": { "startup": 30000 }
+      }
+    ]
+  }
+}

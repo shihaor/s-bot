@@ -297,7 +297,7 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
       const next = !autoLaunch.enabled;
       const r = await sbot.setAutoLaunch(next) as { ok: boolean; supported?: boolean; enabled?: boolean; dev?: boolean; error?: string };
       setAutoLaunch({ supported: r.supported !== false, enabled: !!r.enabled, dev: r.dev, error: r.error });
-      if (r.ok) onToast(r.enabled ? '已开启开机自启（启动后最小化到托盘）' : '已关闭开机自启');
+      if (r.ok) onToast(r.enabled ? '已开启开机自启（登录后直接显示首页）' : '已关闭开机自启');
       else onToast(r.error || '设置开机自启失败');
     } catch (e) {
       onToast(String(e));
@@ -1271,7 +1271,7 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
           <div>
             <h3>开机自启</h3>
             <p className="sub" style={{ marginBottom: 0 }}>
-              登录系统后自动在后台启动 S-BOT，并最小化到系统托盘；关闭窗口不会退出程序。
+              默认开启：登录系统后自动启动 S-BOT 并直接显示首页；关闭窗口不会退出程序（最小化到系统托盘）。
             </p>
           </div>
           <button

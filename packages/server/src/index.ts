@@ -237,6 +237,7 @@ import {
 } from './mattermostAuth.js';
 import { forwardSbotMessageToMattermost, linkedMattermostChannelId, mattermostBridgeStatus, mattermostHumanId, openMattermostDmForUser, refreshMattermostBridge, startMattermostBridge } from './mattermostBridge.js';
 import { getSeafileStatus, refreshSeafileSync, seafileReposForUi, startSeafileSync, testSeafileConnection, triggerSeafileSync } from './seafileSync.js';
+import { cancelScheduledJob, createScheduledJob, listScheduledJobs, parseScheduleTime, startScheduler } from './scheduler.js';
 import { broadcast, bus } from './events.js';
 import { generateWorkflow, validateWorkflow } from './workflow.js';
 import { resolveWorkflowApproval, runWorkflow } from './workflowRunner.js';
@@ -934,6 +935,36 @@ app.post('/api/penpot/test', async (c) => {
 
 /** 最近一次 Penpot 连接检测快照（设置页 / 连接拓扑共用） */
 app.get('/api/penpot/status', (c) => c.json({ data: penpotStatusSnapshot() }));
+
+/* ---------- 定时任务（定时发送 Mattermost 频道消息等） ---------- */
+app.get('/api/scheduled-jobs', (c) => c.json({ data: listScheduledJobs() }));
+
+app.post('/api/scheduled-jobs/parse-time', async (c) => {
+  try {
+    const b = await c.req.json().catch(() => ({} as Record<string, unknown>));
+    const when = String((b as any)?.when ?? '');
+    const at = parseScheduleTime(when);
+    return c.json({ data: { when, at, text: new Date(at).toLocaleString('zh-CN', { hour12: false }) } });
+  } catch (e) {
+    return c.json({ error: String((e as Error)?.message ?? e) }, 400);
+  }
+});
+
+app.post('/api/scheduled-jobs', async (c) => {
+  try {
+    const b = await c.req.json().catch(() => ({} as Record<string, unknown>));
+    const data = await createScheduledJob((b ?? {}) as any);
+    return c.json({ data }, 201);
+  } catch (e) {
+    return c.json({ error: String((e as Error)?.message ?? e) }, 400);
+  }
+});
+
+app.delete('/api/scheduled-jobs/:id', (c) => {
+  const data = cancelScheduledJob(c.req.param('id'));
+  if (!data) return c.json({ error: '定时任务不存在' }, 404);
+  return c.json({ data });
+});
 
 /* ---------- 插件模式（声明式插件包） ---------- */
 app.get('/api/plugins', (c) => c.json({ data: listPluginSummaries() }));
@@ -9082,6 +9113,22 @@ function buildOpencodePrompt(
   // 插件模式：插件自带智能体注入该插件的 prompts/*.md（配置占位符已解析）
   const pluginSection = pluginPromptForAgent(agent);
 
+  // 定时任务能力：告诉智能体当前时间和必须调用工具，避免只口头答应却不创建任务
+  const nowDate = new Date();
+  const nowScheduleText = nowDate.toLocaleString('zh-CN', {
+    hour12: false, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', weekday: 'long',
+  });
+  const timeZoneName = (() => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone || ''; } catch { return ''; } })();
+  const scheduleSection = [
+    '【定时任务】',
+    `当前时间：${nowScheduleText}${timeZoneName ? `（${timeZoneName}，本机时区）` : '（本机时区）'}`,
+    '当用户要求在未来某个时间执行事情（例如「明天 9:30 给指定频道发送消息」「每天 9 点给研发团队频道发日报」「10 分钟后提醒发消息」）时，必须调用 sbot-schedule MCP 的 schedule_message 工具（实际工具名以当前工具列表为准，可能带 sbot-schedule 前缀）创建定时任务，绝不能只在回复里口头答应而不调用工具。',
+    '调用时可直接把用户说的时间原话传给 when（支持「明天 9:30」「2026-12-30 09:30」「10分钟后」「每天 09:00」，服务端按本机时区解析）；发送频道可传 channel_name（如「研发团队」）或 channel_id；不确定频道时先用 mattermost_list_channels 查询确认；每天重复时传 repeat=daily。',
+    '只有 schedule_message 返回创建成功并拿到任务 ID 和下次执行时间后，才能告诉用户已安排；回复中说明任务 ID、下次执行时间、发送频道，并提醒用户 S-BOT 需要保持运行。',
+    '用户询问「我有哪些定时任务」时调用 schedule_list；要求取消时调用 schedule_cancel（可先 schedule_list 查任务 ID）。',
+    '如果用户要的是其他类型的定时任务（例如定时运行脚本/定时给某个智能体派任务），当前定时任务工具暂不支持时请明确说明，不要假装已经安排。',
+  ].join('\n');
+
   const kbList = (agent.kbIds ?? []).map((id) => {
     const name = kbNameOf(id);
     return name ? `${name}（id: ${id}）` : id;
@@ -9102,6 +9149,7 @@ function buildOpencodePrompt(
     ...(browserSection ? ['', browserSection] : []),
     ...(penpotSection ? ['', penpotSection] : []),
     ...(pluginSection ? ['', pluginSection] : []),
+    ...(scheduleSection ? ['', scheduleSection] : []),
     ...(kbSection ? ['', kbSection] : []),
     ...(referral ? ['', referral] : []),
     ...(handoffRule ? ['', handoffRule] : []),
@@ -11817,6 +11865,9 @@ startMattermostBridge();
 
 // Seafile → RAGFlow 定时增量同步
 startSeafileSync();
+
+// 定时任务调度：每 5 秒检查到期任务（定时发送 Mattermost 频道消息等）
+startScheduler();
 
 /** 手动上报 / 查看上报状态（设置页用） */
 app.post('/api/sbot/report-now', async (c) => {

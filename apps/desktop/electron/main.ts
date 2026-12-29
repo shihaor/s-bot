@@ -1,7 +1,7 @@
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, Notification, screen, shell, Tray } from 'electron';
 import path from 'node:path';
 import net from 'node:net';
-import { createWriteStream, existsSync, readFileSync } from 'node:fs';
+import { createWriteStream, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { copyFile, writeFile } from 'node:fs/promises';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
@@ -542,9 +542,29 @@ ipcMain.handle('sbot:update-install', async (_event, payload: { filePath?: strin
   return { ok: true };
 });
 
-/* ---------- 开机自启（Windows / macOS，安装版生效；启动时隐藏到托盘） ---------- */
-const AUTO_LAUNCH_ARGS = ['--hidden'];
-const startHidden = process.argv.includes('--hidden');
+/* ---------- 开机自启（Windows / macOS，安装版默认开启；登录后直接显示首页） ---------- */
+const AUTO_LAUNCH_ARGS: string[] = [];
+
+function autoLaunchPrefFile(): string {
+  return path.join(app.getPath('userData'), 'auto-launch-pref.json');
+}
+
+function readAutoLaunchPref(): { initialized?: boolean; enabled?: boolean } | null {
+  try {
+    const file = autoLaunchPrefFile();
+    if (!existsSync(file)) return null;
+    const parsed = JSON.parse(readFileSync(file, 'utf8'));
+    return parsed && typeof parsed === 'object' ? parsed as { initialized?: boolean; enabled?: boolean } : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeAutoLaunchPref(enabled: boolean): void {
+  try {
+    writeFileSync(autoLaunchPrefFile(), JSON.stringify({ initialized: true, enabled: !!enabled, updatedAt: Date.now() }, null, 2), 'utf8');
+  } catch { /* ignore */ }
+}
 
 function autoLaunchSupported(): boolean {
   return process.platform === 'win32' || process.platform === 'darwin';
@@ -582,14 +602,35 @@ function notifyAutoLaunchChanged() {
   try { mainWindow?.webContents.send('app:auto-launch-changed', autoLaunchStatus()); } catch { /* ignore */ }
 }
 
+/**
+ * 开机自启默认开启：
+ * - 首次运行（或从旧版升级且没有偏好记录）自动写入系统登录项；
+ * - 之后尊重用户在托盘/设置里的显式开关；
+ * - 已开启时每次启动重新写入空参数，迁移旧版 `--hidden` 开机参数，保证登录后直接显示首页。
+ */
+function ensureAutoLaunchDefault(): void {
+  if (!autoLaunchSupported() || !app.isPackaged) return;
+  const pref = readAutoLaunchPref();
+  if (!pref || pref.initialized !== true) {
+    const r = setAutoLaunchEnabled(true);
+    writeAutoLaunchPref(r.ok && r.enabled === true);
+    return;
+  }
+  if (pref.enabled === true) {
+    const r = setAutoLaunchEnabled(true);
+    if (!r.ok) writeAutoLaunchPref(false);
+  }
+}
+
 function toggleAutoLaunchFromTray(enabled: boolean) {
   const r = setAutoLaunchEnabled(enabled);
+  if (r.ok) writeAutoLaunchPref(!!enabled);
   refreshTrayMenu();
   notifyAutoLaunchChanged();
   if (r.ok) {
     showThemedNotification({
       title: 'S-BOT',
-      body: r.enabled ? '开机自启已开启，下次开机将静默启动到托盘' : '开机自启已关闭',
+      body: r.enabled ? '开机自启已开启，下次登录系统后将直接显示首页' : '开机自启已关闭',
       theme: currentTheme,
     });
   } else {
@@ -605,6 +646,7 @@ ipcMain.handle('sbot:auto-launch-get', () => autoLaunchStatus());
 
 ipcMain.handle('sbot:auto-launch-set', (_event, enabled: boolean) => {
   const r = setAutoLaunchEnabled(!!enabled);
+  if (r.ok) writeAutoLaunchPref(!!enabled);
   refreshTrayMenu();
   notifyAutoLaunchChanged();
   return r;
@@ -612,6 +654,7 @@ ipcMain.handle('sbot:auto-launch-set', (_event, enabled: boolean) => {
 
 if (gotSingleInstanceLock) {
   app.whenReady().then(async () => {
+    ensureAutoLaunchDefault();
     let url = 'http://localhost:5173';
     if (!isDev) {
       const port = await startServer();
@@ -619,7 +662,7 @@ if (gotSingleInstanceLock) {
     }
     appBaseUrl = url;
     createTray();
-    createWindow(url, startHidden);
+    createWindow(url);
 
     app.on('activate', () => {
       if (BrowserWindow.getAllWindows().length === 0) createWindow(url);

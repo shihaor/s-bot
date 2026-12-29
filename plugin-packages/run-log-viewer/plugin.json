@@ -1,0 +1,87 @@
+{
+  "id": "run-log-viewer",
+  "name": "运行日志抓取",
+  "version": "1.0.0",
+  "description": "让智能体直接读取和检索 IDEA 中运行的 Spring Boot / Tomcat 应用日志：查看最新日志、按关键词搜索、提取 ERROR 与异常堆栈。",
+  "author": "S-BOT",
+  "icon": "L",
+  "minSbotVersion": "0.2.80",
+  "tags": ["日志", "排错", "Spring Boot", "Tomcat", "IDEA"],
+  "features": [
+    "读取 Spring Boot 日志文件（logging.file.name）或 Tomcat catalina.out / localhost.*.log",
+    "读取 IDEA 运行配置「Save console output to file」保存的控制台日志",
+    "自动发现配置目录或项目目录下的日志文件",
+    "支持 UTF-8 / GBK 自动识别，大文件只读末尾避免卡顿",
+    "log_errors 提取最新 ERROR / Exception / Caused by 堆栈，并自动解析业务堆栈定位 Java 源码片段",
+    "log_search 按关键词或正则搜索并返回上下文",
+    "内置「运行日志排错专家」智能体与日志排查技能"
+  ],
+  "configGuide": "先让 IDEA 的运行日志落盘：Spring Boot 在 application.yml 配置 logging.file.name: logs/app.log（或 VM options 加 -Dlogging.file.name=...）；IDEA 运行配置也可勾选「保存控制台输出到文件」；Tomcat 日志通常在 CATALINA_BASE/logs。然后在本插件「配置」中把日志文件或日志目录路径填到「日志路径」（每行一个，可填目录自动发现日志），保存并启用。之后直接对智能体说「看下最新运行报错」。",
+  "readme": "## 运行日志抓取插件\n\n解决「S-BOT 智能体改完代码 → 我在 IDEA 里运行 → 报错还要复制粘贴」的问题：\n\n1. 一次性让运行日志落盘：\n   - Spring Boot：`application.yml` 增加 `logging.file.name: logs/app.log`（或在 IDEA 运行配置 VM options 加 `-Dlogging.file.name=D:/project/logs/app.log`）；\n   - 或 IDEA Run Configuration 勾选「Save console output to file」指定文件；\n   - Tomcat：使用 `CATALINA_BASE/logs` 目录（`catalina.out`、`localhost.*.log`）。\n2. 在本插件配置日志路径（文件或目录均可）。\n3. 直接对智能体说「看下最新运行日志报错」「搜一下 orderId=123 的日志」「分析下刚才启动异常」。\n\n### MCP 工具\n- `log_files`：列出可用日志文件\n- `log_tail`：读取最新 N 行，可按级别/关键词过滤\n- `log_search`：关键词/正则搜索，支持上下文\n- `log_errors`：提取最近的 ERROR / Exception / Caused by 异常块\n\n插件只读取日志，不会修改日志文件；日志路径也支持在工具调用时临时传入。",
+  "homepage": "",
+  "config": {
+    "fields": [
+      {
+        "key": "projectDir",
+        "label": "项目源码目录（可选，用于定位异常对应代码）",
+        "type": "text",
+        "placeholder": "例如 D:\\project\\order-service",
+        "help": "log_errors 会根据异常堆栈的类名/文件名/行号自动读取该目录下的 Java 源码片段；留空时会尝试从日志文件位置向上查找 pom.xml / build.gradle / .git 推断项目根目录"
+      },
+      {
+        "key": "logPaths",
+        "label": "日志路径（每行一个文件或目录）",
+        "type": "textarea",
+        "placeholder": "D:\\project\\logs\\app.log\nD:\\project\\logs\nC:\\tomcat\\logs",
+        "help": "填日志文件或目录；填目录时会自动发现 *.log、*.out、catalina.out 等日志文件（按修改时间取最新）。IDEA「保存控制台输出到文件」的路径也可以填在这里。"
+      },
+      {
+        "key": "encoding",
+        "label": "日志编码",
+        "type": "select",
+        "default": "auto",
+        "options": [
+          { "label": "自动识别（UTF-8 / GBK）", "value": "auto" },
+          { "label": "UTF-8", "value": "utf8" },
+          { "label": "GBK（Windows Tomcat 常见）", "value": "gbk" }
+        ]
+      },
+      {
+        "key": "tailLines",
+        "label": "默认读取行数",
+        "type": "number",
+        "default": "200",
+        "help": "log_tail / log_errors 默认读取末尾行数"
+      },
+      {
+        "key": "maxBytes",
+        "label": "最大读取字节数",
+        "type": "number",
+        "default": "2097152",
+        "help": "只读取日志文件末尾部分，默认 2MB，避免大日志卡顿"
+      }
+    ]
+  },
+  "agents": [
+    "agents/log-analyst.json"
+  ],
+  "skills": ["skills/runtime-log-triage/SKILL.md"],
+  "prompts": ["prompts/guide.md"],
+  "mcp": {
+    "servers": [
+      {
+        "key": "run-log",
+        "type": "local",
+        "command": ["node", "{{pluginDir}}/mcp/run-log-mcp.mjs"],
+        "environment": {
+          "LOG_PROJECT_DIR": "{{config.projectDir}}",
+          "LOG_PATHS": "{{config.logPaths}}",
+          "LOG_ENCODING": "{{config.encoding}}",
+          "LOG_TAIL_LINES": "{{config.tailLines}}",
+          "LOG_MAX_BYTES": "{{config.maxBytes}}"
+        },
+        "timeout": { "startup": 30000 }
+      }
+    ]
+  }
+}

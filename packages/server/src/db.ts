@@ -69,6 +69,26 @@ CREATE TABLE IF NOT EXISTS settings (
   value TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS scheduled_jobs (
+  id TEXT PRIMARY KEY,
+  title TEXT NOT NULL DEFAULT '',
+  kind TEXT NOT NULL DEFAULT 'mattermost_channel',
+  payload TEXT NOT NULL DEFAULT '{}',
+  repeat_type TEXT NOT NULL DEFAULT 'once',
+  run_at INTEGER NOT NULL,
+  next_run_at INTEGER NOT NULL,
+  enabled INTEGER NOT NULL DEFAULT 1,
+  status TEXT NOT NULL DEFAULT 'pending',
+  attempts INTEGER NOT NULL DEFAULT 0,
+  last_run_at INTEGER,
+  last_result TEXT NOT NULL DEFAULT '',
+  last_error TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_scheduled_jobs_due ON scheduled_jobs(enabled, next_run_at);
+
 CREATE TABLE IF NOT EXISTS models (
   id TEXT PRIMARY KEY,
   name TEXT NOT NULL,
