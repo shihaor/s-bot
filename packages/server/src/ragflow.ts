@@ -353,9 +353,10 @@ export async function retrieve(question: string, datasetIds: string[], timeout =
         body: JSON.stringify({
           question: question.slice(0, 500),
           dataset_ids: ids,
-          top_k: 12,
+          page: 1,
+          page_size: 30,
+          rerank_candidates_count: 100,
           similarity_threshold: 0.15,
-          page_size: 100,
         }),
       },
       timeout,

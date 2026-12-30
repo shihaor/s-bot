@@ -61,19 +61,22 @@ function chunksOf(json) {
     : Array.isArray(json && json.data) ? json.data : [];
 }
 
-async function requestRetrieval(query, ids, topK, threshold) {
+async function requestRetrieval(query, ids, threshold) {
   const ac = new AbortController();
   const timer = setTimeout(() => ac.abort(), 20000);
   try {
+    // RAGFlow v0.27+/v1.0 要求 rerank_candidates_count >= page * page_size（默认 page_size=30、rerank_candidates_count=100）；
+    // 旧版本会把 top_k 当作向量召回上限，不传时默认 1024，新旧版本都兼容。
     const res = await fetch(BASE + '/api/v1/retrieval', {
       method: 'POST',
       headers: authHeaders(true),
       body: JSON.stringify({
         question: query.slice(0, 500),
         dataset_ids: ids,
-        top_k: Math.min(60, Math.max(30, topK * 3)),
+        page: 1,
+        page_size: 30,
+        rerank_candidates_count: 100,
         similarity_threshold: threshold,
-        page_size: 100,
       }),
       signal: ac.signal,
     });
@@ -129,12 +132,12 @@ async function search(args) {
   if (!ids.length) throw new Error('没有可用的知识库，请先在 S-BOT 里给智能体绑定知识库，或调用时传 dataset_ids');
   const topK = Math.min(15, Math.max(1, Number(args && args.top_k) || 8));
 
-  let raw = await requestRetrieval(query, ids, topK, 0.15);
+  let raw = await requestRetrieval(query, ids, 0.15);
   let lowThreshold = false;
   if (!raw.length) {
     // 有些版本的 RAGFlow 对相似度阈值过滤较严：空结果时用 0 阈值兜底再查一次，
     // 避免把「阈值未命中」误报成「知识库没有任何内容」。
-    const fallback = await requestRetrieval(query, ids, topK, 0);
+    const fallback = await requestRetrieval(query, ids, 0);
     if (fallback.length) { raw = fallback; lowThreshold = true; }
   }
 

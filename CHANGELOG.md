@@ -4,6 +4,7 @@
 
 ## 0.2.87 — 2026-12-30
 
+- **兼容 RAGFlow v0.27+/v1.0 检索参数校验（修复 code=102）**：旧请求固定传 `page_size=100` 且未传 `rerank_candidates_count`，新版 RAGFlow 默认 `rerank_candidates_count=64`，会因 `rerank_candidates_count` 必须 ≥ `page × page_size`（100）而直接拒绝所有检索（`code=102`）。现在预检索与 `kb_search` 统一改为 `page=1`、`page_size=30`、`rerank_candidates_count=100`，不再传已弃用的 `top_k` 限制，新旧版本 RAGFlow 均兼容；已用模拟 RAGFlow 参数校验的服务验证通过。
 - **修复智能体绑定知识库后 kb_search 检索为空、误判「知识库没有任何可检索内容」**：① `kb_search` 默认检索范围改为「设置中启用的知识库 + 智能体已绑定的知识库」，仅在智能体里绑定但未在知识库管理里启用的数据集也能查到；提示词明确要求调用时显式传当前智能体绑定的 `dataset_ids`，并兼容模型传字符串/数组两种写法；② RAGFlow 返回 `code != 0`（API Key、权限、数据集错误等）时不再吞掉错误显示「没有检索到相关内容」，改为明确返回「检索失败：RAGFlow 检索失败（code=...）：原因」，并提示模型如实告知；③ 高相似度阈值无结果时自动用 0 阈值兜底再查一次，仍为空时附带数据集文档数量/已完成解析数/分块数诊断，区分「阈值未命中」「文档未解析」和「知识库确实为空」；④ 每轮自动预检索超时由 0.8 秒提高到 3 秒，预检索失败时把错误原因注入提示词，避免模型把接口异常当成知识库为空；⑤ 新建/编辑/删除智能体后刷新执行引擎配置，使 kb_search 的知识库范围及时更新。
 - **待解除密码列表支持删除**：设置 → Seafile 同步的「待解除密码」列表每项新增「删除」按钮；删除后不会解除密码，也不会解密上传到 RAGFlow，Seafile 原文件不受影响。系统会记住该文件指纹，文件内容未变化时后续同步不再重复加入待解除列表；文件更新后会重新检测。
 - **修复 Seafile 同步仍报「No module named pip」导致解密环境准备失败**：插件在 Windows 上用 `uv venv` 创建的 Python 环境默认不带 pip，之前复用该环境直接执行 `venv\Scripts\python.exe -m pip install` 会失败，带密码文件无法识别并退化为未加密上传。现在改用安装包内置 Python 的 pip 通过 `--python` 安装到该 venv（无需 venv 自带 pip），并保留 `ensurepip` 兜底；离线补齐依赖后正常识别/解密 PDF 与 Office 文件，不再反复触发解密环境准备失败。
