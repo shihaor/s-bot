@@ -359,12 +359,34 @@ async function createOfficeVenv(dir: string): Promise<{ ok: boolean; out: string
 
 async function installOfficePinned(dir: string): Promise<{ ok: boolean; out: string }> {
   const wheels = join(dir, 'wheels');
-  const installed = await run(
-    venvPython(),
-    ['-m', 'pip', 'install', '--no-index', '--find-links', wheels, ...PINNED],
-    300_000,
-  );
-  return { ok: installed.code === 0, out: installed.out };
+  const py = venvPython();
+  const installArgs = ['install', '--no-index', '--find-links', wheels, ...PINNED];
+  const errors: string[] = [];
+  const basePython = join(dir, 'python', 'python.exe');
+
+  // 1) opencode-office-core 在 Windows 上会用 `uv venv` 创建环境，uv 生成的 venv 默认不带 pip，
+  //    直接 `venv\Scripts\python.exe -m pip` 会报 `No module named pip`。
+  //    优先用安装包内置 Python 的 pip，通过 `--python` 指定目标 venv 安装，不依赖 venv 自己带 pip。
+  if (existsSync(basePython)) {
+    const viaBase = await run(basePython, ['-m', 'pip', '--python', py, ...installArgs], 300_000);
+    if (viaBase.code === 0) return { ok: true, out: viaBase.out };
+    errors.push(viaBase.out);
+
+    // 2) 兜底：给 venv 自举 pip 后用 venv 内的 pip 再试一次（内置 Python 不支持 --python 时仍可恢复）
+    const boot = await run(py, ['-m', 'ensurepip', '--upgrade'], 180_000);
+    if (boot.code === 0) {
+      const retry = await run(py, ['-m', 'pip', ...installArgs], 300_000);
+      if (retry.code === 0) return { ok: true, out: retry.out };
+      errors.push(retry.out);
+    } else {
+      errors.push(boot.out);
+    }
+  } else {
+    const direct = await run(py, ['-m', 'pip', ...installArgs], 300_000);
+    if (direct.code === 0) return { ok: true, out: direct.out };
+    errors.push(direct.out);
+  }
+  return { ok: false, out: errors.filter(Boolean).join('\n') };
 }
 
 async function verifyOfficeVenv(): Promise<{ ok: boolean; out: string }> {
