@@ -4472,6 +4472,19 @@ html { transition: background-color 0.16s ease, color 0.16s ease; }
 .agent-avatar-edit { margin-bottom: 10px; }
 [data-theme="light"] .agent-lib-card .kb-tags > .kb-tag { color: #9a6200; }
 [data-theme="light"] .agent-empty { border-color: #cfd7e5; }
+.page.agents .agent-filters .chip { max-width: 132px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.page.agents .agent-filters .agent-more-chip { color: var(--accent); border-style: dashed; border-color: rgba(91,140,255,0.45); }
+.agent-filter-sheet { width: min(720px, calc(100vw - 40px)); max-height: min(84vh, 700px); }
+.agent-wordcloud { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 8px 14px; padding: 18px 14px; min-height: 140px; border: 1px solid var(--border-soft); border-radius: 12px; background: radial-gradient(circle at 50% 20%, rgba(91,140,255,0.08), transparent 60%), var(--bg-soft); }
+.agent-wordcloud-item { display: inline-flex; align-items: baseline; gap: 3px; border: 1px solid transparent; background: transparent; font-weight: 600; line-height: 1.3; cursor: pointer; padding: 2px 5px; border-radius: 8px; transition: transform 0.12s, background 0.12s; font-family: inherit; max-width: 100%; word-break: break-word; }
+.agent-wordcloud-item small { font-size: 9px; font-weight: 500; opacity: 0.65; }
+.agent-wordcloud-item:hover { transform: translateY(-1px); background: rgba(91,140,255,0.1); }
+.agent-wordcloud-item.on { background: rgba(91,140,255,0.16); border-color: var(--accent); box-shadow: 0 0 0 2px rgba(91,140,255,0.15); }
+.agent-filter-all { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 14px; max-height: 210px; overflow-y: auto; padding-right: 2px; }
+.agent-filter-all .chip { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; }
+.chip-count { font-size: 9.5px; opacity: 0.65; font-weight: 500; }
+[data-theme="light"] .agent-wordcloud { background: radial-gradient(circle at 50% 20%, rgba(59,110,240,0.06), transparent 60%), #f6f8fc; }
+[data-theme="light"] .agent-wordcloud-item { filter: brightness(0.82) saturate(1.15); }
 
 /* ---------- 全局动效：弹框 / 抽屉 / 菜单 / 分组折叠 ---------- */
 @keyframes overlayIn { from { opacity: 0; } to { opacity: 1; } }

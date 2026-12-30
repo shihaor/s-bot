@@ -9,6 +9,8 @@ import { AgentDiagnosisDialog } from './AgentDiagnosisDialog';
 import { AgentUsageDrawer } from './AgentUsageDrawer';
 
 const COLORS = ['#5B8CFF', '#3DDC97', '#F5A524', '#C77DFF', '#FF7A9C', '#37C3D6', '#A0E85C', '#FF9F5A'];
+const HOT_FILTER_LIMIT = 5;
+const WORD_CLOUD_COLORS = ['#7aa2ff', '#7fe3b8', '#ffd08a', '#d6a4ff', '#ff9eb5', '#7fdbe8', '#b8e986', '#ffb27a'];
 
 export interface AgentInput {
   name: string;
@@ -241,12 +243,28 @@ export default function AgentsPage({ agents, models, kbs, userId, onOpen, onCrea
   const avatarInputRef = useRef<HTMLInputElement>(null);
   const [groupFilter, setGroupFilter] = useState('');
   const [tagFilter, setTagFilter] = useState('');
+  const [filterModal, setFilterModal] = useState<'group' | 'tag' | null>(null);
   const [query, setQuery] = useState('');
 
   const manifestAgent = manifestFor ? (agents.find((a) => a.id === manifestFor.id) ?? manifestFor) : null;
   const usageAgent = usageFor ? (agents.find((a) => a.id === usageFor.id) ?? usageFor) : null;
-  const groups = Array.from(new Set(agents.map((a) => a.group ?? '').filter(Boolean)));
-  const allTags = Array.from(new Set(agents.flatMap((a) => a.tags ?? [])));
+  const groupCounts = new Map<string, number>();
+  for (const a of agents) {
+    const g = a.group ?? '';
+    if (g) groupCounts.set(g, (groupCounts.get(g) ?? 0) + 1);
+  }
+  const groups = [...groupCounts.keys()].sort((a, b) => (groupCounts.get(b) ?? 0) - (groupCounts.get(a) ?? 0) || a.localeCompare(b, 'zh-CN'));
+  const tagCounts = new Map<string, number>();
+  for (const a of agents) {
+    for (const t of new Set(a.tags ?? [])) {
+      if (t) tagCounts.set(t, (tagCounts.get(t) ?? 0) + 1);
+    }
+  }
+  const allTags = [...tagCounts.keys()].sort((a, b) => (tagCounts.get(b) ?? 0) - (tagCounts.get(a) ?? 0) || a.localeCompare(b, 'zh-CN'));
+  const hotGroups = groups.slice(0, HOT_FILTER_LIMIT);
+  const hotTags = allTags.slice(0, HOT_FILTER_LIMIT);
+  const shownGroups = groupFilter && !hotGroups.includes(groupFilter) ? [...hotGroups, groupFilter] : hotGroups;
+  const shownTags = tagFilter && !hotTags.includes(tagFilter) ? [...hotTags, tagFilter] : hotTags;
   const modelName = (id: string | null) => models.find((m) => m.id === id)?.name ?? '跟随默认';
   const keywordParts = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
   const visibleAgents = agents.filter((a) => {
@@ -268,6 +286,12 @@ export default function AgentsPage({ agents, models, kbs, userId, onOpen, onCrea
   });
   const hasActiveFilter = Boolean(query.trim() || groupFilter || tagFilter);
   const resetFilters = () => { setQuery(''); setGroupFilter(''); setTagFilter(''); };
+
+  function chooseFilter(kind: 'group' | 'tag', value: string) {
+    if (kind === 'group') setGroupFilter((cur) => (cur === value ? '' : value));
+    else setTagFilter((cur) => (cur === value ? '' : value));
+    setFilterModal(null);
+  }
 
   function useCoachDraft(draft: AgentCoachDraft) {
     const color = COLORS.includes(draft.color) ? draft.color : COLORS[0]!;
@@ -554,18 +578,42 @@ export default function AgentsPage({ agents, models, kbs, userId, onOpen, onCrea
             <div className="filter-group">
               <span className="filter-label">分组</span>
               <button className={`chip ${groupFilter === '' ? 'on' : ''}`} onClick={() => setGroupFilter('')}>全部</button>
-              {groups.map((g) => (
-                <button key={g} className={`chip ${groupFilter === g ? 'on' : ''}`} onClick={() => setGroupFilter(groupFilter === g ? '' : g)}>{g}</button>
+              {shownGroups.map((g) => (
+                <button
+                  key={g}
+                  className={`chip ${groupFilter === g ? 'on' : ''}`}
+                  title={`${g} · ${groupCounts.get(g) ?? 0} 个智能体`}
+                  onClick={() => setGroupFilter(groupFilter === g ? '' : g)}
+                >
+                  {g}
+                </button>
               ))}
+              {groups.length > HOT_FILTER_LIMIT && (
+                <button type="button" className="chip agent-more-chip" title="查看全部分组和词图" onClick={() => setFilterModal('group')}>
+                  更多 ({groups.length})
+                </button>
+              )}
             </div>
           )}
           {allTags.length > 0 && (
             <div className="filter-group">
               <span className="filter-label">标签</span>
               <button className={`chip ${tagFilter === '' ? 'on' : ''}`} onClick={() => setTagFilter('')}>全部</button>
-              {allTags.map((t) => (
-                <button key={t} className={`chip ${tagFilter === t ? 'on' : ''}`} onClick={() => setTagFilter(tagFilter === t ? '' : t)}>{t}</button>
+              {shownTags.map((t) => (
+                <button
+                  key={t}
+                  className={`chip ${tagFilter === t ? 'on' : ''}`}
+                  title={`${t} · ${tagCounts.get(t) ?? 0} 个智能体`}
+                  onClick={() => setTagFilter(tagFilter === t ? '' : t)}
+                >
+                  {t}
+                </button>
               ))}
+              {allTags.length > HOT_FILTER_LIMIT && (
+                <button type="button" className="chip agent-more-chip" title="查看全部标签和词图" onClick={() => setFilterModal('tag')}>
+                  更多 ({allTags.length})
+                </button>
+              )}
             </div>
           )}
         </div>
@@ -823,6 +871,72 @@ export default function AgentsPage({ agents, models, kbs, userId, onOpen, onCrea
           onToast={onToast ?? (() => { /* ignore */ })}
         />
       )}
+
+      {filterModal && (() => {
+        const kind = filterModal;
+        const items = kind === 'group' ? groups : allTags;
+        const counts = kind === 'group' ? groupCounts : tagCounts;
+        const active = kind === 'group' ? groupFilter : tagFilter;
+        const maxCount = Math.max(1, ...items.map((x) => counts.get(x) ?? 0));
+        const minCount = Math.min(...items.map((x) => counts.get(x) ?? 0));
+        const clearActive = () => {
+          if (kind === 'group') setGroupFilter('');
+          else setTagFilter('');
+          setFilterModal(null);
+        };
+        return (
+          <div className="overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) setFilterModal(null); }}>
+            <div className="sheet agent-filter-sheet">
+              <div className="sheet-head">
+                <h3>{kind === 'group' ? '全部分组' : '全部标签'}（{items.length}）</h3>
+                <p>按智能体使用热度排序；词图字号越大表示使用该{kind === 'group' ? '分组' : '标签'}的智能体越多，点击词或标签即可筛选。</p>
+              </div>
+              <div className="sheet-body">
+                <div className="agent-wordcloud" aria-label={kind === 'group' ? '分组词图' : '标签词图'}>
+                  {items.map((name, i) => {
+                    const count = counts.get(name) ?? 0;
+                    const ratio = maxCount === minCount ? 0.45 : (count - minCount) / (maxCount - minCount);
+                    const fontSize = Math.round(12 + ratio * 18);
+                    return (
+                      <button
+                        key={`wc:${name}`}
+                        type="button"
+                        className={`agent-wordcloud-item ${active === name ? 'on' : ''}`}
+                        style={{ fontSize, color: WORD_CLOUD_COLORS[i % WORD_CLOUD_COLORS.length] }}
+                        title={`${name}：${count} 个智能体`}
+                        onClick={() => chooseFilter(kind, name)}
+                      >
+                        {name}<small>{count}</small>
+                      </button>
+                    );
+                  })}
+                </div>
+                <div className="agent-filter-all">
+                  <button type="button" className={`chip ${active === '' ? 'on' : ''}`} onClick={clearActive}>全部</button>
+                  {items.map((name) => {
+                    const count = counts.get(name) ?? 0;
+                    return (
+                      <button
+                        key={`chip:${name}`}
+                        type="button"
+                        className={`chip ${active === name ? 'on' : ''}`}
+                        title={`${count} 个智能体`}
+                        onClick={() => chooseFilter(kind, name)}
+                      >
+                        {name}<span className="chip-count">{count}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+              <div className="sheet-foot">
+                <button type="button" className="btn" onClick={clearActive}>清除{kind === 'group' ? '分组' : '标签'}筛选</button>
+                <button type="button" className="btn primary" onClick={() => setFilterModal(null)}>关闭</button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 }
