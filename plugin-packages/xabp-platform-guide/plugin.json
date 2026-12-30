@@ -1,0 +1,43 @@
+{
+  "id": "xabp-platform-guide",
+  "name": "XABP 平台使用答疑",
+  "version": "1.0.0",
+  "description": "解决使用 XABP-RBAC 平台（能力共享平台/安全业务平台/业务中台）时的各种疑问：如何接入平台、业务模板与 Gradle 模块开发、SDK 对接、如何拓展第三方登录方式（businessLogin 网关 / ILoginCheckService / OIDC）、第三方应用 ZIP 包放哪个目录会自动加载启动、JavaJar/Docker/Frontend 子应用与 qiankun 微前端、网关鉴权、审计、关键操作审批、定时任务、系统参数与运维部署。内置专题指南和平台文档/手册原文，本地检索无需联网。",
+  "author": "S-BOT",
+  "icon": "X",
+  "minSbotVersion": "0.2.82",
+  "tags": ["XABP", "平台答疑", "使用手册", "接入指南", "登录拓展", "子应用", "ZIP部署", "OIDC", "qiankun", "MCP"],
+  "features": [
+    "内置 XABP 平台使用知识库：7 篇根据平台仓库代码与手册整理的专题指南 + 17 篇平台文档/《创新攻坚》手册原文（平台说明、关键操作配置、审计日志、业务中台使用指南、登录方式拓展、业务模板、MVCSH 对接、qiankun 微应用改造、定时任务、消息发送、动态策略、动态大屏、Docker 部署等）",
+    "本地 MCP 检索工具 xabp_platform_search / xabp_platform_list_docs / xabp_platform_get_doc：支持中文关键词与英文标识符检索，返回文档、章节、片段，按需读取完整章节，不依赖联网和外部模型",
+    "覆盖高频问题：如何接入平台、业务模板开发与 CI/RPM 打包部署、RBAC SDK 自动注册与身份透传、第三方拓展登录方式的三种方案（网关 businessLogin + IDLogin、自定义 ILoginCheckService + LOGIN_MODE 字典与前端分支、OIDC 客户端）、第三方应用 ZIP 包自动加载目录与 config.json 结构（JavaJar/Docker/Frontend）、前端 qiankun/iframe 接入、网关过滤链、审计 BM66、关键操作审批、定时任务、系统参数/字典、安装升级与故障排查",
+    "专门标注手册与代码不一致之处（例如离线 ZIP 目录：手册写 /opt/sdt/xabp/server/data/app/，代码实际扫描 FILE_STORE_PATH 根目录，默认 /opt/sdt/xabp/server/data/），并给出确认与排查方法",
+    "内置「XABP 平台答疑助手」智能体、xabp-platform-guide 技能和 promptScope=all 全局提示词：任何智能体在用户询问 XABP 平台使用问题时都会先查内置知识库再回答，答案附步骤、配置示例、代码与文档依据"
+  ],
+  "configGuide": "本插件无需配置：安装并启用后在对话中直接提问即可；也可以切换到「XABP 平台答疑助手」智能体专门咨询。插件自带全部知识库（专题指南 + 手册原文），通过本地 MCP 工具检索，不联网、不需要填写地址或密钥。",
+  "readme": "## XABP 平台使用答疑\n\n面向使用 XABP-RBAC 平台（也称能力共享平台、安全业务平台、业务中台）的开发、实施和运维人员：在对话里直接问平台怎么用、怎么接、怎么部署、报错怎么排查，助手会先检索内置知识库再回答。\n\n### 能回答什么（示例）\n\n- **如何接入平台**：低代码创建/拉业务模板 → 本地开发（JDK 8 + Gradle 6.7.1，DB/RBAC 环境变量）→ GitLab CI 打包 RPM → 安装与系统初装；Java SDK 自动注册与身份透传；MVCSH 老系统对接；子应用托管。\n- **如何拓展第三方登录方式**：\n  - 方案 A 网关 `businessLogin`：路由配 `metadata.businessLogin: true`，业务登录接口返回 `{code:0,msg,success:true,data:账号}`，网关 `BusinessLoginGlobalFilter` 调 RBAC `/login/inByMethod`（`IDLogin`）换取全局会话并透传 Cookie；\n  - 方案 B 自定义 `ILoginCheckService` Bean + 前端 `LOGIN_MODE` 字典与登录页分支；\n  - 方案 C 平台作为 OIDC 提供方（OIDC 客户端管理、`/oauth/authorize|token|userinfo|jwks`、`/.well-known/openid-configuration`、`key-file` 保留等）。\n- **第三方应用 ZIP 包放在哪、怎么自动拉起**：\n  - 手册写 `/opt/sdt/xabp/server/data/app/`；代码 `ChildAppInfoServiceImpl.initApp()` 实际在 RBAC 启动时扫描 `FILE_STORE_PATH`（默认 `/opt/sdt/xabp/server/data/`）根目录下的 `.zip`，导入后异步 `startApps()` 拉起 JavaJar/Docker 子应用，Frontend 解压为静态资源；\n  - ZIP 根目录必须有 `config.json` + 资源（JavaJar → 根层 `*.jar`；Docker → 根层 `*.tar`；Frontend → 含 `index.html` 的目录）；\n  - 附完整 `config.json` 字段说明与三类子应用示例、启动日志关键词、常见失败原因（重复 `title/appName`、导入后 ZIP 未移走导致重启冲突等）。\n- **业务模板开发**：目录结构、模块四段命名 `xxxx-xxxx-xxxx-xxxx`、`gradle.properties`、`build.gradle`（`jar.enabled=true`、`bootJar.enabled=false`）、`spring.factories` 自动装配、前后端本地运行、打包/发布要点。\n- **前端与微前端**：qiankun 子应用改造（public-path、生命周期、props、路由 base、UMD 打包、CORS、样式隔离）、iframe、Frontend ZIP 静态托管、`BACKEND_CACHE` 字典传 `LoginInfo`/`ThemeSetting`。\n- **运维与排障**：端口（RBAC 8083、网关 8080/8443、前端 3003）、环境变量、数据库兼容（MySQL/达梦/海量）、网关过滤器链、Token/权限、审计（`XABP-AUDIT-TYPE: BM66`、审计 SDK）、关键操作审批模板、定时任务、消息发送、动态策略/大屏、系统参数与字典、系统初装、升级与常见错误码。\n\n### 内置知识库\n\n- **专题指南（knowledge/01~07）**：平台概览与架构、快速接入与开发部署、后端 SDK 与系统对接、登录方式拓展、第三方应用 ZIP 包与子应用部署、前端接入与微前端、功能使用与运维 FAQ。\n- **手册原文（knowledge/manuals/）**：平台说明、融合建议要点、快速了解 XABP、关键操作配置使用手册、审计日志使用说明、业务中台（能力共享平台）使用指南、登录方式拓展、业务模板使用手册、如何和 MVCSH 对接、业务模板对接文档-MVCSH 篇、qiankun 微应用改造文档、关键操作授权详细设计、定时任务调度组件使用手册、消息发送工具包使用手册、动态策略详细设计、动态大屏、能力共享平台部署 Docker。\n\n### MCP 工具\n\n| 工具 | 用途 |\n| --- | --- |\n| `xabp_platform_search` | 检索知识库，返回匹配文档 ID、章节和片段 |\n| `xabp_platform_list_docs` | 列出全部专题指南与手册原文 |\n| `xabp_platform_get_doc` | 读取指定文档/章节的完整内容（可指定 `section`、`max_chars`） |\n\n### 使用方式\n\n1. 在插件市场安装 `sbot-plugin-xabp-platform-guide-1.0.0.zip`，启用插件（无需配置）。\n2. 在对话中直接提问，或选择「XABP 平台答疑助手」智能体。\n3. 如果答案涉及平台代码与手册不一致，助手会明确说明并提供确认方法；生产环境请替换示例中的默认密码、密钥与内网地址。\n",
+  "homepage": "",
+  "config": {
+    "fields": []
+  },
+  "agents": [
+    "agents/xabp-platform-guide.json"
+  ],
+  "skills": [
+    "skills/xabp-platform-guide/SKILL.md"
+  ],
+  "prompts": [
+    "prompts/guide.md"
+  ],
+  "promptScope": "all",
+  "mcp": {
+    "servers": [
+      {
+        "key": "xabp-platform-guide",
+        "type": "local",
+        "command": ["node", "{{pluginDir}}/mcp/xabp-platform-guide-mcp.mjs"],
+        "timeout": { "startup": 15000, "tool": 60000 }
+      }
+    ]
+  }
+}
