@@ -5,7 +5,6 @@ import {
   deleteServer,
   fetchServers,
   installAgentKey,
-  openSshTerminal,
   testServerConnection,
   updateServer,
   type ServerInfo,
@@ -164,19 +163,6 @@ export default function ServersPage({ onToast }: Props) {
     }
   }
 
-  async function connect() {
-    if (!form.id) {
-      onToast('先保存服务器，再打开终端');
-      return;
-    }
-    try {
-      await openSshTerminal({ serverId: form.id });
-      onToast('已打开 SSH 终端');
-    } catch (e) {
-      onToast(String((e as Error).message ?? e));
-    }
-  }
-
   function toggleEmbeddedTerminal() {
     if (!form.id) {
       onToast('先保存服务器，再打开内嵌终端');
@@ -255,7 +241,7 @@ export default function ServersPage({ onToast }: Props) {
       <div className="page-head">
         <div>
           <h2>服务器维护</h2>
-          <p>保存常用服务器和私钥；智能体会按这里的密钥非交互连接，临时登录可以用「打开 SSH 终端」。</p>
+          <p>保存常用服务器和私钥；智能体会按这里的密钥非交互连接，临时登录可以用「内嵌终端」。</p>
         </div>
         <div className="head-actions">
           <button className="btn primary" onClick={() => setForm({ ...EMPTY })}>+ 新增服务器</button>
@@ -402,14 +388,13 @@ export default function ServersPage({ onToast }: Props) {
             <button className="btn primary" disabled={busy || testing} onClick={() => void save()}>
               {busy ? '保存中…' : form.id ? '保存修改' : '保存'}
             </button>
-            <button className="btn" disabled={busy || !form.id} onClick={() => void connect()}>打开 SSH 终端</button>
             <button className="btn" disabled={busy || !form.id} onClick={toggleEmbeddedTerminal}>
               {terminalFor?.id === form.id ? '关闭内嵌终端' : '内嵌终端'}
             </button>
             <button className="btn" disabled={busy || !form.id} onClick={() => void remove()}>删除</button>
           </div>
           <p className="sub" style={{ margin: '8px 0 0' }}>
-            保存前可以先点「测试连接」验证密码/私钥；「打开 SSH 终端」会用独立终端进程直接连接；「内嵌终端」在当前页面内打开交互式终端（xterm.js + ssh2），保存了密码或私钥即可直接登录。智能体连接仍需要私钥。
+            保存前可以先点「测试连接」验证密码/私钥；「内嵌终端」在当前页面内打开交互式终端（xterm.js + ssh2），保存了密码或私钥即可直接登录。智能体连接仍需要私钥。
           </p>
         </div>
       </div>

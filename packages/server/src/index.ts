@@ -1,7 +1,7 @@
 import { serve } from '@hono/node-server';
 import { serveStatic } from '@hono/node-server/serve-static';
 import { createConnection } from 'node:net';
-import { exec, execFile, spawn, spawnSync } from 'node:child_process';
+import { execFile, spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { Readable } from 'node:stream';
 import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
@@ -225,7 +225,7 @@ import {
   slugifySkill, type SkillManifest,
 } from './skillSchema.js';
 import { generateAgentKeyPair, runSshCommand, testSshConnection } from './sshTest.js';
-import { closeTerminalSession, closeTerminalSessionsForServer, createTerminalSession, getTerminalSessionInfo, resizeTerminalSession, subscribeTerminal, writeTerminalInput } from './sshTerminal.js';
+import { closeTerminalSession, closeTerminalSessionsForServer, createTerminalSession, getTerminalRecentOutput, getTerminalSessionInfo, resizeTerminalSession, subscribeTerminal, writeTerminalInput } from './sshTerminal.js';
 import { installOffice, officeInstallState, officeNeedsRepair, officeStatus } from './office.js';
 import { downloadCloudAgent, listCloudTerminals, viewCloudTerminal } from './cloud.js';
 import { clearPackets, listPackets, netStatus, packetDetail, startCapture, stopCapture } from './network.js';
@@ -1364,58 +1364,6 @@ app.post('/api/servers/:id/agent-key', async (c) => {
   return c.json({ data: result.server });
 });
 
-/** 拉起独立的 SSH 终端进程（ssh2，不依赖 Windows 自带 ssh.exe） */
-function spawnSshTerminal(input: {
-  host: string;
-  port: number;
-  username: string;
-  keyPath: string;
-  password: string;
-  passphrase: string;
-}): void {
-  const env: NodeJS.ProcessEnv = {
-    ...process.env,
-    SSH_HOST: input.host,
-    SSH_PORT: String(input.port),
-    SSH_USER: input.username,
-    SSH_PASSWORD: input.password,
-    SSH_KEY: input.keyPath,
-    SSH_PASSPHRASE: input.passphrase,
-  };
-  // 打包后：apps/desktop/server/ssh-term.cjs（在 asar 里，外部进程不能直接执行）；
-  // 先复制到数据目录再拉起。开发时：packages/server/src/sshTerm.ts
-  const declaredDir = typeof __dirname === 'string' ? __dirname : '';
-  const bundled = declaredDir ? join(declaredDir, 'ssh-term.cjs') : '';
-  const sbotData = resolve(process.env.SBOT_DATA_DIR ?? dirname(process.env.SBOT_DB ?? './data/sbot.db'));
-  let script: string;
-  let args: string[];
-  let cwd: string;
-  if (bundled && existsSync(bundled)) {
-    script = join(sbotData, 'ssh-term.cjs');
-    try {
-      const srcSize = statSync(bundled).size;
-      const dstSize = existsSync(script) ? statSync(script).size : -1;
-      if (dstSize !== srcSize) {
-        mkdirSync(sbotData, { recursive: true });
-        writeFileSync(script, readFileSync(bundled));
-      }
-    } catch {
-      // 复制失败就直接用 asar 里的路径，至少给个机会
-      script = bundled;
-    }
-    args = [script];
-    cwd = sbotData;
-    env.ELECTRON_RUN_AS_NODE = '1';
-  } else {
-    script = join(process.cwd(), 'src', 'sshTerm.ts');
-    if (!existsSync(script)) throw new Error('找不到 ssh 终端脚本');
-    args = ['--import', 'tsx', script];
-    cwd = process.cwd();
-  }
-  const cmd = `start "" "${process.execPath}" ${args.map((a) => `"${a}"`).join(' ')}`;
-  exec(cmd, { env, cwd, windowsHide: false }, () => { /* start 返回后不关心 */ });
-}
-
 app.post('/api/ssh/test', async (c) => {
   const b = await c.req.json().catch(() => ({} as any));
   const serverId = String(b?.serverId ?? '').trim();
@@ -1453,42 +1401,6 @@ app.post('/api/ssh/test', async (c) => {
     passphrase,
   });
   return c.json({ data: result }, result.ok ? 200 : 400);
-});
-
-app.post('/api/ssh/open', async (c) => {
-  const b = await c.req.json().catch(() => ({} as any));
-  const serverId = String(b?.serverId ?? '').trim();
-  let host = String(b?.host ?? '').trim();
-  let user = String(b?.user ?? '').trim();
-  let keyPath = String(b?.keyPath ?? '').trim();
-  let port = Number(b?.port ?? 22);
-  let password = typeof b?.password === 'string' ? b.password : '';
-  let passphrase = typeof b?.passphrase === 'string' ? b.passphrase : '';
-
-  if (serverId) {
-    const saved = getServer(serverId);
-    if (!saved) return c.json({ error: '服务器不存在' }, 404);
-    const creds = getServerCredentials(serverId);
-    host = saved.host;
-    user = saved.username;
-    keyPath = saved.keyPath;
-    port = saved.port;
-    password = creds.password;
-    passphrase = creds.passphrase;
-  }
-  if (!/^[A-Za-z0-9._:-]+$/.test(host)) return c.json({ error: '主机地址不合法（只支持 IP / 域名）' }, 400);
-  if (user && !/^[A-Za-z0-9._-]+$/.test(user)) return c.json({ error: '用户名不合法' }, 400);
-  if (!Number.isInteger(port) || port < 1 || port > 65535) return c.json({ error: '端口不合法' }, 400);
-  if (keyPath && !existsSync(keyPath)) return c.json({ error: '密钥文件不存在' }, 400);
-  if (process.platform !== 'win32') return c.json({ error: '当前系统不支持自动打开终端' }, 400);
-  if (!keyPath && !password) return c.json({ error: '这台服务器还没有保存密码或私钥，先在页面里补上' }, 400);
-
-  try {
-    spawnSshTerminal({ host, port, username: user, keyPath, password, passphrase });
-    return c.json({ data: { ok: true, target: user ? `${user}@${host}` : host } });
-  } catch (e) {
-    return c.json({ error: '打开终端失败：' + String((e as Error).message ?? e) }, 500);
-  }
 });
 
 /* ---------- 服务器维护：页面内嵌 SSH 终端（xterm.js + ssh2） ---------- */
@@ -1583,6 +1495,124 @@ app.delete('/api/servers/:id/terminal/:sid', (c) => {
   if (!getTerminalSessionInfo(sid, serverId)) return c.json({ error: '终端会话不存在或已关闭' }, 404);
   closeTerminalSession(sid, '用户关闭终端');
   return c.json({ data: { ok: true } });
+});
+
+/* ---------- 内嵌终端 AI 指令：自然语言 → 生成命令预览 → 用户确认后执行 ---------- */
+
+type TerminalAiRisk = 'low' | 'medium' | 'high';
+interface TerminalAiPlan {
+  command: string;
+  explanation: string;
+  riskLevel: TerminalAiRisk;
+  warning?: string;
+}
+
+const TERMINAL_AI_SYSTEM_PROMPT = [
+  '你是 S-BOT 的远程服务器终端操作助手。根据用户用自然语言提出的需求，以及最近一段终端输出，生成一条可以直接写入交互式终端的 shell 命令。',
+  '只输出一个 JSON 对象（不要 markdown 代码块、不要任何额外文字），格式：',
+  '{"command":"要执行的命令","explanation":"一句话说明这条命令做什么","riskLevel":"low|medium|high","warning":"可选风险提示"}',
+  '要求：',
+  '1. command 只写一条命令；确实需要连续多个步骤时用 && 连接，或写成非交互式命令序列；不要使用会进入全屏或等待输入的交互命令（如 vim、nano、top、less、more、man、交互式 passwd、需要确认的 apt/yum 交互），必要时使用 -y、--no-pager 等非交互参数。',
+  '2. 只读查询（ls/cat/tail/head/df/du/ps/systemctl status/journalctl/docker ps 等）标记 low；修改文件/配置、启动停止或重启服务、安装卸载软件、kill 进程等标记 medium；删除或覆盖大量文件、磁盘分区、用户权限、防火墙、网络、关机重启等危险操作标记 high。',
+  '3. 不确定目标路径、服务名或环境时不要猜：command 返回空字符串，在 explanation 中说明需要用户补充什么信息。',
+  '4. 不要编造不存在的路径或命令；不要输出任何密码或密钥，也不要把用户提到的密码/Token 写进命令。',
+  '5. 结合最近终端输出理解上下文（例如用户说“继续”“看下这个报错”时参考最近输出）；不要在回复中复述最近输出里的敏感信息。',
+  '6. explanation 和 warning 使用中文。',
+].join('\n');
+
+function redactTerminalContextForModel(text: string): string {
+  return String(text ?? '')
+    .replace(/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g, '[私钥内容已脱敏]')
+    .replace(/((?:password|passwd|pwd|token|secret|api[_-]?key|authorization)\s*[:=]\s*)\S+/gi, '$1***')
+    .replace(/(Bearer\s+)[A-Za-z0-9._~+/=-]+/gi, '$1***')
+    .replace(/([a-z][a-z0-9+.-]*:\/\/)([^/\s:@]+):([^/\s@]+)@/gi, '$1***:***@')
+    .replace(/((?:密码|口令)\s*[:：=]\s*)\S+/g, '$1***');
+}
+
+function normalizeTerminalRisk(value: unknown): TerminalAiRisk {
+  const v = String(value ?? '').trim().toLowerCase();
+  if (v === 'high' || v === '高' || v === '高风险') return 'high';
+  if (v === 'medium' || v === '中' || v === '中风险') return 'medium';
+  return 'low';
+}
+
+function ruleRiskOfTerminalCommand(command: string): TerminalAiRisk {
+  const s = String(command ?? '');
+  if (!s.trim()) return 'low';
+  // 高危：递归删除、磁盘/分区、关机重启、用户/权限/防火墙/关键配置覆盖等
+  if (/(^|[;&|]\s*)(?:sudo\s+)?(?:rm\s+-[^\s]*[rRfF]|rm\s+-[rR]\s+-[fF]|rm\s+-[fF]\s+-[rR]|shutdown|reboot|poweroff|halt|init\s+[06]|mkfs(?:\.[a-z0-9]+)?|fdisk|parted|wipefs|dd\s+|userdel|groupdel|visudo|iptables\s+-F|nft\s+flush|ufw\s+disable|crontab\s+-r)\b/i.test(s)) return 'high';
+  if (/(^|[;&|]\s*)(?:sudo\s+)?(?:chmod\s+-R\s+[0-7]*7|chown\s+-R\s+root|>\s*\/(?:etc|boot|usr|bin|sbin|lib|dev|var\/lib)\/)/i.test(s)) return 'high';
+  // 中危：修改文件、服务启停、安装卸载、kill、重定向写入等（排除 >/dev/null 和 2>&1）
+  if (/(^|[;&|]\s*)(?:sudo\s+)?(?:mv|cp|rm|chmod|chown|tee|truncate|kill|pkill|killall)\b/i.test(s)) return 'medium';
+  if (/(^|[;&|]\s*)(?:sudo\s+)?(?:systemctl\s+(?:restart|stop|start|reload|enable|disable|mask)|service\s+\S+\s+(?:restart|stop|start|reload)|docker\s+(?:rm|rmi|stop|restart|kill|compose\s+(?:down|up|restart))|kubectl\s+(?:delete|apply|scale|rollout|drain|cordon)|apt(?:-get)?\s+(?:install|remove|purge|upgrade|dist-upgrade)|yum\s+(?:install|remove|update|upgrade)|dnf\s+(?:install|remove|update|upgrade)|pip\s+install|npm\s+install)\b/i.test(s)) return 'medium';
+  if (/(^|[^0-9&])>>?\s*(?!\/dev\/null\b|&)/.test(s)) return 'medium';
+  if (/(?:curl|wget)\b[^\n|]*\|\s*(?:ba)?sh\b/i.test(s)) return 'medium';
+  if (/sed\s+-i\b/i.test(s)) return 'medium';
+  return 'low';
+}
+
+function maxTerminalRisk(a: TerminalAiRisk, b: TerminalAiRisk): TerminalAiRisk {
+  const order: Record<TerminalAiRisk, number> = { low: 0, medium: 1, high: 2 };
+  return order[a] >= order[b] ? a : b;
+}
+
+function parseTerminalAiPlan(raw: string): TerminalAiPlan | null {
+  let text = String(raw ?? '').trim();
+  const fence = text.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  if (fence?.[1]) text = fence[1].trim();
+  const start = text.indexOf('{');
+  const end = text.lastIndexOf('}');
+  if (start < 0 || end <= start) return null;
+  let obj: any;
+  try {
+    obj = JSON.parse(text.slice(start, end + 1));
+  } catch {
+    return null;
+  }
+  const command = String(obj?.command ?? '').trim().replace(/^\$\s+/, '').slice(0, 4000);
+  const explanation = String(obj?.explanation ?? '').trim().slice(0, 500);
+  const warning = String(obj?.warning ?? '').trim().slice(0, 300);
+  const modelRisk = normalizeTerminalRisk(obj?.riskLevel ?? obj?.risk);
+  const riskLevel = maxTerminalRisk(modelRisk, ruleRiskOfTerminalCommand(command));
+  return {
+    command,
+    explanation,
+    riskLevel,
+    ...(warning ? { warning } : {}),
+  };
+}
+
+app.post('/api/servers/:id/terminal/:sid/ai-command', async (c) => {
+  const serverId = c.req.param('id');
+  const sid = c.req.param('sid');
+  const info = getTerminalSessionInfo(sid, serverId);
+  if (!info) return c.json({ error: '终端会话不存在或已关闭，请先重新打开终端' }, 404);
+  const b = await c.req.json().catch(() => ({} as any));
+  const instruction = String(b?.instruction ?? '').trim().slice(0, 2000);
+  if (!instruction) return c.json({ error: '请输入要执行的指令' }, 400);
+  const recent = redactTerminalContextForModel(getTerminalRecentOutput(sid, 12000));
+  try {
+    const raw = await coachReply(
+      TERMINAL_AI_SYSTEM_PROMPT,
+      [{
+        role: 'user',
+        content: [
+          `目标服务器：${info.username}@${info.host}:${info.port}`,
+          `最近终端输出（已脱敏并截断，仅作上下文参考）：`,
+          recent || '（暂无输出）',
+          '',
+          `用户指令：${instruction}`,
+        ].join('\n'),
+      }],
+      { temperature: 0.1, maxTokens: 800 },
+    );
+    const plan = parseTerminalAiPlan(raw);
+    if (!plan) return c.json({ error: '模型返回的内容不是合法的命令格式，请重试或换一种说法' }, 502);
+    if (!plan.command) return c.json({ error: plan.explanation || '模型没有生成可执行的命令，请补充更明确的目标（路径、服务名等）' }, 422);
+    return c.json({ data: plan });
+  } catch (e) {
+    return c.json({ error: String((e as Error)?.message ?? e) }, 502);
+  }
 });
 
 app.post('/api/opencode/install', async (c) => {

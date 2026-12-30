@@ -33,6 +33,9 @@ interface TerminalSession {
   /** SSE 连接建立前先缓存少量输出，避免错过登录提示符 */
   pending: Buffer[];
   pendingBytes: number;
+  /** 最近输出环形缓存（供 AI 指令生成上下文） */
+  recentChunks: Buffer[];
+  recentBytes: number;
   closed: boolean;
   createdAt: number;
   lastActiveAt: number;
@@ -41,6 +44,7 @@ interface TerminalSession {
 const MAX_SESSIONS = 8;
 const MAX_SESSIONS_PER_SERVER = 2;
 const MAX_PENDING_BYTES = 512 * 1024;
+const MAX_RECENT_BYTES = 48 * 1024;
 const IDLE_TIMEOUT_MS = 60 * 60 * 1000;
 const sessions = new Map<string, TerminalSession>();
 let cleanupTimer: NodeJS.Timeout | null = null;
@@ -73,6 +77,8 @@ function finalizeSession(s: TerminalSession, reason: string, closeTransport: boo
   s.dataListeners.clear();
   s.pending = [];
   s.pendingBytes = 0;
+  s.recentChunks = [];
+  s.recentBytes = 0;
   for (const fn of closes) {
     try { fn(reason); } catch { /* ignore */ }
   }
@@ -88,6 +94,12 @@ function finalizeSession(s: TerminalSession, reason: string, closeTransport: boo
 function broadcastData(s: TerminalSession, chunk: Buffer): void {
   if (!chunk.length || s.closed) return;
   s.lastActiveAt = Date.now();
+  s.recentChunks.push(chunk);
+  s.recentBytes += chunk.length;
+  while (s.recentBytes > MAX_RECENT_BYTES && s.recentChunks.length > 1) {
+    const removed = s.recentChunks.shift()!;
+    s.recentBytes -= removed.length;
+  }
   if (s.dataListeners.size > 0) {
     for (const fn of [...s.dataListeners]) {
       try { fn(chunk); } catch { /* ignore */ }
@@ -173,6 +185,8 @@ export function createTerminalSession(serverId: string, colsInput: unknown, rows
             closeListeners: new Set(),
             pending: [],
             pendingBytes: 0,
+            recentChunks: [],
+            recentBytes: 0,
             closed: false,
             createdAt: now,
             lastActiveAt: now,
@@ -262,6 +276,20 @@ export function subscribeTerminal(
     s.dataListeners.delete(onData);
     s.closeListeners.delete(onClose);
   };
+}
+
+/** 读取终端最近输出（已去除 ANSI 控制序列），供 AI 生成命令作为上下文 */
+export function getTerminalRecentOutput(sessionId: string, maxChars = 12000): string {
+  const s = sessions.get(sessionId);
+  if (!s || !s.recentChunks.length) return '';
+  let text = Buffer.concat(s.recentChunks).toString('utf8');
+  // 去掉 ANSI CSI / OSC 序列与退格、响铃等控制字符，保留换行与 Tab
+  text = text
+    .replace(/\u001b\][^\u0007]*(?:\u0007|\u001b\\)/g, '')
+    .replace(/\u001b\[[0-?]*[ -/]*[@-~]/g, '')
+    .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '')
+    .replace(/\r\n?/g, '\n');
+  return text.length > maxChars ? text.slice(-maxChars) : text;
 }
 
 export function writeTerminalInput(sessionId: string, data: string | Buffer): boolean {

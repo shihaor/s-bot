@@ -3724,21 +3724,6 @@ export async function testServerConnection(input: {
   return body.data ?? { ok: false, error: '连接失败' };
 }
 
-export async function openSshTerminal(input: {
-  serverId?: string;
-  host?: string;
-  port?: number;
-  user?: string;
-  keyPath?: string;
-}): Promise<void> {  const res = await apiFetch('/api/ssh/open', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(input),
-  });
-  const body = (await res.json().catch(() => ({}))) as { error?: string };
-  if (!res.ok) throw new Error(body.error || '打开终端失败');
-}
-
 /* ---------- 服务器维护 ---------- */
 
 export interface ServerInfo {
@@ -3841,6 +3826,13 @@ export type ServerTerminalEvent =
   | { type: 'close'; reason: string }
   | { type: 'error'; message: string };
 
+export interface ServerTerminalAiPlan {
+  command: string;
+  explanation: string;
+  riskLevel: 'low' | 'medium' | 'high';
+  warning?: string;
+}
+
 export async function openServerTerminal(serverId: string, cols: number, rows: number): Promise<ServerTerminalSession> {
   const res = await apiFetch(`/api/servers/${encodeURIComponent(serverId)}/terminal`, {
     method: 'POST',
@@ -3933,6 +3925,20 @@ export async function streamServerTerminal(
   const tail = buf.trim();
   if (tail) dispatch(tail);
   if (!closed) onEvent({ type: 'close', reason: '终端连接已结束' });
+}
+
+export async function generateServerTerminalCommand(serverId: string, sessionId: string, instruction: string): Promise<ServerTerminalAiPlan> {
+  const res = await apiFetch(
+    `/api/servers/${encodeURIComponent(serverId)}/terminal/${encodeURIComponent(sessionId)}/ai-command`,
+    {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ instruction }),
+    },
+  );
+  const body = (await res.json().catch(() => ({}))) as { data?: ServerTerminalAiPlan; error?: string };
+  if (!res.ok || !body.data) throw new Error(body.error || `生成命令失败（${res.status}）`);
+  return body.data;
 }
 
 /* ---------- Office 工具 ---------- */

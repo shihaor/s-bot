@@ -169,20 +169,6 @@ await esbuild.build({
   logLevel: 'info',
 });
 
-console.log('[prepare] bundle ssh terminal');
-await esbuild.build({
-  entryPoints: [path.join(repo, 'packages/server/src/sshTerm.ts')],
-  bundle: true,
-  platform: 'node',
-  format: 'cjs',
-  target: 'node22',
-  outfile: path.join(desktop, 'server/ssh-term.cjs'),
-  // ssh2 / cpu-features 的原生 .node 是可选加速，缺失时 ssh2 会回退到纯 JS；
-  // 打包时不要尝试把这些 .node 打进单文件 bundle
-  external: ['node:*', 'cpu-features', '*.node'],
-  logLevel: 'info',
-});
-
 /** 递归复制目录：Node 的 cpSync 在 Windows 上拷大量前端产物时会静默崩溃，这里手动拷 */
 function copyDir(src, dst) {
   mkdirSync(dst, { recursive: true });
