@@ -40,6 +40,7 @@ import {
   testSeafileConnection,
   triggerSeafileSync,
   unlockSeafileFiles,
+  dismissSeafileLockedFiles,
   type SeafileMapping,
   type TlsException,
   type SeafileRepoInfo,
@@ -185,6 +186,7 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
   const [sfUnlockBusy, setSfUnlockBusy] = useState(false);
   const [sfUnlockResults, setSfUnlockResults] = useState<SeafileUnlockResult[]>([]);
   const [sfUnlockError, setSfUnlockError] = useState('');
+  const [sfDismissBusy, setSfDismissBusy] = useState(false);
   const [importables, setImportables] = useState<ImportableModel[]>([]);
   const [importOpen, setImportOpen] = useState(false);
   const [importPicked, setImportPicked] = useState<Set<string>>(new Set());
@@ -1107,6 +1109,33 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
     } finally {
       setSfUnlockBusy(false);
     }
+  }
+
+  async function dismissSfLocked(keys: string[]) {
+    if (!keys.length || sfDismissBusy) return;
+    setSfDismissBusy(true);
+    try {
+      const r = await dismissSeafileLockedFiles(keys);
+      setSfStatus(r.status);
+      setSfUnlockKeys((prev) => prev.filter((k) => !keys.includes(k)));
+      onToast(r.removed > 0 ? `已从待解除密码列表删除 ${r.removed} 个文件，不会解密上传` : '待解除密码列表已更新');
+    } catch (e) {
+      onToast(String((e as Error)?.message ?? e));
+      void loadSfStatus();
+    } finally {
+      setSfDismissBusy(false);
+    }
+  }
+
+  function requestDismissSfLocked(keys: string[], label?: string) {
+    if (!keys.length) return;
+    const target = label ? `「${label}」` : `${keys.length} 个文件`;
+    onConfirm({
+      title: '删除待解除密码文件',
+      message: `从待解除密码列表删除${target}？删除后不会解除密码，也不会解密上传到 RAGFlow，Seafile 中的原文件不会被修改。文件内容未变化时后续同步不再提示；文件更新后会重新检测。`,
+      danger: true,
+      onConfirm: () => { void dismissSfLocked(keys); },
+    });
   }
 
   function saveSeafileSettings() {
@@ -2223,7 +2252,7 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
             <div className="sf-locked-head">
               <b>待解除密码 {sfStatus.lockedFiles!.length} 个</b>
               <span className="sub" style={{ margin: 0 }}>
-                这些文件带打开密码，RAGFlow 无法解析。输入密码后 S-BOT 会解密副本并上传（不修改 Seafile 原文件，密码不保存）。
+                这些文件带打开密码，RAGFlow 无法解析。输入密码后 S-BOT 会解密副本并上传（不修改 Seafile 原文件，密码不保存）；不想上传的文件可点「删除」从列表移除，不会解密上传。
               </span>
               <button
                 className="btn primary"
@@ -2243,7 +2272,17 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
                       {f.lastUnlockError ? ` · 上次失败：${f.lastUnlockError}` : ''}
                     </span>
                   </div>
-                  <button className="btn" onClick={() => openSfUnlock([f.key])}>解除密码</button>
+                  <div className="sf-locked-actions">
+                    <button className="btn" disabled={sfDismissBusy} onClick={() => openSfUnlock([f.key])}>解除密码</button>
+                    <button
+                      className="btn danger"
+                      disabled={sfDismissBusy}
+                      title="从待解除密码列表删除，不解除密码也不上传该文件"
+                      onClick={() => requestDismissSfLocked([f.key], `${f.repoName}${f.path}`)}
+                    >
+                      删除
+                    </button>
+                  </div>
                 </div>
               ))}
             </div>

@@ -3723,6 +3723,8 @@ html { transition: background-color 0.16s ease, color 0.16s ease; }
 .sf-locked-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .sf-locked-main b { font-size: 12px; font-weight: 500; color: var(--text-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sf-locked-main .sub { white-space: normal; word-break: break-word; }
+.sf-locked-actions { display: flex; align-items: center; gap: 6px; flex: none; }
+.sf-locked-actions .btn { width: auto; }
 .sf-unlock-sheet { width: 680px; max-width: calc(100vw - 40px); }
 .sf-unlock-field { display: flex; flex-direction: column; gap: 6px; font-size: 12px; color: var(--text-dim); }
 .sf-unlock-files { margin-top: 12px; border: 1px solid var(--border-soft); border-radius: 10px; overflow: hidden; }

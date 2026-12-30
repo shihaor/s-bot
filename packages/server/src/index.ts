@@ -248,7 +248,7 @@ import {
   startMattermostAuth,
 } from './mattermostAuth.js';
 import { forwardSbotMessageToMattermost, linkedMattermostChannelId, mattermostBridgeStatus, mattermostHumanId, openMattermostDmForUser, refreshMattermostBridge, startMattermostBridge } from './mattermostBridge.js';
-import { getSeafileStatus, refreshSeafileSync, seafileReposForUi, startSeafileSync, testSeafileConnection, triggerSeafileSync, unlockSeafileFiles } from './seafileSync.js';
+import { dismissSeafileLockedFiles, getSeafileStatus, refreshSeafileSync, seafileReposForUi, startSeafileSync, testSeafileConnection, triggerSeafileSync, unlockSeafileFiles } from './seafileSync.js';
 import { cancelScheduledJob, createScheduledJob, listScheduledJobs, parseScheduleTime, startScheduler } from './scheduler.js';
 import { detectHomeActionKind, parseMattermostSendText, type HomeActionKind } from './homeActionIntent.js';
 import { broadcast, bus } from './events.js';
@@ -1528,6 +1528,18 @@ app.post('/api/seafile/unlock', async (c) => {
     return c.json({ data: { results, status: getSeafileStatus() } });
   } catch (e) {
     return c.json({ error: String((e as Error)?.message ?? e), data: { results: [], status: getSeafileStatus() } }, 400);
+  }
+});
+app.post('/api/seafile/locked/delete', async (c) => {
+  const b = await c.req.json().catch(() => ({} as any));
+  const keys = Array.isArray(b?.keys)
+    ? (b.keys as unknown[]).map((k) => String(k ?? '').trim()).filter(Boolean)
+    : typeof b?.key === 'string' && b.key.trim() ? [b.key.trim()] : [];
+  if (!keys.length) return c.json({ error: '请选择要删除的文件', data: { removed: 0, keys: [], status: getSeafileStatus() } }, 400);
+  try {
+    return c.json({ data: dismissSeafileLockedFiles(keys) });
+  } catch (e) {
+    return c.json({ error: String((e as Error)?.message ?? e), data: { removed: 0, keys: [], status: getSeafileStatus() } }, 400);
   }
 });
 

@@ -139,18 +139,32 @@ interface PendingDelete {
   addedAt: number;
 }
 
+/** 用户从「待解除密码」列表手动删除的加密文件：记录当时指纹，文件未变化时后续同步不再重新加入列表 */
+interface IgnoredFile {
+  key: string;
+  mappingId: string;
+  repoId: string;
+  path: string;
+  seafileId: string;
+  size: number;
+  mtime: number;
+  ignoredAt: number;
+}
+
 interface SyncState {
   version: 1;
   files: Record<string, FileRecord>;
   hashIndex: Record<string, HashDoc>;
   managedDocs: Record<string, ManagedDoc>;
   pendingDeletes: PendingDelete[];
+  /** 用户从待解除密码列表删除的文件（不做解密/上传）；文件更新后自动移出忽略并重新检测 */
+  ignored?: Record<string, IgnoredFile>;
   lastRun?: SyncSummary;
   lastReconcileAt?: number;
 }
 
 function emptyState(): SyncState {
-  return { version: 1, files: {}, hashIndex: {}, managedDocs: {}, pendingDeletes: [] };
+  return { version: 1, files: {}, hashIndex: {}, managedDocs: {}, pendingDeletes: [], ignored: {} };
 }
 
 function loadState(): SyncState {
@@ -164,6 +178,7 @@ function loadState(): SyncState {
         hashIndex: raw.hashIndex && typeof raw.hashIndex === 'object' ? raw.hashIndex : {},
         managedDocs: raw.managedDocs && typeof raw.managedDocs === 'object' ? raw.managedDocs : {},
         pendingDeletes: Array.isArray(raw.pendingDeletes) ? raw.pendingDeletes : [],
+        ignored: raw.ignored && typeof raw.ignored === 'object' ? raw.ignored : {},
         lastRun: raw.lastRun,
         lastReconcileAt: raw.lastReconcileAt,
       };
@@ -1193,6 +1208,13 @@ async function executeSync(reason: string): Promise<SyncSummary> {
       log('info', `来源已删除或映射变化：${rec.repoName}${rec.path}`);
       await detachFileRecord(ctx, key, true);
     }
+    // 清理已从待解除列表删除、但来源文件已删除/映射已变化的忽略记录
+    for (const key of Object.keys(state.ignored ?? {})) {
+      const ig = state.ignored![key];
+      const current = scannedByKey.get(key);
+      const sameTarget = current && current.scan.mapping.id === ig.mappingId && current.scan.repoId === ig.repoId;
+      if (!sameTarget) delete state.ignored![key];
+    }
     await retryPendingDeletes(ctx);
     persistState();
 
@@ -1202,6 +1224,14 @@ async function executeSync(reason: string): Promise<SyncSummary> {
       for (const file of scan.files) {
         const key = `${scan.mapping.id}:${file.path}`;
         let rec = state.files[key];
+
+        // 用户已从待解除密码列表删除：文件未变化则跳过（不解密/不上传）；文件更新后重新检测
+        const ignored = state.ignored?.[key];
+        if (ignored) {
+          const sameIgnoredFile = ignored.seafileId === file.id && ignored.mtime === file.mtime && ignored.size === file.size;
+          if (sameIgnoredFile) continue;
+          delete state.ignored![key];
+        }
 
         // 状态库丢失恢复：无记录时尝试按 RAGFlow 文档名对齐
         if (!rec) {
@@ -1504,6 +1534,45 @@ export function getSeafileStatus(): SeafileStatusData {
     error: state.lastRun?.errors?.slice(-1)[0],
     missing,
   };
+}
+
+export interface SeafileDismissResult {
+  removed: number;
+  keys: string[];
+  status: SeafileStatusData;
+}
+
+/**
+ * 从「待解除密码」列表删除一个或多个加密文件：不解密、不上传 RAGFlow，也不修改 Seafile 原文件。
+ * 会记住文件指纹（seafileId/mtime/size），后续同步遇到同一未变化文件时跳过、不再提示；
+ * 若该路径文件后续被更新（指纹变化），会重新检测。
+ */
+export function dismissSeafileLockedFiles(keys: string[]): SeafileDismissResult {
+  const uniqueKeys = [...new Set((Array.isArray(keys) ? keys : []).map((k) => String(k ?? '').trim()).filter(Boolean))];
+  if (!uniqueKeys.length) throw new Error('请选择要删除的文件');
+  if (running) throw new Error('同步正在进行中，请等待本轮同步结束后再删除');
+  if (lockHeldByLiveProcess()) throw new Error('同步正在进行中，请等待本轮同步结束后再删除');
+  const removed: string[] = [];
+  for (const key of uniqueKeys) {
+    const rec = state.files[key];
+    if (!rec || rec.status !== 'locked') continue;
+    delete state.files[key];
+    if (!state.ignored) state.ignored = {};
+    state.ignored[key] = {
+      key,
+      mappingId: rec.mappingId,
+      repoId: rec.repoId,
+      path: rec.path,
+      seafileId: rec.seafileId,
+      size: rec.size,
+      mtime: rec.mtime,
+      ignoredAt: Date.now(),
+    };
+    removed.push(key);
+    log('info', `已从待解除密码列表删除（不解密、不上传）：${rec.repoName}${rec.path}`, { key });
+  }
+  if (removed.length) persistState();
+  return { removed: removed.length, keys: removed, status: getSeafileStatus() };
 }
 
 /**

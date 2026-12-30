@@ -4344,6 +4344,21 @@ export async function unlockSeafileFiles(keys: string[], password: string): Prom
   return body.data;
 }
 
+/** 从待解除密码列表删除文件（不解密、不上传；文件未变化时后续同步不再提示） */
+export async function dismissSeafileLockedFiles(keys: string[]): Promise<{ removed: number; keys: string[]; status: SeafileStatusData }> {
+  const res = await apiFetch('/api/seafile/locked/delete', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ keys }),
+  });
+  const body = (await res.json().catch(() => ({}))) as {
+    data?: { removed: number; keys: string[]; status: SeafileStatusData };
+    error?: string;
+  };
+  if (!res.ok || !body.data) throw new Error(body.error ?? `删除失败（${res.status}）`);
+  return body.data;
+}
+
 export interface RagflowChunk {
   id: string;
   content: string;
