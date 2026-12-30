@@ -725,7 +725,9 @@ export function GitLabPage({
                           <button className="btn" onClick={() => onOpenConversation(String(active.meta?.taskConversationId))}>打开任务会话</button>
                         ) : null}
                       </div>
-                      <pre className="gl-body gl-notice-body">{stripSharedAgentMarker(active.body) || '（公告没有正文）'}</pre>
+                      <div className="gl-markdown gl-notice-body">
+                        <Markdown text={stripSharedAgentMarker(active.body) || '（公告没有正文）'} />
+                      </div>
                     </>
                   )
                 ) : active.kind === 'ai-review' ? (
@@ -782,7 +784,9 @@ export function GitLabPage({
                   </div>
                 </>
               ) : (
-                <pre className="gl-body">{active.body || '（没有正文）'}</pre>
+                <div className="gl-markdown">
+                  <Markdown text={active.body || '（没有正文）'} onFileRef={(f, l) => openFileRef(f, l, active.projectId)} />
+                </div>
               )}
               </>
             )}
@@ -1143,13 +1147,13 @@ function SharedPluginCard({ payload }: { payload: SharedPluginNoticePayload }) {
       {payload.configGuide ? (
         <div className="gl-sa-prompt-wrap">
           <div className="gl-sa-section-title">配置方式</div>
-          <pre className="gl-sa-prompt">{payload.configGuide}</pre>
+          <div className="gl-markdown gl-sa-md"><Markdown text={payload.configGuide} /></div>
         </div>
       ) : null}
       {payload.readme ? (
         <div className="gl-sa-prompt-wrap">
           <div className="gl-sa-section-title">插件详情</div>
-          <pre className="gl-sa-prompt">{payload.readme}</pre>
+          <div className="gl-markdown gl-sa-md"><Markdown text={payload.readme} /></div>
         </div>
       ) : null}
     </div>
@@ -1240,7 +1244,7 @@ function SharedAgentCard({ payload }: { payload: SharedAgentNoticePayload }) {
       {agent.systemPrompt ? (
         <div className="gl-sa-prompt-wrap">
           <div className="gl-sa-section-title">系统提示词（节选）</div>
-          <pre className="gl-sa-prompt">{agent.systemPrompt}</pre>
+          <div className="gl-markdown gl-sa-md"><Markdown text={agent.systemPrompt} /></div>
         </div>
       ) : null}
     </div>

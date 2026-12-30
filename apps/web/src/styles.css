@@ -3477,6 +3477,10 @@ html { transition: background-color 0.16s ease, color 0.16s ease; }
 
 /* GitLab MR 审查报告：Markdown 预览 */
 .gl-markdown.gl-review-md { border-top: 0; padding-top: 0; max-height: none; overflow: visible; }
+.gl-markdown.gl-sa-md { border-top: 0; padding: 9px 10px; max-height: 240px; background: rgba(9,14,23,.72); border: 1px solid var(--border-soft); border-radius: 9px; font-family: inherit; white-space: normal; }
+.gl-markdown.gl-sa-md p:first-child { margin-top: 0; }
+.gl-markdown.gl-sa-md p:last-child { margin-bottom: 0; }
+[data-theme="light"] .gl-markdown.gl-sa-md { background: #f6f8fc; }
 .gl-review-md h1 { font-size: 15px; }
 .gl-review-md h2 { font-size: 14px; margin-top: 14px; }
 .gl-review-md h3 { font-size: 13px; margin-top: 12px; }
