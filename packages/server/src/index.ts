@@ -250,6 +250,7 @@ import {
 import { forwardSbotMessageToMattermost, linkedMattermostChannelId, mattermostBridgeStatus, mattermostHumanId, openMattermostDmForUser, refreshMattermostBridge, startMattermostBridge } from './mattermostBridge.js';
 import { getSeafileStatus, refreshSeafileSync, seafileReposForUi, startSeafileSync, testSeafileConnection, triggerSeafileSync } from './seafileSync.js';
 import { cancelScheduledJob, createScheduledJob, listScheduledJobs, parseScheduleTime, startScheduler } from './scheduler.js';
+import { detectHomeActionKind, parseMattermostSendText, type HomeActionKind } from './homeActionIntent.js';
 import { broadcast, bus } from './events.js';
 import { generateWorkflow, validateWorkflow } from './workflow.js';
 import { resolveWorkflowApproval, runWorkflow } from './workflowRunner.js';
@@ -5583,12 +5584,13 @@ const TASK_CHAIN_PROMPT = `你是 S-BOT 的工作助手兼陪伴伙伴。先判�
 - 每次闲聊都给出 2–3 个贴合上下文和用户状态的后续可点击气泡 suggestions（每条 16 字以内，偏陪伴和话题延展，例如「最近有点焦虑」「聊聊今天的小确幸」「今天适合做什么」「陪我放松一下」）；不适合给建议时返回空数组。
 
 【B. 工作任务】用户需要排查、实现、整理、分析、写文档、推进某个任务等 → kind="chain"，只负责把需求拆解成 1-5 个有先后顺序的任务（不要在这里选智能体，后续会由指派专家匹配）。
+- 涉及监控、巡检、定时/周期执行、条件触发、异常告警的请求都属于工作任务 kind="chain"（例如「在本地监控某服务器上的某服务是否正常，不正常时通知到 Mattermost 某频道」「每天检查服务并在异常时通知到频道」）：拆解为可执行步骤（确认监控目标与判断方式、编写/配置本地定时监控脚本或计划任务、异常时调用 Mattermost 工具发送到指定频道、验证通知链路），不要输出 workbench，也不要输出 mattermost.send。
 - 每个步骤必须写清楚 need：这一步需要什么能力/岗位（10 字内，例如“内网运维”“数据库排查”“前端开发”“后端接口”“测试验证”“文档整理”“浏览器巡检”）。
 - 简单需求 1-2 步即可，复杂需求 3-5 步，不要过度拆分。
 - 每个步骤都要具体可执行：title 不超过 20 字；description 写清楚目标、关键动作和验收标准，不超过 200 字。
 - priority 只能是 high / mid / low。
 
-【C. 工作台配置】用户明确要配置 S-BOT 主题/配色、RAGFlow/知识库、服务器/SSH、Mattermost、模型服务、Seafile 同步、GitLab、JMeter、浏览器工具或 Office 工具，或者要**通过 Mattermost 给某人发消息/传话** → kind="workbench"，actionId 只能是 "theme.configure" / "ragflow.configure" / "server.connect" / "mattermost.configure" / "mattermost.send" / "model.configure" / "seafile.configure" / "gitlab.configure" / "jmeter.configure" / "browser.configure" / "office.configure"，reply 用一句话说明会打开对应的配置卡片。其他任务或闲聊不要输出 workbench。
+【C. 工作台配置】用户明确要配置 S-BOT 主题/配色、RAGFlow/知识库、服务器/SSH、Mattermost、模型服务、Seafile 同步、GitLab、JMeter、浏览器工具或 Office 工具，或者要**立即给某个具体的人一次性发一条 Mattermost 私信/传话**（例如「给张三发消息：明天开会」，已明确收件人且不涉及监控/定时/频道通知）→ kind="workbench"，actionId 只能是 "theme.configure" / "ragflow.configure" / "server.connect" / "mattermost.configure" / "mattermost.send" / "model.configure" / "seafile.configure" / "gitlab.configure" / "jmeter.configure" / "browser.configure" / "office.configure"，reply 用一句话说明会打开对应的配置卡片。注意：发到 Mattermost 频道/群（包括只给频道 ID 或「xxx 频道」）、定时/周期发送、监控是否正常、异常/条件告警（例如「监控服务是否正常，不正常时通知到某频道」「每天给频道发消息」）都不是工作台 mattermost.send，必须走 kind="chain" 交给智能体执行；拿不准时用 kind="chain"，不要输出 workbench。其他任务或闲聊不要输出 workbench。
 
 用户称呼：{USER}
 当前时间：{TIME}
@@ -6418,19 +6420,6 @@ app.post('/api/home-greeting', async (c) => {
 });
 
 /* ---------- 首页工作台：交互式配置（主题 / RAGFlow / 服务器连接） ---------- */
-type HomeActionKind =
-  | 'theme.configure'
-  | 'ragflow.configure'
-  | 'server.connect'
-  | 'mattermost.configure'
-  | 'mattermost.send'
-  | 'model.configure'
-  | 'seafile.configure'
-  | 'gitlab.configure'
-  | 'jmeter.configure'
-  | 'browser.configure'
-  | 'office.configure';
-
 interface HomeActionFieldView {
   key: string;
   label: string;
@@ -6723,45 +6712,6 @@ function homeActionView(session: HomeActionSession): Record<string, unknown> {
   };
 }
 
-function parseMattermostSendText(text: string): { recipient: string; message: string } | null {
-  const t = String(text ?? '').trim();
-  if (!t) return null;
-  if (!/(发(?:个|送)?(?:消息|私信|私聊)|传话|带句话|捎句话|说一声|留言|通知|告诉|私聊)/.test(t)) return null;
-  const ascii = t.match(/(?:给|向|帮我和|帮我给|帮我联系|联系|通知|私聊|告诉)\s*@?([A-Za-z0-9_.-]{2,40})/);
-  const cn = t.match(/(?:给|向|通知|联系|私聊|告诉)\s*@?([\u4e00-\u9fa5]{1,8}?)(?=\s*(?:发(?:个|送)?(?:消息|私信|私聊)|传话|带句话|捎句话|说一声|说|讲|通知))/);
-  const nameMatch = ascii || cn;
-  if (!nameMatch || nameMatch.index === undefined) return null;
-  const recipient = nameMatch[1]!;
-  const afterName = t.slice(nameMatch.index + nameMatch[0].length);
-  let message = '';
-  const contentMatch = afterName.trim().match(/^(?:发(?:个|送)?(?:消息|私信|私聊)?|传话|带句话|捎句话|说一声|留言|说|讲|告诉(?:他|她|TA)?)\s*(?:[：:，,]\s*|(?:说|讲|内容是|内容为)[：:，,\s]*)?([\s\S]*)$/);
-  if (contentMatch) message = contentMatch[1]!.trim().replace(/^[：:，,\s]+/, '');
-  if (!message) {
-    const m = t.match(/[：:，,]\s*(.+)$/);
-    if (m) message = m[1]!.trim();
-  }
-  message = message.replace(/^(?:说|讲|内容是|内容为)[：:，,\s]*/, '').trim();
-  return { recipient, message };
-}
-
-function detectHomeActionKind(prompt: string): HomeActionKind | null {
-  const p = String(prompt ?? '').trim();
-  if (!p) return null;
-  if (parseMattermostSendText(p)) return 'mattermost.send';
-  if (/(主题|配色|深色模式|浅色模式|暗色模式)/.test(p) && /(配置|设置|切换|改|换|调整|选|用)/.test(p)) return 'theme.configure';
-  if (/ragflow/i.test(p) && /(配置|配一下|设置|连接|地址|key|密钥|知识库|接入|绑定)/i.test(p)) return 'ragflow.configure';
-  if (/(服务器|ssh)/i.test(p) && /(连接|添加|配置|配一下|新建|接入|维护|密钥|生成)/i.test(p)) return 'server.connect';
-  if (/(连接|添加|配置).{0,12}(?:\d{1,3}\.){3}\d{1,3}/.test(p)) return 'server.connect';
-  if (/mattermost/i.test(p) && /(配置|配一下|设置|连接|地址|token|令牌|桥接|接入|启用|关闭)/i.test(p)) return 'mattermost.configure';
-  if (/seafile/i.test(p) && /(配置|配一下|设置|连接|同步|账号|地址)/i.test(p)) return 'seafile.configure';
-  if (/gitlab/i.test(p) && /(配置|配一下|设置|连接|地址|token|令牌|接入)/i.test(p)) return 'gitlab.configure';
-  if (/jmeter/i.test(p) && /(配置|配一下|设置|路径|启用|安装|压测环境)/i.test(p)) return 'jmeter.configure';
-  if (/(office|办公工具|文档工具)/i.test(p) && /(配置|配一下|设置|启用|停用|安装|加载)/i.test(p)) return 'office.configure';
-  if (/浏览器/.test(p) && /(配置|配一下|设置|启用|停用|路径|工具包|toolkit|mcp)/i.test(p)) return 'browser.configure';
-  if (/(模型服务|大模型|模型)/.test(p) && /(配置|配一下|添加|接入|设置|新建)/.test(p) && !/(主题|任务|智能体)/.test(p)) return 'model.configure';
-  return null;
-}
-
 function extractActionUrl(text: string): string {
   const m = text.match(/https?:\/\/[^\s，,。；;]+/i);
   return m ? m[0].replace(/[)）]+$/g, '') : '';
@@ -6988,9 +6938,13 @@ async function executeHomeActionSession(session: HomeActionSession): Promise<voi
     if (!result.ok) {
       session.status = 'error';
       const configured = (await getMattermostStatus()).configured;
+      let errText = String(result.error || '未知错误');
+      if (/Mattermost 404\b/.test(errText)) {
+        errText = `未找到 Mattermost 账号 @${recipientRaw}（404）。请确认接收人是 Mattermost 用户名（不是中文昵称或频道）；如果要发到群/频道，或需要“监控异常后自动通知频道”，请直接描述需求让首页把任务指派给智能体执行。`;
+      }
       session.error = configured
-        ? String(result.error || '未知错误')
-        : `${result.error || '未知错误'}（如未配置真实 Mattermost，请先到「设置 → Mattermost」填写地址和 Token）`;
+        ? errText
+        : `${errText}（如未配置真实 Mattermost，请先到「设置 → Mattermost」填写地址和 Token）`;
       return;
     }
     const u = result.user;
@@ -7412,7 +7366,9 @@ app.post('/api/task-chains', async (c) => {
       const replyText = String(json.reply ?? '').trim().slice(0, 1500);
       if (kind === 'workbench') {
         const aid = String(json.actionId ?? '').trim();
-        if (aid in HOME_ACTION_META) {
+        // mattermost.send 只用于“立即给某个具体的人一次性发私信”：AI 若把监控/定时/发频道等误判为 workbench，降级按任务链处理
+        const allowWorkbench = aid in HOME_ACTION_META && (aid !== 'mattermost.send' || !!parseMattermostSendText(prompt));
+        if (allowWorkbench) {
           workbenchActionId = aid as HomeActionKind;
           intentKind = 'workbench';
         }
