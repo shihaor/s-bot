@@ -6,6 +6,7 @@ import { exportConversation as exportConversationApi, fetchCenterProjects, previ
 import WorkflowEditor from './WorkflowEditor';
 import WorkflowCoach from './WorkflowCoach';
 import { Markdown } from './markdown';
+import AgentAvatar from './AgentAvatar';
 
 export interface MenuItem {
   label: string;
@@ -1155,7 +1156,7 @@ export function NewGroupDialog({
             <div className="pick-grid">
               {agents.map((a) => (
                 <button key={a.id} className={`pick-item ${picked.has(a.id) ? 'sel' : ''}`} onClick={() => toggle(a.id)}>
-                  <div className="av" style={{ width: 26, height: 26, flexBasis: 26, fontSize: 10.5, background: `${a.color}22`, border: `2px solid ${a.color}`, color: a.color }}>{a.initial}</div>
+                  <AgentAvatar agent={a} size={26} />
                   <div><div className="pick-name">{a.name}</div><div className="pick-role">{a.role}</div></div>
                   <span className="tick">{picked.has(a.id) ? '✓' : ''}</span>
                 </button>
@@ -1755,7 +1756,9 @@ export function GroupDrawer({
           {conv.members.map((m) => (
             <div key={m.memberId} className="mem">
               <div className="mem-top">
-                <div className="av" style={{ width: 28, height: 28, flexBasis: 28, fontSize: 11, background: `${m.color}22`, border: `2px solid ${m.color}`, color: m.color }}>{m.initial}</div>
+                {m.avatar
+                  ? <div className="av has-img" style={{ width: 28, height: 28, flexBasis: 28, background: `${m.color}22`, border: `2px solid ${m.color}` }}><img className="av-img" src={m.avatar} alt="" draggable={false} /></div>
+                  : <div className="av" style={{ width: 28, height: 28, flexBasis: 28, fontSize: 11, background: `${m.color}22`, border: `2px solid ${m.color}`, color: m.color }}>{m.initial}</div>}
                 <div><div className="mem-name" style={{ color: m.color }}>{m.name}</div><div className="mem-role">{m.role}</div></div>
                 <button className="mini danger" title="移出群聊" onClick={() => { if (conv.members.length <= 1) return; onRemove(m.memberId); }}>−</button>
               </div>
@@ -1778,7 +1781,7 @@ export function GroupDrawer({
           {available.length === 0 && <div className="dsec-empty">所有智能体都在群里了</div>}
           {available.map((a) => (
             <button key={a.id} className="add-row" onClick={() => onAdd(a.id)}>
-              <div className="av" style={{ width: 22, height: 22, flexBasis: 22, fontSize: 9.5, background: `${a.color}22`, border: `2px solid ${a.color}`, color: a.color }}>{a.initial}</div>
+              <AgentAvatar agent={a} size={22} />
               <div><div className="add-name">{a.name}</div><div className="add-role">{a.role}</div></div>
               <span className="plus">+</span>
             </button>

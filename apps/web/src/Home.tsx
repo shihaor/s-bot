@@ -1902,7 +1902,9 @@ export default function Home({
                               <div className="hp-chain-step-foot">
                                 <span className="hp-agent">
                                   {agent ? (
-                                    <span className="hp-agent-av" style={{ background: `${agent.color}22`, border: `1px solid ${agent.color}88`, color: agent.color }}>{agent.initial}</span>
+                                    <span className={`hp-agent-av${agent.avatar ? ' has-img' : ''}`} style={{ background: `${agent.color}22`, border: `1px solid ${agent.color}88`, color: agent.color }}>
+                                      {agent.avatar ? <img className="av-img" src={agent.avatar} alt="" draggable={false} /> : agent.initial}
+                                    </span>
                                   ) : (
                                     <span className="hp-agent-av unassigned">?</span>
                                   )}
@@ -2036,8 +2038,8 @@ export default function Home({
                           onClick={() => onOpenConversation(c.convId)}
                           onKeyDown={(e) => { if (e.key === 'Enter') onOpenConversation(c.convId); }}
                         >
-                          <span className="hp-agent-av" style={{ background: `${color}22`, border: `1px solid ${color}88`, color }}>
-                            {agent?.initial ?? displayName.slice(0, 1)}
+                          <span className={`hp-agent-av${agent?.avatar ? ' has-img' : ''}`} style={{ background: `${color}22`, border: `1px solid ${color}88`, color }}>
+                            {agent?.avatar ? <img className="av-img" src={agent.avatar} alt="" draggable={false} /> : (agent?.initial ?? displayName.slice(0, 1))}
                           </span>
                           <span className="hp-agent-box-name">
                             <b>{displayName}</b>
@@ -2416,7 +2418,9 @@ export default function Home({
                           disabled={pickerBusy}
                           onClick={() => void pickExistingAgent(a.id)}
                         >
-                          <span className="hp-agent-av" style={{ background: `${a.color}22`, border: `1px solid ${a.color}88`, color: a.color }}>{a.initial}</span>
+                          <span className={`hp-agent-av${a.avatar ? ' has-img' : ''}`} style={{ background: `${a.color}22`, border: `1px solid ${a.color}88`, color: a.color }}>
+                            {a.avatar ? <img className="av-img" src={a.avatar} alt="" draggable={false} /> : a.initial}
+                          </span>
                           <span className="hp-agent-pick-info">
                             <b>{a.name}<em>{a.role}</em></b>
                             <span>{compact(detail || '暂无简介', 90)}</span>
@@ -2541,7 +2545,9 @@ export default function Home({
                       className="hp-duty-agent"
                       onClick={() => { setDutyOpen(false); onOpenAgent(a.id); }}
                     >
-                      <span className="hp-agent-av" style={{ background: `${a.color}22`, border: `1px solid ${a.color}88`, color: a.color }}>{a.initial}</span>
+                      <span className={`hp-agent-av${a.avatar ? ' has-img' : ''}`} style={{ background: `${a.color}22`, border: `1px solid ${a.color}88`, color: a.color }}>
+                        {a.avatar ? <img className="av-img" src={a.avatar} alt="" draggable={false} /> : a.initial}
+                      </span>
                       <span><b>{a.name}</b><em>{a.role}</em></span>
                     </button>
                   ))}

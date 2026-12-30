@@ -447,6 +447,7 @@ ensureColumn('messages', 'author_initial', 'author_initial TEXT');
 ensureColumn('agents', 'owner_id', 'owner_id TEXT');
 ensureColumn('agents', 'agent_group', "agent_group TEXT NOT NULL DEFAULT ''");
 ensureColumn('agents', 'tags', "tags TEXT NOT NULL DEFAULT '[]'");
+ensureColumn('agents', 'avatar', "avatar TEXT NOT NULL DEFAULT ''");
 ensureColumn('humans', 'simulated', 'simulated INTEGER NOT NULL DEFAULT 0');
 ensureColumn('servers', 'password_enc', "password_enc TEXT NOT NULL DEFAULT ''");
 ensureColumn('servers', 'passphrase_enc', "passphrase_enc TEXT NOT NULL DEFAULT ''");

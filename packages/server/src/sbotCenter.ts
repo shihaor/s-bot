@@ -507,6 +507,7 @@ export interface AgentNoticeAgent {
   role: string;
   color?: string;
   initial?: string;
+  avatar?: string;
   description?: string;
   owner?: string;
   modelId?: string | null;
@@ -556,6 +557,7 @@ export async function publishAgentShareNotice(agent: AgentNoticeAgent, opts: Age
       role: agent.role,
       color: agent.color ?? '#5B8CFF',
       initial: agent.initial ?? agent.name.slice(0, 1),
+      avatar: (agent.avatar ?? '').slice(0, 400_000),
       description: agent.description ?? '',
       owner: agent.owner || sharer,
       model: model?.name ?? model?.model ?? '',
@@ -621,6 +623,7 @@ export async function reportToCenter(): Promise<ReportResult> {
         role: a.role,
         color: a.color,
         initial: a.initial,
+        avatar: a.avatar || '',
         description: a.description,
         systemPrompt: a.systemPrompt,
         modelId: a.modelId,

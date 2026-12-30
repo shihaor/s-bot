@@ -1199,7 +1199,9 @@ function SharedAgentCard({ payload }: { payload: SharedAgentNoticePayload }) {
   return (
     <div className="gl-shared-agent">
       <div className="gl-sa-head">
-        <div className="av" style={{ width: 44, height: 44, flexBasis: 44, fontSize: 16, background: `${color}22`, border: `2px solid ${color}`, color }}>{initial}</div>
+        <div className={`av${agent.avatar ? ' has-img' : ''}`} style={{ width: 44, height: 44, flexBasis: 44, fontSize: 16, background: `${color}22`, border: `2px solid ${color}`, color }}>
+          {agent.avatar ? <img className="av-img" src={agent.avatar} alt="" draggable={false} /> : initial}
+        </div>
         <div className="gl-sa-title">
           <h4>{agent.name || '未命名智能体'} <span className="gl-sa-badge">{isVersion ? '版本更新' : '智能体分享'}</span></h4>
           <div>{agent.role || '—'}</div>

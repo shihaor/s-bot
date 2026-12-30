@@ -178,6 +178,7 @@ export async function runWorkflow(input: WorkflowRunInput): Promise<{ produced: 
         role: agent.role,
         color: agent.color,
         initial: agent.initial,
+        avatar: agent.avatar || '',
         model: input.opencodeOn ? (picked?.name ?? '执行引擎') : (picked?.name ?? 'mock'),
       }),
     });

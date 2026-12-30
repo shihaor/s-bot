@@ -10,6 +10,7 @@ import {
   type EfficiencyOverview,
 } from './api';
 import { DIMS, EfficiencyShareCard } from './EfficiencyShareCard';
+import AgentAvatar from './AgentAvatar';
 
 const PIE_COLORS: Record<string, string> = {
   代码开发: '#5b8cff',
@@ -408,7 +409,7 @@ export default function EfficiencyCenterPage({ onToast }: { onToast: (m: string)
                         <td><span className={`eff-rank-no${i === 0 ? ' top1' : i === 1 ? ' top2' : i === 2 ? ' top3' : ''}`}>{i + 1}</span></td>
                         <td>
                           <div className="eff-agent-cell">
-                            <div className="av" style={{ width: 30, height: 30, flexBasis: 30, fontSize: 11.5, background: `${a.color}22`, border: `2px solid ${a.color}`, color: a.color }}>{a.initial || a.name.slice(0, 1)}</div>
+                            <AgentAvatar agent={a} size={30} />
                             <div><b>{a.name}</b><span>{a.role}</span></div>
                           </div>
                         </td>
@@ -457,7 +458,7 @@ export default function EfficiencyCenterPage({ onToast }: { onToast: (m: string)
         ) : (
           <>
             <div className="eff-drawer-head">
-              <div className="av" style={{ width: 46, height: 46, flexBasis: 46, fontSize: 17, background: `${detail.color}22`, border: `2px solid ${detail.color}`, color: detail.color }}>{detail.initial || detail.name.slice(0, 1)}</div>
+              <AgentAvatar agent={detail} size={46} style={{ fontSize: 17 }} />
               <div className="eff-drawer-head-main">
                 <h3>{detail.name} <span className={`eff-status ${statusClass(detail.statusKey)}`}>{detail.status}</span>{detail.version ? <span className="eff-tag">v{detail.version}</span> : null}</h3>
                 <p>{detail.role}{detail.desc ? ` · ${detail.desc}` : ''}</p>
@@ -689,7 +690,7 @@ function CheckupDrawer({ items, running, onClose, onOpenAgent }: {
               return (
                 <div key={`${it.agent.id}-done`} className="eff-check-result" onClick={() => onOpenAgent(it.agent.id)} title="查看智能体详情并采纳优化">
                   <div className="eff-check-result-top">
-                    <div className="av" style={{ width: 36, height: 36, flexBasis: 36, fontSize: 13, background: `${d.color}22`, border: `2px solid ${d.color}`, color: d.color }}>{d.initial || d.name.slice(0, 1)}</div>
+                    <AgentAvatar agent={d} size={36} />
                     <div className="eff-check-result-name">
                       <b>{d.name}</b>
                       <span>{d.role}</span>
@@ -726,7 +727,7 @@ function CheckupDrawer({ items, running, onClose, onOpenAgent }: {
             const isErr = it.status === 'error';
             return (
               <div key={`${it.agent.id}-${it.status}`} className={`eff-check-item ${it.status}`}>
-                <div className="av" style={{ width: 32, height: 32, flexBasis: 32, fontSize: 12, background: `${it.agent.color}22`, border: `2px solid ${it.agent.color}`, color: it.agent.color }}>{it.agent.initial || it.agent.name.slice(0, 1)}</div>
+                <AgentAvatar agent={it.agent} size={32} />
                 <div className="eff-check-item-main">
                   <b>{it.agent.name}</b>
                   <span>{it.agent.role}</span>

@@ -8,6 +8,8 @@ export interface Agent {
   role: string;
   color: string;
   initial: string;
+  /** 自定义头像（data URL 或图片地址），为空时显示首字头像 */
+  avatar?: string;
   modelId: string | null;
   /** bound=强绑定上面的模型；auto=没有强绑定时参与智能路由 */
   routeMode?: 'bound' | 'auto';

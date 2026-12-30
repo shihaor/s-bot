@@ -12,6 +12,7 @@ const mapAgent = (r: any): Agent => ({
   role: r.role,
   color: r.color,
   initial: r.initial,
+  avatar: r.avatar ?? '',
   modelId: r.model_id ?? null,
   routeMode: r.route_mode === 'auto' ? 'auto' : 'bound',
   systemPrompt: r.system_prompt ?? '',
@@ -69,7 +70,7 @@ function membersOf(conversationId: string): Member[] {
               COALESCE(a.role, h.role, '') AS role,
               COALESCE(a.color, h.color, '#6B7385') AS color,
               COALESCE(a.initial, h.initial, '人') AS initial,
-              COALESCE(h.avatar, '') AS avatar
+              COALESCE(NULLIF(a.avatar, ''), NULLIF(h.avatar, ''), '') AS avatar
          FROM conversation_members m
          LEFT JOIN agents a ON a.id = m.member_id
          LEFT JOIN humans h ON h.id = m.member_id
@@ -433,6 +434,7 @@ export function createAgent(input: {
   role: string;
   color: string;
   initial: string;
+  avatar?: string;
   systemPrompt: string;
   description?: string;
   visibility?: 'team' | 'private';
@@ -456,13 +458,14 @@ export function createAgent(input: {
   const id = `ag_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
   const createdAt = Date.now();
   db.prepare(
-    'INSERT INTO agents (id, name, role, color, initial, model_id, system_prompt, description, visibility, tools, skills, kb_ids, owner_id, agent_group, tags, shared, share_memory, created_at, route_mode, agent_version, owner, manifest, origin_agent_id, origin_instance_id, origin_owner) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+    'INSERT INTO agents (id, name, role, color, initial, avatar, model_id, system_prompt, description, visibility, tools, skills, kb_ids, owner_id, agent_group, tags, shared, share_memory, created_at, route_mode, agent_version, owner, manifest, origin_agent_id, origin_instance_id, origin_owner) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
   ).run(
     id,
     input.name,
     input.role,
     input.color,
     input.initial,
+    input.avatar ?? '',
     input.modelId ?? null,
     input.systemPrompt,
     input.description ?? '',
@@ -494,6 +497,7 @@ export function updateAgent(
     role?: string;
     color?: string;
     initial?: string;
+    avatar?: string;
     systemPrompt?: string;
     description?: string;
     visibility?: 'team' | 'private';
@@ -516,6 +520,7 @@ export function updateAgent(
     role: patch.role,
     color: patch.color,
     initial: patch.initial,
+    avatar: patch.avatar,
     system_prompt: patch.systemPrompt,
     description: patch.description,
     visibility: patch.visibility,

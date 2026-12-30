@@ -8,6 +8,7 @@ import {
   type EfficiencyAgentDetail,
 } from './api';
 import { EfficiencyShareCard } from './EfficiencyShareCard';
+import AgentAvatar from './AgentAvatar';
 
 interface Props {
   agent: Agent;
@@ -89,15 +90,7 @@ export function AgentUsageDrawer({ agent, onClose, onOpenChat, onEdit, onVersion
       <div className="agent-drawer-mask" onClick={onClose} />
       <aside className="agent-drawer" aria-label={`${agent.name} 的使用情况`}>
         <div className="agent-drawer-head">
-          <div
-            className="av"
-            style={{
-              width: 46, height: 46, flexBasis: 46, fontSize: 17,
-              background: `${agent.color}22`, border: `2px solid ${agent.color}`, color: agent.color,
-            }}
-          >
-            {agent.initial || agent.name.slice(0, 1)}
-          </div>
+          <AgentAvatar agent={agent} size={46} style={{ fontSize: 17 }} />
           <div className="agent-drawer-head-main">
             <h3>{agent.name} <span className="eff-tag">v{agent.version ?? '1.0.0'}</span></h3>
             <p>{agent.role}{agent.description ? ` · ${agent.description}` : ''}</p>

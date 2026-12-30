@@ -14,6 +14,7 @@ export interface EfficiencyCardAgent {
   role?: string;
   color?: string;
   initial?: string;
+  avatar?: string;
   scores?: Partial<EfficiencyScores> | null;
   composite?: number | null;
   status?: string;
@@ -44,6 +45,7 @@ export function normalizeEfficiencyCard(value: unknown): EfficiencyCardAgent | n
     role: typeof v.role === 'string' ? v.role : '',
     color: typeof v.color === 'string' && v.color ? v.color : '#5B8CFF',
     initial: typeof v.initial === 'string' && v.initial ? v.initial : v.name.trim().slice(0, 1),
+    avatar: typeof v.avatar === 'string' ? v.avatar : '',
     scores: v.scores as Partial<EfficiencyScores>,
     composite: v.composite,
     status: typeof v.status === 'string' ? v.status : '',
@@ -70,7 +72,9 @@ export function EfficiencyShareCard({ agent }: Props) {
   return (
     <div className="eff-share-card">
       <div className="eff-sc-top">
-        <div className="av" style={{ width: 40, height: 40, flexBasis: 40, fontSize: 15, background: `${color}22`, border: `2px solid ${color}`, color }}>{agent.initial || agent.name.slice(0, 1)}</div>
+        <div className={`av${agent.avatar ? ' has-img' : ''}`} style={{ width: 40, height: 40, flexBasis: 40, fontSize: 15, background: `${color}22`, border: `2px solid ${color}`, color }}>
+          {agent.avatar ? <img className="av-img" src={agent.avatar} alt="" draggable={false} /> : (agent.initial || agent.name.slice(0, 1))}
+        </div>
         <div><h4>{agent.name} <span className={`eff-status ${statusClass(statusKey)}`}>{status}</span></h4><div className="eff-sc-role">{agent.role || '智能体'}</div></div>
         <div className="eff-sc-score"><b>{composite.toFixed(1)}</b><span>综合分</span></div>
       </div>

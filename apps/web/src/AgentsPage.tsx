@@ -1,6 +1,7 @@
-import { useRef, useState } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
 import type { Agent, ModelInfo } from '@sbot/shared';
 import type { AgentCoachDraft, KbDataset } from './api';
+import AgentAvatar from './AgentAvatar';
 import AgentCoach from './AgentCoach';
 import { AgentManifestDialog } from './AgentManifestDialog';
 import { AgentMemoryDialog } from './AgentMemoryDialog';
@@ -13,6 +14,8 @@ export interface AgentInput {
   name: string;
   role: string;
   color: string;
+  /** 自定义头像（data URL），为空时显示首字头像 */
+  avatar?: string;
   description: string;
   skills: string[];
   systemPrompt: string;
@@ -40,6 +43,7 @@ const EMPTY: FormState = {
   name: '',
   role: '',
   color: COLORS[0]!,
+  avatar: '',
   description: '',
   skills: [],
   skillsText: '',
@@ -72,6 +76,157 @@ interface Props {
   onToast?: (msg: string) => void;
 }
 
+function parseTags(text: string): string[] {
+  return Array.from(new Set(text.split(/[,，]/).map((s) => s.trim()).filter(Boolean)));
+}
+
+function AgentLibraryCard({
+  agent: a,
+  modelLabel,
+  userId,
+  onUsage,
+  onOpen,
+  onManifest,
+  onEdit,
+  onDuplicate,
+  onDelete,
+  onDiagnose,
+  onMemory,
+  onConfirm,
+}: {
+  agent: Agent;
+  modelLabel: string;
+  userId?: string;
+  onUsage: (agent: Agent) => void;
+  onOpen: (id: string) => void;
+  onManifest: (agent: Agent) => void;
+  onEdit: (agent: Agent) => void;
+  onDuplicate: (agent: Agent) => Promise<void> | void;
+  onDelete: (id: string) => Promise<void> | void;
+  onDiagnose: (agent: Agent) => void;
+  onMemory: (agent: Agent) => void;
+  onConfirm: Props['onConfirm'];
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const [overflow, setOverflow] = useState(false);
+  const wrapRef = useRef<HTMLDivElement>(null);
+  const measureRef = useRef<HTMLDivElement>(null);
+
+  const tags = Array.from(new Set(a.tags ?? []));
+  const skills = Array.from(new Set(a.skills ?? [])).filter((s) => !tags.includes(s));
+  const kbCount = a.kbIds.length;
+  const showSharedMemoryHint = a.shared && a.shareMemory === false;
+  const efficiencyApplied = String(a.systemPrompt ?? '').includes('sbot:efficiency-optimizations');
+  const tagsKey = [a.id, tags.join('\u0001'), skills.join('\u0001'), kbCount, showSharedMemoryHint, efficiencyApplied].join('\u0002');
+
+  useLayoutEffect(() => {
+    const wrap = wrapRef.current;
+    const measure = measureRef.current;
+    if (!wrap || !measure) return;
+    const check = () => {
+      setOverflow(measure.getBoundingClientRect().height > 26);
+    };
+    check();
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(check);
+    ro.observe(wrap);
+    return () => ro.disconnect();
+  }, [tagsKey]);
+
+  const renderTagSpans = () => (
+    <>
+      {tags.map((t) => <span key={`tag:${t}`} className="tag-tag" title={`标签：${t}`}>{t}</span>)}
+      {skills.map((s) => <span key={`skill:${s}`} className="skill-tag" title={`擅长：${s}`}>{s}</span>)}
+      {kbCount > 0 && <span className="kb-tag">{kbCount} 个知识库</span>}
+      {showSharedMemoryHint && (
+        <span className="kb-tag" title="共享到技术组件中心时不共享私聊记忆，其他人同步时无法拉取记忆">共享不包含记忆</span>
+      )}
+      {efficiencyApplied && (
+        <span
+          className="kb-tag"
+          title={`已采纳效能中心优化建议并写入系统提示词与结构化定义（当前版本 v${a.version ?? '1.0.0'}），可点「结构化定义 / 版本」查看完整内容与历史版本`}
+        >
+          效能优化已应用
+        </span>
+      )}
+    </>
+  );
+
+  return (
+    <div className="card agent-lib-card" title="点击查看智能体使用情况" onClick={() => onUsage(a)}>
+      <div className="card-top">
+        <AgentAvatar agent={a} size={38} />
+        <div>
+          <h3 title={a.name}>{a.name}</h3>
+          <div className="role" title={a.role}>{a.role}</div>
+        </div>
+      </div>
+      <p title={a.description || ''}>{a.description || '还没有简介'}</p>
+      <div className="agent-card-tags">
+        <div ref={wrapRef} className="agent-tags-wrap">
+          <div className={`kb-tags ${expanded ? 'expanded' : 'collapsed'}`}>
+            {renderTagSpans()}
+          </div>
+          <div ref={measureRef} className="kb-tags kb-tags-measure" aria-hidden="true">
+            {renderTagSpans()}
+          </div>
+        </div>
+        {(overflow || expanded) && (
+          <button
+            type="button"
+            className="agent-tags-toggle"
+            aria-expanded={expanded}
+            onClick={(e) => { e.stopPropagation(); setExpanded((v) => !v); }}
+          >
+            {expanded ? '收起 ▴' : '展开全部 ▾'}
+          </button>
+        )}
+      </div>
+      <div className="agent-card-meta">
+        <span className="tag" title={`模型：${modelLabel}`}>{modelLabel}</span>
+        <span className="tag">v{a.version ?? '1.0.0'}</span>
+        {a.group && <span className="group-tag" title={`分组：${a.group}`}>{a.group}</span>}
+        <span className="visibility">{a.ownerId && a.ownerId === userId ? '我创建的' : a.visibility === 'private' ? '仅自己' : '团队可见'}</span>
+      </div>
+      <div className="card-foot" onClick={(e) => e.stopPropagation()}>
+        <div className="card-actions">
+          <button className="mini" title="发起会话" onClick={() => onOpen(a.id)}>
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M21 11.5a8.38 8.38 0 0 1-8.5 8.5 8.5 8.5 0 0 1-3.8-.9L3 21l1.9-5.7a8.5 8.5 0 1 1 16.1-3.8z" /></svg>
+          </button>
+          <button className="mini" title="结构化定义 / 版本" onClick={() => onManifest(a)}>
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M14 3v5h5" /><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z" /><path d="M9 13h6M9 17h4" /></svg>
+          </button>
+          <button className="mini" title="编辑" onClick={() => onEdit(a)}>
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M12 20h9" /><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z" /></svg>
+          </button>
+          <button className="mini" title="复制" onClick={() => void onDuplicate(a)}>
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8"><rect x="9" y="9" width="11" height="11" rx="2" /><path d="M5 15V5a2 2 0 0 1 2-2h8" /></svg>
+          </button>
+          <button className="mini danger" title="删除" onClick={() => onConfirm({ title: '删除智能体', message: `删除「${a.name}」？`, danger: true, onConfirm: () => void onDelete(a.id) })}>
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round"><path d="M4 7h16M10 11v6M14 11v6" /><path d="M6 7l1 13h10l1-13" /><path d="M9 7V4h6v3" /></svg>
+          </button>
+        </div>
+        <div className="agent-card-foot-btns">
+          <button
+            className="agent-memory-btn diag-btn"
+            title="效能诊断与 AI 优化（基于任务 / 评审 / 反馈 / Token 数据）"
+            onClick={() => onDiagnose(a)}
+          >
+            📊 诊断
+          </button>
+          <button
+            className="agent-memory-btn"
+            title="查看它记住的对话内容（私聊记忆 / 跨会话记忆）"
+            onClick={() => onMemory(a)}
+          >
+            🧠 记忆
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export default function AgentsPage({ agents, models, kbs, userId, onOpen, onCreate, onImportPack, onCreateBatch, onUpdate, onDelete, onDuplicate, onConfirm, onToast }: Props) {
   const [form, setForm] = useState<FormState | null>(null);
   const [manifestFor, setManifestFor] = useState<Agent | null>(null);
@@ -83,18 +238,36 @@ export default function AgentsPage({ agents, models, kbs, userId, onOpen, onCrea
   const [importing, setImporting] = useState(false);
   const [importMsg, setImportMsg] = useState('');
   const fileRef = useRef<HTMLInputElement>(null);
+  const avatarInputRef = useRef<HTMLInputElement>(null);
   const [groupFilter, setGroupFilter] = useState('');
   const [tagFilter, setTagFilter] = useState('');
+  const [query, setQuery] = useState('');
 
   const manifestAgent = manifestFor ? (agents.find((a) => a.id === manifestFor.id) ?? manifestFor) : null;
   const usageAgent = usageFor ? (agents.find((a) => a.id === usageFor.id) ?? usageFor) : null;
   const groups = Array.from(new Set(agents.map((a) => a.group ?? '').filter(Boolean)));
   const allTags = Array.from(new Set(agents.flatMap((a) => a.tags ?? [])));
+  const modelName = (id: string | null) => models.find((m) => m.id === id)?.name ?? '跟随默认';
+  const keywordParts = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
   const visibleAgents = agents.filter((a) => {
     if (groupFilter && (a.group ?? '') !== groupFilter) return false;
     if (tagFilter && !(a.tags ?? []).includes(tagFilter)) return false;
-    return true;
+    if (keywordParts.length === 0) return true;
+    const haystack = [
+      a.name,
+      a.role,
+      a.description,
+      a.group ?? '',
+      ...(a.tags ?? []),
+      ...(a.skills ?? []),
+      modelName(a.modelId),
+      a.owner ?? '',
+      `v${a.version ?? '1.0.0'}`,
+    ].join(' ').toLowerCase();
+    return keywordParts.every((part) => haystack.includes(part));
   });
+  const hasActiveFilter = Boolean(query.trim() || groupFilter || tagFilter);
+  const resetFilters = () => { setQuery(''); setGroupFilter(''); setTagFilter(''); };
 
   function useCoachDraft(draft: AgentCoachDraft) {
     const color = COLORS.includes(draft.color) ? draft.color : COLORS[0]!;
@@ -144,6 +317,7 @@ export default function AgentsPage({ agents, models, kbs, userId, onOpen, onCrea
       name: a.name,
       role: a.role,
       color: a.color,
+      avatar: a.avatar ?? '',
       description: a.description,
       skills: a.skills,
       skillsText: a.skills.join('，'),
@@ -161,14 +335,55 @@ export default function AgentsPage({ agents, models, kbs, userId, onOpen, onCrea
     });
   }
 
+  /** 选头像图片：居中裁剪成正方形并缩放到 160px，压成 JPEG/PNG data URL，避免图片过大 */
+  function pickAvatar(file: File) {
+    if (!file.type.startsWith('image/')) {
+      onToast?.('请选择图片文件（png / jpg / webp 等）');
+      return;
+    }
+    if (file.size > 12 * 1024 * 1024) {
+      onToast?.('图片不要超过 12MB');
+      return;
+    }
+    const reader = new FileReader();
+    reader.onerror = () => onToast?.('读取图片失败');
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = () => onToast?.('无法解析这张图片');
+      img.onload = () => {
+        try {
+          const size = 160;
+          const canvas = document.createElement('canvas');
+          canvas.width = size;
+          canvas.height = size;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) { onToast?.('浏览器不支持图片裁剪'); return; }
+          const side = Math.min(img.width, img.height);
+          const sx = (img.width - side) / 2;
+          const sy = (img.height - side) / 2;
+          ctx.drawImage(img, sx, sy, side, side, 0, 0, size, size);
+          const dataUrl = file.type === 'image/png' ? canvas.toDataURL('image/png') : canvas.toDataURL('image/jpeg', 0.86);
+          const finalUrl = dataUrl.length > 300_000 ? canvas.toDataURL('image/jpeg', 0.7) : dataUrl;
+          setForm((f) => (f ? { ...f, avatar: finalUrl } : f));
+        } catch {
+          onToast?.('处理图片失败，换一张试试');
+        }
+      };
+      img.src = String(reader.result || '');
+    };
+    reader.readAsDataURL(file);
+  }
+
   async function submit() {
     if (!form || busy) return;
     if (!form.name.trim() || !form.role.trim()) return;
     setBusy(true);
+    const tags = parseTags(form.tagsText);
     const payload: AgentInput = {
       name: form.name.trim(),
       role: form.role.trim(),
       color: form.color,
+      avatar: form.avatar || '',
       description: form.description.trim(),
       skills: form.skillsText.split(/[,，]/).map((s) => s.trim()).filter(Boolean),
       systemPrompt: form.systemPrompt.trim(),
@@ -178,7 +393,7 @@ export default function AgentsPage({ agents, models, kbs, userId, onOpen, onCrea
       tools: form.tools,
       kbIds: form.kbIds,
       group: form.group?.trim() ?? '',
-      tags: form.tagsText.split(/[,，]/).map((s) => s.trim()).filter(Boolean),
+      tags,
       shared: form.shared === true,
       shareMemory: form.shareMemory !== false,
     };
@@ -189,6 +404,19 @@ export default function AgentsPage({ agents, models, kbs, userId, onOpen, onCrea
     } finally {
       setBusy(false);
     }
+  }
+
+  function toggleFormTag(tag: string) {
+    if (!form) return;
+    const cur = parseTags(form.tagsText);
+    const next = cur.includes(tag) ? cur.filter((t) => t !== tag) : [...cur, tag];
+    setForm({ ...form, tags: next, tagsText: next.join('，') });
+  }
+
+  function removeFormTag(tag: string) {
+    if (!form) return;
+    const next = parseTags(form.tagsText).filter((t) => t !== tag);
+    setForm({ ...form, tags: next, tagsText: next.join('，') });
   }
 
   async function importAgentFile(file: File) {
@@ -214,6 +442,7 @@ export default function AgentsPage({ agents, models, kbs, userId, onOpen, onCrea
         name,
         role,
         color,
+        avatar: typeof a.avatar === 'string' ? a.avatar : '',
         description: String(a.description ?? ''),
         skills: Array.isArray(a.skills) ? a.skills.map(String) : [],
         systemPrompt: String(a.systemPrompt ?? ''),
@@ -263,14 +492,14 @@ export default function AgentsPage({ agents, models, kbs, userId, onOpen, onCrea
     }
   }
 
-  const modelName = (id: string | null) => models.find((m) => m.id === id)?.name ?? '跟随默认';
+  const formTags = form ? parseTags(form.tagsText) : [];
 
   return (
     <div className="page agents">
       <div className="page-head">
         <div>
           <h2>智能体库</h2>
-          <p>每个智能体 = 人设 + 模型 + 擅长。点卡片直接开单聊。</p>
+          <p>每个智能体 = 人设 + 模型 + 擅长。点卡片查看使用情况。</p>
         </div>
         <div className="head-actions">
           <button className="btn" data-tour="agents-coach" onClick={() => setCoachOpen(true)}>✦ 对话生成</button>
@@ -295,6 +524,30 @@ export default function AgentsPage({ agents, models, kbs, userId, onOpen, onCrea
 
       {importMsg && <div className="skill-notice">{importMsg}</div>}
 
+      <div className="agent-toolbar">
+        <div className="agent-search">
+          <span className="agent-search-ico" aria-hidden="true">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5" /></svg>
+          </span>
+          <input
+            className="input"
+            placeholder="搜索智能体（名称 / 职位 / 标签 / 擅长 / 简介 / 分组）"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            aria-label="搜索智能体"
+          />
+          {query && (
+            <button type="button" className="agent-search-clear" title="清空搜索" onClick={() => setQuery('')}>×</button>
+          )}
+        </div>
+        <span className="agent-count">
+          共 {agents.length} 个{hasActiveFilter ? ` · 匹配 ${visibleAgents.length} 个` : ''}
+        </span>
+        {hasActiveFilter && (
+          <button type="button" className="btn agent-filter-reset" onClick={resetFilters}>清空筛选</button>
+        )}
+      </div>
+
       {(groups.length > 0 || allTags.length > 0) && (
         <div className="agent-filters">
           {groups.length > 0 && (
@@ -318,66 +571,35 @@ export default function AgentsPage({ agents, models, kbs, userId, onOpen, onCrea
         </div>
       )}
 
-      <div className="agent-grid">
-        {visibleAgents.map((a) => (
-          <div key={a.id} className="card" title="点击查看智能体使用情况" onClick={() => setUsageFor(a)}>
-            <div className="card-actions" onClick={(e) => e.stopPropagation()}>
-              <button className="mini" title="发起会话" onClick={() => onOpen(a.id)}>
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M21 11.5a8.38 8.38 0 0 1-8.5 8.5 8.5 8.5 0 0 1-3.8-.9L3 21l1.9-5.7a8.5 8.5 0 1 1 16.1-3.8z" /></svg>
-              </button>
-              <button className="mini" title="结构化定义 / 版本" onClick={() => setManifestFor(a)}>
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M14 3v5h5" /><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z" /><path d="M9 13h6M9 17h4" /></svg>
-              </button>
-              <button className="mini" title="编辑" onClick={() => edit(a)}>
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M12 20h9" /><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z" /></svg>
-              </button>
-              <button className="mini" title="复制" onClick={() => void onDuplicate(a)}>
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8"><rect x="9" y="9" width="11" height="11" rx="2" /><path d="M5 15V5a2 2 0 0 1 2-2h8" /></svg>
-              </button>
-              <button className="mini danger" title="删除" onClick={() => onConfirm({ title: '删除智能体', message: `删除「${a.name}」？`, danger: true, onConfirm: () => void onDelete(a.id) })}>
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round"><path d="M4 7h16M10 11v6M14 11v6" /><path d="M6 7l1 13h10l1-13" /><path d="M9 7V4h6v3" /></svg>
-              </button>
-            </div>
-            <div className="card-top">
-              <div className="av" style={{ width: 30, height: 30, flexBasis: 30, fontSize: 11.5, background: `${a.color}22`, border: `2px solid ${a.color}`, color: a.color }}>{a.initial}</div>
-              <div>
-                <h3>{a.name}</h3>
-                <div className="role">{a.role}</div>
-              </div>
-            </div>
-            <p>{a.description || '还没有简介'}</p>
-            <div className="kb-tags">
-              {(a.tags ?? []).slice(0, 4).map((t) => <span key={t} className="tag-tag">{t}</span>)}
-              {a.skills.slice(0, 3).map((s) => <span key={s} className="skill-tag">{s}</span>)}
-              {a.kbIds.length > 0 && <span className="kb-tag">{a.kbIds.length} 个知识库</span>}
-              {a.shared && a.shareMemory === false && <span className="kb-tag" title="共享到技术组件中心时不共享私聊记忆，其他人同步时无法拉取记忆">共享不包含记忆</span>}
-              {String(a.systemPrompt ?? '').includes('sbot:efficiency-optimizations') && (
-                <span className="kb-tag" title={`已采纳效能中心优化建议并写入系统提示词与结构化定义（当前版本 v${a.version ?? '1.0.0'}），可点「结构化定义 / 版本」查看完整内容与历史版本`}>效能优化已应用</span>
-              )}
-            </div>
-            <div className="card-foot">
-              <span className="tag">{modelName(a.modelId)}</span>
-              <span className="tag">v{a.version ?? '1.0.0'}</span>
-              {a.group && <span className="group-tag">{a.group}</span>}
-              <span className="visibility">{a.ownerId && a.ownerId === userId ? '我创建的' : a.visibility === 'private' ? '仅自己' : '团队可见'}</span>
-              <button
-                className="agent-memory-btn diag-btn"
-                title="效能诊断与 AI 优化（基于任务 / 评审 / 反馈 / Token 数据）"
-                onClick={(e) => { e.stopPropagation(); setDiagnosisFor(a); }}
-              >
-                📊 诊断
-              </button>
-              <button
-                className="agent-memory-btn"
-                title="查看它记住的对话内容（私聊记忆 / 跨会话记忆）"
-                onClick={(e) => { e.stopPropagation(); setMemoryFor(a); }}
-              >
-                🧠 记忆
-              </button>
-            </div>
-          </div>
-        ))}
-      </div>
+      {visibleAgents.length === 0 ? (
+        <div className="agent-empty">
+          <h3>{agents.length === 0 ? '还没有智能体' : '没有匹配的智能体'}</h3>
+          <p>{agents.length === 0 ? '点击右上角「新建智能体」或「对话生成」创建第一个智能体。' : '换个关键词，或清空搜索与筛选条件再试试。'}</p>
+          {hasActiveFilter && (
+            <button type="button" className="btn" onClick={resetFilters}>清空搜索与筛选</button>
+          )}
+        </div>
+      ) : (
+        <div className="agent-grid agent-lib-grid">
+          {visibleAgents.map((a) => (
+            <AgentLibraryCard
+              key={a.id}
+              agent={a}
+              modelLabel={modelName(a.modelId)}
+              userId={userId}
+              onUsage={setUsageFor}
+              onOpen={onOpen}
+              onManifest={setManifestFor}
+              onEdit={edit}
+              onDuplicate={onDuplicate}
+              onDelete={onDelete}
+              onDiagnose={setDiagnosisFor}
+              onMemory={setMemoryFor}
+              onConfirm={onConfirm}
+            />
+          ))}
+        </div>
+      )}
 
       {coachOpen && (
         <AgentCoach
@@ -395,18 +617,80 @@ export default function AgentsPage({ agents, models, kbs, userId, onOpen, onCrea
                 <label className="field"><span>名字 *</span><input className="input" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder="比如 老周" /></label>
                 <label className="field"><span>职位 *</span><input className="input" value={form.role} onChange={(e) => setForm({ ...form, role: e.target.value })} placeholder="比如 产品经理" /></label>
               </div>
-              <label className="field"><span>头像颜色</span>
+              <div className="field">
+                <span>头像</span>
+                <div className="profile-avatar-edit agent-avatar-edit">
+                  <div
+                    className={`profile-avatar profile-avatar-preview${form.avatar ? ' has-img' : ''}`}
+                    style={{ background: `${form.color}22`, borderColor: form.color, color: form.color }}
+                  >
+                    {form.avatar
+                      ? <img className="profile-avatar-img" src={form.avatar} alt="" draggable={false} />
+                      : (form.name.trim().slice(0, 1) || 'AI')}
+                  </div>
+                  <div className="profile-avatar-tools">
+                    <div className="profile-avatar-title">智能体头像</div>
+                    <div className="profile-avatar-desc">上传图片会居中裁剪成正方形；不上传则使用下方颜色 + 名字首字。</div>
+                    <div className="profile-avatar-btns">
+                      <button type="button" className="btn" onClick={() => avatarInputRef.current?.click()}>上传头像</button>
+                      {form.avatar && (
+                        <button type="button" className="btn" onClick={() => setForm({ ...form, avatar: '' })}>恢复首字头像</button>
+                      )}
+                    </div>
+                  </div>
+                  <input
+                    ref={avatarInputRef}
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp,image/gif,image/*"
+                    style={{ display: 'none' }}
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      if (f) pickAvatar(f);
+                      e.target.value = '';
+                    }}
+                  />
+                </div>
                 <div className="swatches">
                   {COLORS.map((c) => (
-                    <button key={c} type="button" className={`swatch ${form.color === c ? 'on' : ''}`} style={{ background: c }} onClick={() => setForm({ ...form, color: c })} />
+                    <button key={c} type="button" title={`头像底色 ${c}`} className={`swatch ${form.color === c ? 'on' : ''}`} style={{ background: c }} onClick={() => setForm({ ...form, color: c })} />
                   ))}
                 </div>
-              </label>
+              </div>
               <label className="field"><span>一句话简介</span><input className="input" value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} placeholder="它会怎么参与讨论" /></label>
               <div className="two">
                 <label className="field"><span>分组</span><input className="input" value={form.group ?? ''} onChange={(e) => setForm({ ...form, group: e.target.value })} placeholder="比如 电商团队（留空=未分组）" /></label>
-                <label className="field"><span>标签（逗号分隔）</span><input className="input" value={form.tagsText} onChange={(e) => setForm({ ...form, tagsText: e.target.value })} placeholder="前端，后端" /></label>
+                <label className="field"><span>标签（逗号分隔）</span><input className="input" value={form.tagsText} onChange={(e) => setForm({ ...form, tagsText: e.target.value, tags: parseTags(e.target.value) })} placeholder="前端，后端" /></label>
               </div>
+              {(formTags.length > 0 || allTags.length > 0) && (
+                <div className="field agent-tag-field">
+                  <span>标签管理</span>
+                  {formTags.length > 0 && (
+                    <div className="agent-tag-editor">
+                      {formTags.map((t) => (
+                        <span key={t} className="tag-tag">
+                          {t}
+                          <button type="button" title={`移除标签 ${t}`} onClick={() => removeFormTag(t)}>×</button>
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                  {allTags.length > 0 && (
+                    <div className="tag-suggest">
+                      <span className="tag-suggest-label">点击已有标签快速添加 / 取消：</span>
+                      {allTags.map((t) => (
+                        <button
+                          key={t}
+                          type="button"
+                          className={`chip ${formTags.includes(t) ? 'on' : ''}`}
+                          onClick={() => toggleFormTag(t)}
+                        >
+                          {t}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
               <label className="field"><span>擅长（逗号分隔）</span><input className="input" value={form.skillsText} onChange={(e) => setForm({ ...form, skillsText: e.target.value })} placeholder="需求拆解，优先级排序" /></label>
               <label className="field"><span>人设 / system prompt</span><textarea className="input" rows={4} value={form.systemPrompt} onChange={(e) => setForm({ ...form, systemPrompt: e.target.value })} placeholder="你是老周，产品经理。只谈用户价值、场景和优先级。" /></label>
               <div className="two">

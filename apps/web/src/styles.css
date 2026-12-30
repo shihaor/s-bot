@@ -2095,6 +2095,7 @@ html { transition: background-color 0.16s ease, color 0.16s ease; }
 .hp-chain-step-btn:hover { background: rgba(91, 140, 255, .22); border-color: rgba(91, 140, 255, .5); }
 .hp-chain-step-btn.primary { background: linear-gradient(180deg, #5b8cff, #3f6de0); border-color: #4c78e8; color: #fff; font-weight: 600; }
 .hp-agent-av.unassigned { color: var(--text-faint); border: 1px dashed var(--border); background: var(--bg-soft); }
+.hp-agent-av.has-img { padding: 0; overflow: hidden; }
 .hp-chain-view { color: var(--accent); font-size: 10.5px; white-space: nowrap; }
 .hp-chain-view:hover { text-decoration: underline; }
 
@@ -4416,6 +4417,59 @@ html { transition: background-color 0.16s ease, color 0.16s ease; }
   font-size: 10px;
 }
 .agent-grid .card .card-foot .agent-memory-btn.diag-btn { margin-left: auto; }
+
+/* ---------- 智能体库：搜索 / 标签 / 头像卡片 ---------- */
+.agent-toolbar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; max-width: 1000px; margin-bottom: 12px; }
+.agent-search { position: relative; flex: 1 1 300px; max-width: 460px; display: flex; align-items: center; }
+.agent-search-ico { position: absolute; left: 10px; display: inline-flex; color: var(--text-faint); pointer-events: none; }
+.agent-search .input { height: 34px; padding-left: 31px; padding-right: 30px; font-size: 12px; }
+.agent-search-clear { position: absolute; right: 7px; width: 20px; height: 20px; border: 0; border-radius: 50%; background: transparent; color: var(--text-faint); cursor: pointer; font-size: 15px; line-height: 1; display: grid; place-items: center; }
+.agent-search-clear:hover { color: var(--text); background: var(--bg-hover); }
+.agent-count { font-size: 11px; color: var(--text-faint); }
+.agent-filter-reset { height: 28px; padding: 0 10px; font-size: 11px; }
+.agent-empty { max-width: 1000px; border: 1px dashed var(--border); border-radius: 12px; padding: 34px 20px; text-align: center; color: var(--text-faint); }
+.agent-empty h3 { font-size: 14px; color: var(--text-dim); margin-bottom: 6px; }
+.agent-empty p { font-size: 12px; margin-bottom: 12px; }
+.agent-grid.agent-lib-grid { grid-template-columns: repeat(auto-fill, minmax(272px, 1fr)); align-items: stretch; }
+.agent-grid .card.agent-lib-card { width: auto; min-height: 246px; height: auto; padding: 14px; display: flex; flex-direction: column; overflow: hidden; box-sizing: border-box; }
+.agent-grid .card.agent-lib-card .card-top { flex: none; padding-right: 0; margin-bottom: 9px; align-items: flex-start; gap: 10px; min-width: 0; }
+.agent-grid .card.agent-lib-card .card-top > .av { flex: 0 0 auto; width: 38px; height: 38px; min-width: 38px; aspect-ratio: 1 / 1; border-radius: 50%; }
+.agent-grid .card.agent-lib-card .card-top h3 { font-size: 14px; font-weight: 600; line-height: 1.35; }
+.agent-grid .card.agent-lib-card .card-top .role { font-size: 11px; color: var(--text-faint); margin-top: 2px; }
+.agent-grid .card.agent-lib-card .card-top h3,
+.agent-grid .card.agent-lib-card .card-top .role { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+.agent-grid .card.agent-lib-card > p { flex: none; margin: 0; font-size: 12px; color: var(--text-dim); line-height: 1.55; min-height: 37px; max-height: 37px; white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; word-break: break-word; }
+.agent-lib-card .agent-card-tags { flex: none; margin-top: 7px; min-width: 0; }
+.agent-lib-card .agent-tags-wrap { position: relative; min-width: 0; }
+.agent-grid .card.agent-lib-card .kb-tags { margin-top: 0; display: flex; flex-wrap: wrap; gap: 4px 5px; height: auto; min-height: 22px; max-height: none; overflow: hidden; min-width: 0; }
+.agent-grid .card.agent-lib-card .kb-tags.collapsed { max-height: 22px; flex-wrap: wrap; overflow: hidden; }
+.agent-grid .card.agent-lib-card .kb-tags.expanded { max-height: none; overflow: visible; }
+.agent-grid .card.agent-lib-card .kb-tags > span { flex: 0 0 auto; min-width: 0; max-width: 150px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; line-height: 16px; }
+.agent-grid .card.agent-lib-card .kb-tags > .kb-tag { font-size: 9.5px; color: #ffd08a; background: rgba(245,165,36,0.1); border: 1px solid rgba(245,165,36,0.25); padding: 1px 6px; border-radius: 4px; }
+.agent-grid .card.agent-lib-card .kb-tags-measure { position: absolute; left: 0; right: 0; top: 0; visibility: hidden; pointer-events: none; max-height: none !important; overflow: visible !important; }
+.agent-lib-card .agent-tags-toggle { display: inline-flex; align-items: center; gap: 2px; margin-top: 3px; padding: 0; border: 0; background: transparent; color: var(--accent); font-size: 10.5px; line-height: 1.5; cursor: pointer; }
+.agent-lib-card .agent-tags-toggle:hover { text-decoration: underline; }
+.agent-lib-card .agent-card-meta { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 5px; margin-top: auto; padding-top: 10px; min-height: 22px; min-width: 0; }
+.agent-lib-card .agent-card-meta .tag,
+.agent-lib-card .agent-card-meta .group-tag { font-size: 10px; max-width: 130px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding: 1px 6px; border-radius: 5px; }
+.agent-lib-card .agent-card-meta .tag { color: var(--text-dim); background: var(--bg-soft); border: 1px solid var(--border-soft); }
+.agent-lib-card .agent-card-meta .visibility { margin-left: auto; font-size: 10px; color: var(--text-faint); white-space: nowrap; }
+.agent-grid .card.agent-lib-card .card-foot { flex: none; margin-top: 8px; padding-top: 9px; height: auto; display: flex; align-items: center; justify-content: space-between; gap: 6px; overflow: visible; white-space: normal; border-top: 1px solid var(--border-soft); }
+.agent-lib-card .card-actions { position: static; display: flex; align-items: center; gap: 2px; opacity: 1; transition: none; }
+.agent-lib-card .card-actions .mini { width: 24px; height: 24px; border-radius: 6px; }
+.agent-lib-card .agent-card-foot-btns { display: flex; align-items: center; gap: 4px; margin-left: auto; }
+.agent-grid .card.agent-lib-card .card-foot .agent-memory-btn { margin-left: 0; height: 22px; padding: 0 7px; font-size: 10px; }
+.agent-grid .card.agent-lib-card .card-foot .agent-memory-btn.diag-btn { margin-left: 0; }
+.agent-tag-field { margin-top: -4px; }
+.agent-tag-editor { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 7px; }
+.agent-tag-editor .tag-tag { display: inline-flex; align-items: center; gap: 4px; padding: 2px 6px 2px 8px; }
+.agent-tag-editor .tag-tag button { border: 0; background: transparent; color: inherit; cursor: pointer; font-size: 12px; line-height: 1; padding: 0; opacity: 0.7; }
+.agent-tag-editor .tag-tag button:hover { opacity: 1; }
+.tag-suggest { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.tag-suggest-label { font-size: 10.5px; color: var(--text-faint); }
+.agent-avatar-edit { margin-bottom: 10px; }
+[data-theme="light"] .agent-lib-card .kb-tags > .kb-tag { color: #9a6200; }
+[data-theme="light"] .agent-empty { border-color: #cfd7e5; }
 
 /* ---------- 全局动效：弹框 / 抽屉 / 菜单 / 分组折叠 ---------- */
 @keyframes overlayIn { from { opacity: 0; } to { opacity: 1; } }

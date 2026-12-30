@@ -321,6 +321,7 @@ export async function createAgent(input: {
   name: string;
   role: string;
   color: string;
+  avatar?: string;
   description: string;
   skills: string[];
   systemPrompt: string;
@@ -976,6 +977,7 @@ export interface SharedAgentNoticeAgent {
   role?: string;
   color?: string;
   initial?: string;
+  avatar?: string;
   description?: string;
   owner?: string;
   model?: string;
@@ -2400,6 +2402,7 @@ export interface EfficiencyAgentSummary {
   role: string;
   color: string;
   initial: string;
+  avatar?: string;
   owner: string;
   desc: string;
   tasks: number;
@@ -4425,6 +4428,7 @@ export type ChatEvent =
       role: string;
       color: string;
       initial: string;
+      avatar?: string;
       model?: string;
     }
   | { type: 'message.delta'; id: string; delta: string }

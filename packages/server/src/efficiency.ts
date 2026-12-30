@@ -287,6 +287,7 @@ function agentViewBrief(c: AgentComputed) {
     role: c.agent.role,
     color: c.agent.color,
     initial: c.agent.initial,
+    avatar: c.agent.avatar || '',
     owner: c.agent.owner ?? c.agent.group ?? '',
     desc: c.agent.description || '',
     tasks: c.tasksProcessed,

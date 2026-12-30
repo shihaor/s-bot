@@ -382,6 +382,7 @@ interface Streaming {
   role: string;
   color: string;
   initial: string;
+  avatar?: string;
   text: string;
   tools: Array<{ toolId: string; name: string; detail: string; status: 'running' | 'ok' | 'failed'; output?: string; durationMs?: number }>;
 }
@@ -3029,6 +3030,7 @@ export default function App() {
     name: string;
     role: string;
     color: string;
+    avatar?: string;
     description: string;
     skills: string[];
     systemPrompt: string;
@@ -3110,6 +3112,12 @@ export default function App() {
     try {
       const agent = await updateAgentApi(id, input);
       setAgents((prev) => prev.map((a) => (a.id === id ? agent : a)));
+      setConversations((prev) => prev.map((c) => ({
+        ...c,
+        members: c.members.map((m) => (m.memberId === id && m.memberType === 'agent'
+          ? { ...m, name: agent.name, role: agent.role, color: agent.color, initial: agent.initial, avatar: agent.avatar ?? '' }
+          : m)),
+      })));
       showToast('已保存');
     } catch (e) {
       showToast(String(e));
@@ -3134,6 +3142,7 @@ export default function App() {
         name: `${agent.name} 2`,
         role: agent.role,
         color: agent.color,
+        avatar: agent.avatar ?? '',
         description: agent.description,
         skills: agent.skills,
         systemPrompt: agent.systemPrompt,
@@ -3141,6 +3150,8 @@ export default function App() {
         visibility: agent.visibility,
         tools: agent.tools,
         kbIds: agent.kbIds,
+        group: agent.group ?? '',
+        tags: agent.tags ?? [],
       } as any);
       setAgents((prev) => [...prev, copy]);
       // 复制的智能体也自动开一个单聊，方便直接在消息列表里找到
@@ -3479,6 +3490,7 @@ export default function App() {
                 role: e.role,
                 color: e.color,
                 initial: e.initial,
+                avatar: e.avatar || '',
                 text: '',
                 tools: [],
               },
@@ -3691,6 +3703,7 @@ export default function App() {
               role: e.role,
               color: e.color,
               initial: e.initial,
+              avatar: e.avatar || '',
               text: '',
               tools: [],
             },
@@ -4965,6 +4978,7 @@ export default function App() {
                 role: e.role,
                 color: e.color,
                 initial: e.initial,
+                avatar: e.avatar || '',
                 text: '',
                 tools: [],
               },
@@ -7140,10 +7154,10 @@ export default function App() {
                       {active.members.slice(0, 3).map((m) => (
                         <span
                           key={m.memberId}
-                          className="av"
+                          className={`av${m.avatar ? ' has-img' : ''}`}
                           style={{ width: 20, height: 20, flexBasis: 20, fontSize: 9, background: `${m.color}22`, border: `2px solid ${m.color}`, color: m.color }}
                         >
-                          {m.initial}
+                          {m.avatar ? <img className="av-img" src={m.avatar} alt="" draggable={false} /> : m.initial}
                         </span>
                       ))}
                     </span>
@@ -7375,7 +7389,7 @@ export default function App() {
                     const activeTool = [...streaming.tools].reverse().find((t) => t.status === 'running') ?? null;
                     return (
                       <div className="msg gap streaming">
-                        <Avatar name={streaming.name} initial={streaming.initial} color={streaming.color} />
+                        <Avatar name={streaming.name} initial={streaming.initial} color={streaming.color} avatar={streaming.avatar} />
                         <div className="msg-body">
                           <div className="meta">
                             <span className="name" style={{ color: streaming.color }}>{streaming.name}</span>
