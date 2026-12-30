@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import ServerTerminal from './ServerTerminal';
 import {
   createServer,
   deleteServer,
@@ -56,6 +57,7 @@ export default function ServersPage({ onToast }: Props) {
   const [form, setForm] = useState<Form>({ ...EMPTY });
   const [busy, setBusy] = useState(false);
   const [testing, setTesting] = useState(false);
+  const [terminalFor, setTerminalFor] = useState<ServerInfo | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -64,6 +66,7 @@ export default function ServersPage({ onToast }: Props) {
   }, []);
 
   function pick(s: ServerInfo) {
+    setTerminalFor((cur) => (cur && cur.id !== s.id ? null : cur));
     setForm({
       id: s.id,
       name: s.name,
@@ -148,8 +151,10 @@ export default function ServersPage({ onToast }: Props) {
     if (!window.confirm(`删除「${form.name || form.host}」？私钥文件也会一并删除。`)) return;
     setBusy(true);
     try {
-      await deleteServer(form.id);
+      const removedId = form.id;
+      await deleteServer(removedId);
       onToast('已删除');
+      setTerminalFor((cur) => (cur && cur.id === removedId ? null : cur));
       setForm({ ...EMPTY });
       await refresh();
     } catch (e) {
@@ -170,6 +175,23 @@ export default function ServersPage({ onToast }: Props) {
     } catch (e) {
       onToast(String((e as Error).message ?? e));
     }
+  }
+
+  function toggleEmbeddedTerminal() {
+    if (!form.id) {
+      onToast('先保存服务器，再打开内嵌终端');
+      return;
+    }
+    if (terminalFor?.id === form.id) {
+      setTerminalFor(null);
+      return;
+    }
+    const target = servers.find((s) => s.id === form.id);
+    if (!target) {
+      onToast('找不到服务器记录，请刷新后重试');
+      return;
+    }
+    setTerminalFor(target);
   }
 
   async function installKey() {
@@ -381,13 +403,25 @@ export default function ServersPage({ onToast }: Props) {
               {busy ? '保存中…' : form.id ? '保存修改' : '保存'}
             </button>
             <button className="btn" disabled={busy || !form.id} onClick={() => void connect()}>打开 SSH 终端</button>
+            <button className="btn" disabled={busy || !form.id} onClick={toggleEmbeddedTerminal}>
+              {terminalFor?.id === form.id ? '关闭内嵌终端' : '内嵌终端'}
+            </button>
             <button className="btn" disabled={busy || !form.id} onClick={() => void remove()}>删除</button>
           </div>
           <p className="sub" style={{ margin: '8px 0 0' }}>
-            保存前可以先点「测试连接」验证密码/私钥；「打开 SSH 终端」会用独立终端进程直接连接（不依赖 Windows 自带的 ssh.exe），保存了密码就自动登录。智能体连接仍需要私钥。
+            保存前可以先点「测试连接」验证密码/私钥；「打开 SSH 终端」会用独立终端进程直接连接；「内嵌终端」在当前页面内打开交互式终端（xterm.js + ssh2），保存了密码或私钥即可直接登录。智能体连接仍需要私钥。
           </p>
         </div>
       </div>
+      {terminalFor && (
+        <ServerTerminal
+          key={terminalFor.id}
+          serverId={terminalFor.id}
+          serverLabel={`${terminalFor.name || terminalFor.host} · ${terminalFor.username ? `${terminalFor.username}@` : ''}${terminalFor.host}:${terminalFor.port}`}
+          onClose={() => setTerminalFor(null)}
+          onToast={onToast}
+        />
+      )}
     </div>
   );
 }

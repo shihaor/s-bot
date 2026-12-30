@@ -3825,6 +3825,116 @@ export async function installAgentKey(serverId: string): Promise<ServerInfo> {
   return body.data;
 }
 
+/* ---------- 服务器维护：内嵌 SSH 终端 ---------- */
+
+export interface ServerTerminalSession {
+  sessionId: string;
+  serverId: string;
+  host: string;
+  port: number;
+  username: string;
+}
+
+export type ServerTerminalEvent =
+  | { type: 'ready'; info: ServerTerminalSession }
+  | { type: 'data'; b64: string }
+  | { type: 'close'; reason: string }
+  | { type: 'error'; message: string };
+
+export async function openServerTerminal(serverId: string, cols: number, rows: number): Promise<ServerTerminalSession> {
+  const res = await apiFetch(`/api/servers/${encodeURIComponent(serverId)}/terminal`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ cols, rows }),
+  });
+  const body = (await res.json().catch(() => ({}))) as { data?: ServerTerminalSession; error?: string };
+  if (!res.ok || !body.data) throw new Error(body.error || `打开终端失败（${res.status}）`);
+  return body.data;
+}
+
+export async function writeServerTerminal(serverId: string, sessionId: string, data: string): Promise<void> {
+  const res = await apiFetch(`/api/servers/${encodeURIComponent(serverId)}/terminal/${encodeURIComponent(sessionId)}/input`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ data }),
+  });
+  if (!res.ok) {
+    const body = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(body.error || `写入终端失败（${res.status}）`);
+  }
+}
+
+export async function resizeServerTerminal(serverId: string, sessionId: string, cols: number, rows: number): Promise<void> {
+  const res = await apiFetch(`/api/servers/${encodeURIComponent(serverId)}/terminal/${encodeURIComponent(sessionId)}/resize`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ cols, rows }),
+  });
+  if (!res.ok) {
+    const body = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(body.error || `调整终端大小失败（${res.status}）`);
+  }
+}
+
+export async function closeServerTerminal(serverId: string, sessionId: string): Promise<void> {
+  const res = await apiFetch(`/api/servers/${encodeURIComponent(serverId)}/terminal/${encodeURIComponent(sessionId)}`, { method: 'DELETE' });
+  if (!res.ok && res.status !== 404) {
+    const body = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(body.error || `关闭终端失败（${res.status}）`);
+  }
+}
+
+export async function streamServerTerminal(
+  serverId: string,
+  sessionId: string,
+  onEvent: (e: ServerTerminalEvent) => void,
+  signal?: AbortSignal,
+): Promise<void> {
+  const res = await apiFetch(
+    `/api/servers/${encodeURIComponent(serverId)}/terminal/${encodeURIComponent(sessionId)}/stream`,
+    { signal },
+  );
+  if (!res.ok || !res.body) {
+    const body = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(body.error || `连接终端输出流失败（${res.status}）`);
+  }
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buf = '';
+  let closed = false;
+  const dispatch = (block: string) => {
+    let event = 'message';
+    const data: string[] = [];
+    for (const line of block.split('\n')) {
+      if (line.startsWith('event:')) event = line.slice(6).trim();
+      else if (line.startsWith('data:')) data.push(line.slice(5).trim());
+    }
+    if (!data.length) return;
+    let payload: any = null;
+    try { payload = JSON.parse(data.join('\n')); } catch { return; }
+    if (event === 'ready') onEvent({ type: 'ready', info: payload as ServerTerminalSession });
+    else if (event === 'data' && typeof payload?.b64 === 'string') onEvent({ type: 'data', b64: payload.b64 });
+    else if (event === 'close') {
+      closed = true;
+      onEvent({ type: 'close', reason: String(payload?.reason || '终端已断开') });
+    } else if (event === 'error') onEvent({ type: 'error', message: String(payload?.message || '终端连接出错') });
+  };
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buf += decoder.decode(value, { stream: true });
+    let idx: number;
+    while ((idx = buf.indexOf('\n\n')) >= 0) {
+      const block = buf.slice(0, idx);
+      buf = buf.slice(idx + 2);
+      dispatch(block);
+    }
+  }
+  const tail = buf.trim();
+  if (tail) dispatch(tail);
+  if (!closed) onEvent({ type: 'close', reason: '终端连接已结束' });
+}
+
 /* ---------- Office 工具 ---------- */
 
 export interface OfficeStatus {

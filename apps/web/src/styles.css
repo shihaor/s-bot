@@ -4867,3 +4867,26 @@ html { transition: background-color 0.16s ease, color 0.16s ease; }
 [data-theme="light"] .work-auto-notice { border-color: rgba(59, 110, 240, .28); background: rgba(59, 110, 240, .05); }
 [data-theme="light"] .work-proj { color: #2f5bbf; background: rgba(59, 110, 240, .1); }
 [data-theme="light"] .work-error { color: #c0392b; background: rgba(217, 58, 69, .06); border-color: rgba(217, 58, 69, .25); }
+
+/* ---------- 服务器维护：页面内嵌 SSH 终端 ---------- */
+.server-terminal-card { margin-top: 16px; border: 1px solid var(--border); border-radius: 12px; background: #0b0e14; overflow: hidden; box-shadow: 0 14px 36px rgba(0, 0, 0, 0.28); }
+.server-terminal-head { display: flex; align-items: center; gap: 12px; padding: 9px 12px; background: #11151e; border-bottom: 1px solid rgba(255, 255, 255, 0.08); color: #d7dce5; }
+.server-terminal-title { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.server-terminal-title b { font-size: 12.5px; font-weight: 600; white-space: nowrap; }
+.server-terminal-status { font-size: 10px; padding: 1px 7px; border-radius: 999px; border: 1px solid rgba(255, 255, 255, 0.14); color: #96a3b8; white-space: nowrap; }
+.server-terminal-status.connected { color: #7fe3b8; border-color: rgba(61, 220, 151, 0.35); background: rgba(61, 220, 151, 0.08); }
+.server-terminal-status.connecting { color: #ffd08a; border-color: rgba(245, 165, 36, 0.35); background: rgba(245, 165, 36, 0.08); }
+.server-terminal-status.error { color: #ff9aa2; border-color: rgba(245, 82, 93, 0.35); background: rgba(245, 82, 93, 0.08); }
+.server-terminal-target { flex: 1; min-width: 0; text-align: right; font-size: 11px; color: #8592a8; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-family: Consolas, "Cascadia Mono", monospace; }
+.server-terminal-head .btn { height: 28px; padding: 0 10px; font-size: 11.5px; color: #b7c2d6; flex: none; }
+.server-terminal-head .btn:hover { background: rgba(255, 255, 255, 0.08); color: #fff; }
+.server-terminal-msg { padding: 6px 12px; font-size: 11.5px; line-height: 1.5; background: rgba(245, 165, 36, 0.08); color: #f4d29a; border-bottom: 1px solid rgba(255, 255, 255, 0.06); word-break: break-word; }
+.server-terminal-msg.error { background: rgba(245, 82, 93, 0.1); color: #ffb4ba; }
+.server-terminal-body { height: 380px; padding: 6px 8px; box-sizing: border-box; background: #0b0e14; overflow: hidden; }
+.server-terminal-body .xterm { height: 100%; width: 100%; }
+.server-terminal-body .xterm-viewport { background: #0b0e14 !important; scrollbar-width: thin; }
+.server-terminal-foot { padding: 6px 12px; font-size: 10.5px; color: #6f7b90; background: #11151e; border-top: 1px solid rgba(255, 255, 255, 0.06); }
+@media (max-width: 760px) {
+  .server-terminal-body { height: 300px; }
+  .server-terminal-target { display: none; }
+}

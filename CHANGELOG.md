@@ -4,6 +4,7 @@
 
 ## 0.2.87 — 2026-12-30
 
+- **服务器维护新增页面内嵌 SSH 终端（xterm.js + ssh2）**：服务器维护页保留原有「打开 SSH 终端」（独立系统终端窗口），新增「内嵌终端」按钮，在当前页面打开交互式终端（`@xterm/xterm` + `@xterm/addon-fit`，深色终端主题、自适应宽高、支持 Ctrl+Shift+C/V 复制粘贴）；服务端新增 SSH 会话管理（复用保存的密码/私钥/口令，凭据只在服务端使用）和 `POST /api/servers/:id/terminal`、SSE 输出流 `GET .../terminal/:sid/stream`、`input`、`resize`、`DELETE` 关闭接口；支持同服务器最多 2 个会话、全局 8 个、空闲 60 分钟自动回收，关闭页面/切换服务器自动断开。
 - **修复智能体给 Mattermost 发消息时提示「消息发送工具不可用 / 工具未加载」**：① 给智能体的提示词新增强制【Mattermost 消息】说明，明确工具名 `mattermost_send_channel` / `mattermost_list_channels`（可能带 `sbot-mattermost` 前缀，以当前工具列表为准）、参数 `channel_id` / `message` / `file_paths` 以及先查频道 ID 的用法；② Mattermost 设置保存、OAuth 单点登录成功/退出、首页 Mattermost 配置卡片保存后立即 `refreshConfig()` 再重启执行引擎，确保 `sbot-mattermost` MCP 配置与凭据及时生效；③ 不再因为暂时没有可用凭据就完全隐藏工具，MCP 工具始终注册并在调用时返回明确错误（未填写 Bot Token / 未完成单点登录、HTTP 401 凭据失效或过期），模型可据此准确提示用户在「设置 → Mattermost」修复，而不是笼统回复“工具未加载”。
 - **修复操作浏览器时工具循环保护误报「execute 以相同参数连续调用 3 次」**：同一工具调用 id 被引擎重复推送时只计一次；`session.tool.called` 未带 `input/args` 时回退使用流式入参文本，仍拿不到入参则只计总调用次数、不做相同参数误判；`execute` / `execute_code`（Code Mode 包装器）与浏览器相关工具在正常操作中经常连续重复相近步骤（等待页面加载、反复快照等），相同参数连续阈值放宽到 6 次、累计 12 次，单轮工具总调用 80 次及文本重复/超时保护保持不变。
 - **兼容 RAGFlow v0.27+/v1.0 检索参数校验（修复 code=102）**：旧请求固定传 `page_size=100` 且未传 `rerank_candidates_count`，新版 RAGFlow 默认 `rerank_candidates_count=64`，会因 `rerank_candidates_count` 必须 ≥ `page × page_size`（100）而直接拒绝所有检索（`code=102`）。现在预检索与 `kb_search` 统一改为 `page=1`、`page_size=30`、`rerank_candidates_count=100`，不再传已弃用的 `top_k` 限制，新旧版本 RAGFlow 均兼容；已用模拟 RAGFlow 参数校验的服务验证通过。

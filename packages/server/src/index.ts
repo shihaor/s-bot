@@ -225,6 +225,7 @@ import {
   slugifySkill, type SkillManifest,
 } from './skillSchema.js';
 import { generateAgentKeyPair, runSshCommand, testSshConnection } from './sshTest.js';
+import { closeTerminalSession, closeTerminalSessionsForServer, createTerminalSession, getTerminalSessionInfo, resizeTerminalSession, subscribeTerminal, writeTerminalInput } from './sshTerminal.js';
 import { installOffice, officeInstallState, officeNeedsRepair, officeStatus } from './office.js';
 import { downloadCloudAgent, listCloudTerminals, viewCloudTerminal } from './cloud.js';
 import { clearPackets, listPackets, netStatus, packetDetail, startCapture, stopCapture } from './network.js';
@@ -1293,6 +1294,7 @@ app.delete('/api/servers/:id', (c) => {
   const old = getServer(id);
   if (!old) return c.json({ error: '服务器不存在' }, 404);
   deleteServer(id);
+  closeTerminalSessionsForServer(id, '服务器已删除');
   if (old.keyPath && old.keyPath.startsWith(sshKeyDir)) {
     try { unlinkSync(old.keyPath); } catch { /* ignore */ }
   }
@@ -1487,6 +1489,100 @@ app.post('/api/ssh/open', async (c) => {
   } catch (e) {
     return c.json({ error: '打开终端失败：' + String((e as Error).message ?? e) }, 500);
   }
+});
+
+/* ---------- 服务器维护：页面内嵌 SSH 终端（xterm.js + ssh2） ---------- */
+
+app.post('/api/servers/:id/terminal', async (c) => {
+  const id = c.req.param('id');
+  const b = await c.req.json().catch(() => ({} as any));
+  try {
+    const info = await createTerminalSession(id, b?.cols, b?.rows);
+    return c.json({ data: info }, 201);
+  } catch (e) {
+    return c.json({ error: String((e as Error)?.message ?? e) }, 400);
+  }
+});
+
+app.get('/api/servers/:id/terminal/:sid/stream', (c) => {
+  const serverId = c.req.param('id');
+  const sid = c.req.param('sid');
+  const info = getTerminalSessionInfo(sid, serverId);
+  if (!info) return c.json({ error: '终端会话不存在或已关闭' }, 404);
+  return streamSSE(c, async (stream) => {
+    let finished = false;
+    let ping: NodeJS.Timeout | null = null;
+    let unsubscribe: () => void = () => { /* noop */ };
+    let resolveDone!: () => void;
+    const done = new Promise<void>((resolve) => { resolveDone = resolve; });
+    let chain: Promise<void> = Promise.resolve();
+    const sendEvent = (event: string, data: unknown) => {
+      chain = chain.then(() => stream.writeSSE({ event, data: JSON.stringify(data) })).catch(() => { /* 连接已断开 */ });
+      return chain;
+    };
+    const cleanup = () => {
+      if (ping) { clearInterval(ping); ping = null; }
+      try { unsubscribe(); } catch { /* ignore */ }
+    };
+    const finish = (reason: string) => {
+      if (finished) return;
+      finished = true;
+      cleanup();
+      void sendEvent('close', { reason }).finally(() => resolveDone());
+    };
+
+    await sendEvent('ready', info);
+    if (!finished) {
+      unsubscribe = subscribeTerminal(sid, (chunk) => {
+        if (!finished) void sendEvent('data', { b64: chunk.toString('base64') });
+      }, (reason) => { finish(reason); });
+      if (!getTerminalSessionInfo(sid, serverId)) {
+        finish('终端会话不存在或已关闭');
+      } else {
+        ping = setInterval(() => { if (!finished) void sendEvent('ping', {}); }, 15000);
+        ping.unref?.();
+      }
+    }
+    stream.onAbort(() => {
+      if (finished) return;
+      finished = true;
+      cleanup();
+      closeTerminalSession(sid, '页面已断开');
+      resolveDone();
+    });
+    await done;
+    cleanup();
+    await chain.catch(() => { /* ignore */ });
+  });
+});
+
+app.post('/api/servers/:id/terminal/:sid/input', async (c) => {
+  const serverId = c.req.param('id');
+  const sid = c.req.param('sid');
+  if (!getTerminalSessionInfo(sid, serverId)) return c.json({ error: '终端会话不存在或已关闭' }, 404);
+  const b = await c.req.json().catch(() => ({} as any));
+  const data = typeof b?.data === 'string' ? b.data : '';
+  const ok = writeTerminalInput(sid, data);
+  if (!ok) return c.json({ error: '写入终端失败，会话可能已断开' }, 404);
+  return c.json({ data: { ok: true } });
+});
+
+app.post('/api/servers/:id/terminal/:sid/resize', async (c) => {
+  const serverId = c.req.param('id');
+  const sid = c.req.param('sid');
+  if (!getTerminalSessionInfo(sid, serverId)) return c.json({ error: '终端会话不存在或已关闭' }, 404);
+  const b = await c.req.json().catch(() => ({} as any));
+  const ok = resizeTerminalSession(sid, b?.cols, b?.rows);
+  if (!ok) return c.json({ error: '调整终端大小失败' }, 404);
+  return c.json({ data: { ok: true } });
+});
+
+app.delete('/api/servers/:id/terminal/:sid', (c) => {
+  const sid = c.req.param('sid');
+  const serverId = c.req.param('id');
+  if (!getTerminalSessionInfo(sid, serverId)) return c.json({ error: '终端会话不存在或已关闭' }, 404);
+  closeTerminalSession(sid, '用户关闭终端');
+  return c.json({ data: { ok: true } });
 });
 
 app.post('/api/opencode/install', async (c) => {
