@@ -7,7 +7,7 @@
 # 产物（apps/desktop/resources/office）：
 #   plugin/     opencode-plugin-office v2 插件（含 node_modules）
 #   python/     内置 Python 3.12（可再分发，已裁剪 Doc/include/libs/tcl）
-#   wheels/     离线 wheels（python-docx / python-pptx / pillow / pymupdf 及其依赖）
+#   wheels/     离线 wheels（python-docx / python-pptx / pillow / pymupdf / msoffcrypto-tool 及其依赖，供 Office 与 Seafile 加密文件解密）
 param(
   [string]$PluginSource = "C:\Users\35739\Downloads\opencode-plugin-office-v2",
   [string]$PythonSource = ""
@@ -54,7 +54,8 @@ if (-not (Test-Path (Join-Path $office 'python/python.exe'))) {
 # 3. 离线 wheels
 New-Item -ItemType Directory -Force (Join-Path $office 'wheels') | Out-Null
 & py -3 -m pip download --only-binary=:all: -d (Join-Path $office 'wheels') `
-  python-docx==1.2.0 python-pptx==1.0.2 pillow==11.3.0 pymupdf==1.26.3
+  python-docx==1.2.0 python-pptx==1.0.2 pillow==11.3.0 pymupdf==1.26.3 `
+  msoffcrypto-tool==6.1.2
 Write-Host "wheels: 已下载"
 
 # 4. 技能

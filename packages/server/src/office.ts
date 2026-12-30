@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { getSettings, saveSettings } from './repo.js';
@@ -14,8 +14,24 @@ import { getSettings, saveSettings } from './repo.js';
 
 const dataDir = resolve(process.env.SBOT_DATA_DIR ?? dirname(process.env.SBOT_DB ?? './data/sbot.db'));
 
-/** 与 opencode-office-core 的 PINNED 保持一致（顺序即指纹文件的顺序） */
-const PINNED = ['pillow==11.3.0', 'pymupdf==1.26.3', 'python-docx==1.2.0', 'python-pptx==1.0.2'];
+/**
+ * 与 opencode-office-core 的 PINNED 保持一致（顺序即指纹文件的顺序）——插件侧 ensureVenv 用它判断
+ * ~/.cache/opencode-office/venv 是否可复用；离线环境下必须保持原样，不能随意改动。
+ */
+const CORE_PINNED = ['pillow==11.3.0', 'pymupdf==1.26.3', 'python-docx==1.2.0', 'python-pptx==1.0.2'];
+/**
+ * S-BOT 额外内置的离线依赖（随安装包 wheels 分发，内网无网络也能安装）：
+ * - msoffcrypto-tool + olefile + cryptography(cffi/pycparser)：识别并解密带打开密码的 Office 文档（docx/xlsx/pptx/doc/xls/ppt）
+ * - PDF 解密复用已有的 PyMuPDF（pymupdf）。
+ */
+const EXTRA_PINNED = ['cffi==2.1.1', 'cryptography==51.0.1', 'msoffcrypto-tool==6.1.2', 'olefile==0.47', 'pycparser==3.12'];
+const PINNED = [...CORE_PINNED, ...EXTRA_PINNED];
+/** wheels 目录里必须存在的额外 wheel（文件名词干，小写） */
+const EXTRA_WHEEL_PACKAGES = ['cffi', 'cryptography', 'msoffcrypto_tool', 'olefile', 'pycparser'];
+const CORE_FINGERPRINT = CORE_PINNED.join('\n');
+const SBOT_FINGERPRINT = PINNED.join('\n');
+const VENV_PACKAGES_MARKER = '.sbot-office-packages';
+const VENV_IMPORT_CHECK = 'import docx, pptx, PIL, fitz, msoffcrypto';
 
 export function officeDir(): string {
   const env = (process.env.SBOT_OFFICE_DIR ?? '').trim();
@@ -90,11 +106,50 @@ function venvPython(): string {
   return join(venvDir(), 'Scripts', 'python.exe');
 }
 
-function venvReady(): boolean {
-  const marker = join(venvDir(), '.fingerprint');
-  if (!existsSync(venvPython()) || !existsSync(marker)) return false;
+/** 现有 venv 是否仍被 opencode-office-core 认可（核心指纹未变） */
+function venvHasCoreFingerprint(): boolean {
   try {
-    return readFileSync(marker, 'utf8') === PINNED.join('\n');
+    const marker = join(venvDir(), '.fingerprint');
+    return existsSync(venvPython()) && existsSync(marker) && readFileSync(marker, 'utf8') === CORE_FINGERPRINT;
+  } catch {
+    return false;
+  }
+}
+
+/** venv 是否同时具备核心依赖与 S-BOT 额外内置的离线依赖（Office 解密等） */
+function venvReady(): boolean {
+  if (!venvHasCoreFingerprint()) return false;
+  try {
+    return readFileSync(join(venvDir(), VENV_PACKAGES_MARKER), 'utf8') === SBOT_FINGERPRINT;
+  } catch {
+    return false;
+  }
+}
+
+/** wheels 目录里是否已有全部额外内置包的 wheel */
+function hasBundledWheels(dir: string): boolean {
+  try {
+    const wheels = join(dir, 'wheels');
+    if (!existsSync(wheels)) return false;
+    const names = readdirSync(wheels).map((n) => n.toLowerCase());
+    return EXTRA_WHEEL_PACKAGES.every((pkg) => names.some((n) => n.startsWith(`${pkg}-`) && n.endsWith('.whl')));
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * 已启用 Office 且旧环境缺少 S-BOT 新内置的离线依赖（例如升级后缺 msoffcrypto-tool）时，需要后台原地补齐。
+ * 仅当安装包 office.zip 或本地 wheels 确实带新依赖时才返回 true。
+ */
+export function officeNeedsRepair(): boolean {
+  try {
+    if (!getSettings().officeEnabled) return false;
+    const dir = officeDir();
+    if (!existsSync(join(dir, 'plugin', 'package.json')) || !existsSync(join(dir, 'python', 'python.exe'))) return false;
+    if (venvReady()) return false;
+    const zip = officeZipPath();
+    return (!!zip && existsSync(zip)) || hasBundledWheels(dir);
   } catch {
     return false;
   }
@@ -248,6 +303,125 @@ async function extractAssets(zip: string, dir: string): Promise<{ ok: boolean; d
   }
 }
 
+/**
+ * 从新版 office.zip 只同步离线 wheels 与技能到已解压目录，不覆盖正在使用的 plugin/python，
+ * 用于 S-BOT 升级后给旧环境补齐 msoffcrypto-tool 等新内置依赖（内网无网络也能完成）。
+ */
+async function syncBundledAssets(zip: string, dir: string): Promise<{ ok: boolean; detail?: string }> {
+  const tmp = `${dir}.syncing`;
+  rmSync(tmp, { recursive: true, force: true });
+  mkdirSync(tmp, { recursive: true });
+  try {
+    let ok = false;
+    let detail = '';
+    const tar = await run('tar', ['-xf', zip, '-C', tmp], 300_000);
+    if (tar.code === 0 && existsSync(join(tmp, 'wheels'))) ok = true;
+    if (!ok) {
+      try {
+        const mod = await import('adm-zip');
+        const AdmZip = (mod as unknown as { default: new (p: string) => { extractAllTo: (to: string, overwrite: boolean) => void } }).default;
+        new AdmZip(zip).extractAllTo(tmp, true);
+        ok = existsSync(join(tmp, 'wheels'));
+      } catch (e) {
+        detail = tail(`${tar.out}\n${String(e)}`);
+      }
+    }
+    if (!ok) return { ok: false, detail: detail || 'office.zip 中没有 wheels 目录' };
+    const srcWheels = join(tmp, 'wheels');
+    const dstWheels = join(dir, 'wheels');
+    mkdirSync(dstWheels, { recursive: true });
+    for (const name of readdirSync(srcWheels)) {
+      const src = join(srcWheels, name);
+      if (existsSync(src)) cpSync(src, join(dstWheels, name), { force: true });
+    }
+    const srcSkill = join(tmp, 'skill', 'SKILL.md');
+    if (existsSync(srcSkill)) {
+      mkdirSync(join(dir, 'skill'), { recursive: true });
+      cpSync(srcSkill, join(dir, 'skill', 'SKILL.md'), { force: true });
+    }
+    return { ok: true, detail: '已同步离线依赖与技能' };
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+}
+
+async function createOfficeVenv(dir: string): Promise<{ ok: boolean; out: string }> {
+  rmSync(venvDir(), { recursive: true, force: true });
+  mkdirSync(dirname(venvDir()), { recursive: true });
+  const created = await run(join(dir, 'python', 'python.exe'), ['-m', 'venv', venvDir()], 180_000);
+  return { ok: created.code === 0, out: created.out };
+}
+
+async function installOfficePinned(dir: string): Promise<{ ok: boolean; out: string }> {
+  const wheels = join(dir, 'wheels');
+  const installed = await run(
+    venvPython(),
+    ['-m', 'pip', 'install', '--no-index', '--find-links', wheels, ...PINNED],
+    300_000,
+  );
+  return { ok: installed.code === 0, out: installed.out };
+}
+
+async function verifyOfficeVenv(): Promise<{ ok: boolean; out: string }> {
+  const check = await run(venvPython(), ['-c', VENV_IMPORT_CHECK], 60_000);
+  return { ok: check.code === 0, out: check.out };
+}
+
+function writeVenvMarkers(): void {
+  // 先写插件内核认可的指纹（保持离线可复用），再写 S-BOT 额外依赖标记
+  writeFileSync(join(venvDir(), '.fingerprint'), CORE_FINGERPRINT, 'utf8');
+  writeFileSync(join(venvDir(), VENV_PACKAGES_MARKER), SBOT_FINGERPRINT, 'utf8');
+}
+
+/** 确保离线解密所需的 Python 资源（内置 Python + wheels）在位，缺什么从 office.zip 补什么 */
+async function ensureDecryptAssets(dir: string): Promise<void> {
+  const zip = officeZipPath();
+  if (!existsSync(join(dir, 'python', 'python.exe')) || !existsSync(join(dir, 'plugin', 'package.json'))) {
+    if (!zip || !existsSync(zip)) throw new Error('缺少 Office/解密离线资源（office.zip），无法解密带密码的文件');
+    const r = await extractAssets(zip, dir);
+    if (!r.ok) throw new Error('准备解密环境失败：' + (r.detail || '解压 Office 资源失败'));
+  }
+  if (!hasBundledWheels(dir) && zip && existsSync(zip)) {
+    const r = await syncBundledAssets(zip, dir);
+    if (!r.ok) throw new Error('同步解密离线依赖失败：' + (r.detail || '未知错误'));
+  }
+  if (!hasBundledWheels(dir)) {
+    const names = existsSync(join(dir, 'wheels')) ? readdirSync(join(dir, 'wheels')).map((n) => n.toLowerCase()) : [];
+    const missing = EXTRA_WHEEL_PACKAGES.filter((pkg) => !names.some((n) => n.startsWith(`${pkg}-`) && n.endsWith('.whl')));
+    throw new Error(`解密离线依赖不完整：缺少 ${missing.join('、')} 的 wheel，请确认安装包内 office.zip 已更新`);
+  }
+}
+
+/**
+ * 供 Seafile 同步识别/解密加密文件使用：复用 Office 工具的内置 Python venv（离线安装，不联网）。
+ * 若 Office 工具尚未启用，会按需解压 office.zip 并创建 venv；不会自动打开 Office 工具开关。
+ */
+let decryptEnvPromise: Promise<string> | null = null;
+export function ensureDecryptPython(): Promise<string> {
+  if (decryptEnvPromise) return decryptEnvPromise;
+  decryptEnvPromise = (async () => {
+    if (venvReady()) return venvPython();
+    const dir = officeDir();
+    if (!existsSync(join(dir, 'python', 'python.exe')) || !hasBundledWheels(dir)) {
+      await ensureDecryptAssets(dir);
+    }
+    const reuse = venvHasCoreFingerprint();
+    if (!reuse) {
+      const created = await createOfficeVenv(dir);
+      if (!created.ok) throw new Error('创建解密 Python 环境失败：' + tail(created.out));
+    }
+    const installed = await installOfficePinned(dir);
+    if (!installed.ok) throw new Error('安装解密离线依赖失败：' + tail(installed.out));
+    const verified = await verifyOfficeVenv();
+    if (!verified.ok) throw new Error('解密依赖校验失败：' + tail(verified.out));
+    writeVenvMarkers();
+    return venvPython();
+  })().finally(() => {
+    decryptEnvPromise = null;
+  });
+  return decryptEnvPromise;
+}
+
 export interface InstallOfficeResult {
   ok: boolean;
   started: boolean;
@@ -298,6 +472,7 @@ export function installOffice(onDone?: () => void): InstallOfficeResult {
       }
       step('check', 'done', hasPlugin ? '资源已解压' : '安装包内已有 office.zip');
 
+      const bundleMissing = !hasBundledWheels(dir);
       if (!hasPlugin || !hasPython) {
         step('extract', 'running');
         if (zip && existsSync(zip)) {
@@ -311,12 +486,30 @@ export function installOffice(onDone?: () => void): InstallOfficeResult {
           step('extract', 'failed', '没有可解压的资源');
           throw new Error('安装包缺少 Office 资源');
         }
+      } else if (bundleMissing && zip && existsSync(zip)) {
+        // 旧版本已解压目录缺少新版离线依赖（msoffcrypto-tool 等）：只同步 wheels/技能，不覆盖插件与 Python
+        step('extract', 'running');
+        const r = await syncBundledAssets(zip, dir);
+        if (!r.ok) {
+          step('extract', 'failed', r.detail ?? '同步失败');
+          throw new Error('同步 Office 离线依赖失败：' + (r.detail ?? ''));
+        }
+        step('extract', 'done', r.detail);
       } else {
         step('extract', 'done', '已存在，跳过');
       }
 
       if (!existsSync(join(dir, 'python', 'python.exe'))) {
         throw new Error('解压后仍找不到内置 Python');
+      }
+      if (!hasBundledWheels(dir)) {
+        const names = existsSync(join(dir, 'wheels')) ? readdirSync(join(dir, 'wheels')).map((n) => n.toLowerCase()) : [];
+        const missing = EXTRA_WHEEL_PACKAGES.filter((pkg) => !names.some((n) => n.startsWith(`${pkg}-`) && n.endsWith('.whl')));
+        step('deps', 'failed', '缺少离线 wheel：' + missing.join('、'));
+        throw new Error(
+          `Office 离线依赖不完整：${join(dir, 'wheels')} 缺少 ${missing.join('、')} 的 wheel。` +
+          '请确认安装包内的 office.zip 已更新（而不是旧版 office.zip）。',
+        );
       }
 
       step('skill', 'running');
@@ -336,36 +529,35 @@ export function installOffice(onDone?: () => void): InstallOfficeResult {
       }
 
       if (!venvReady()) {
-        step('venv', 'running');
-        rmSync(venvDir(), { recursive: true, force: true });
-        mkdirSync(dirname(venvDir()), { recursive: true });
-        const created = await run(join(dir, 'python', 'python.exe'), ['-m', 'venv', venvDir()], 180_000);
-        if (created.code !== 0) {
-          step('venv', 'failed', tail(created.out));
-          throw new Error('创建 Python 环境失败：' + tail(created.out));
+        // 旧版 venv 的核心指纹未变（插件仍认可）时原地 pip 补齐额外内置依赖，不删除重建
+        const reuseVenv = venvHasCoreFingerprint();
+        if (reuseVenv) {
+          step('venv', 'done', '复用已有环境，原地补齐离线依赖');
+        } else {
+          step('venv', 'running');
+          const created = await createOfficeVenv(dir);
+          if (!created.ok) {
+            step('venv', 'failed', tail(created.out));
+            throw new Error('创建 Python 环境失败：' + tail(created.out));
+          }
+          step('venv', 'done');
         }
-        step('venv', 'done');
 
         step('deps', 'running');
-        const wheels = join(dir, 'wheels');
-        const installed = await run(
-          venvPython(),
-          ['-m', 'pip', 'install', '--no-index', '--find-links', wheels, ...PINNED],
-          300_000,
-        );
-        if (installed.code !== 0) {
+        const installed = await installOfficePinned(dir);
+        if (!installed.ok) {
           step('deps', 'failed', tail(installed.out));
           throw new Error('安装 Office 依赖失败：' + tail(installed.out));
         }
-        writeFileSync(join(venvDir(), '.fingerprint'), PINNED.join('\n'), 'utf8');
-        step('deps', 'done');
+        step('deps', 'done', reuseVenv ? '已补齐内置离线依赖' : undefined);
 
         step('verify', 'running');
-        const check = await run(venvPython(), ['-c', 'import docx, pptx, PIL, fitz'], 60_000);
-        if (check.code !== 0) {
+        const check = await verifyOfficeVenv();
+        if (!check.ok) {
           step('verify', 'failed', tail(check.out));
           throw new Error('依赖校验失败：' + tail(check.out));
         }
+        writeVenvMarkers();
         step('verify', 'done');
       } else {
         step('venv', 'done', '已存在，跳过');

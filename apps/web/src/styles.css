@@ -3713,6 +3713,27 @@ html { transition: background-color 0.16s ease, color 0.16s ease; }
 .sf-log-errors { margin-top: 8px; padding: 8px 10px; border-radius: 8px; border: 1px solid rgba(245, 82, 93, 0.3); background: rgba(245, 82, 93, 0.07); color: #ffb4ba; font-size: 11px; line-height: 1.6; }
 .sf-log-full { max-height: 44vh; min-height: 180px; }
 
+/* Seafile 待解除密码文件 / 输入密码弹窗 */
+.sf-locked-box { margin-top: 12px; padding: 10px 12px; border-radius: 10px; border: 1px solid rgba(242, 176, 77, 0.35); background: rgba(242, 176, 77, 0.06); }
+.sf-locked-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 12px; }
+.sf-locked-head b { color: #e7c27a; }
+.sf-locked-list { margin-top: 8px; display: flex; flex-direction: column; gap: 6px; max-height: 260px; overflow: auto; }
+.sf-locked-row { display: flex; align-items: center; gap: 10px; padding: 7px 9px; border-radius: 8px; border: 1px solid var(--border-soft); background: var(--bg-soft); }
+.sf-locked-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.sf-locked-main b { font-size: 12px; font-weight: 500; color: var(--text-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sf-locked-main .sub { white-space: normal; word-break: break-word; }
+.sf-unlock-sheet { width: 680px; max-width: calc(100vw - 40px); }
+.sf-unlock-field { display: flex; flex-direction: column; gap: 6px; font-size: 12px; color: var(--text-dim); }
+.sf-unlock-files { margin-top: 12px; border: 1px solid var(--border-soft); border-radius: 10px; overflow: hidden; }
+.sf-unlock-files-head { display: flex; align-items: center; justify-content: space-between; padding: 8px 10px; background: var(--bg-soft); border-bottom: 1px solid var(--border-soft); font-size: 12px; }
+.sf-unlock-file { display: flex; align-items: flex-start; gap: 8px; padding: 7px 10px; border-bottom: 1px solid var(--border-soft); cursor: pointer; font-size: 12px; }
+.sf-unlock-file:last-child { border-bottom: 0; }
+.sf-unlock-file input { margin-top: 3px; accent-color: var(--accent); }
+.sf-unlock-file > span { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.sf-unlock-file b { font-weight: 500; color: var(--text-dim); word-break: break-word; }
+.sf-unlock-error { margin-top: 10px; padding: 8px 10px; border-radius: 8px; border: 1px solid rgba(245, 82, 93, 0.3); background: rgba(245, 82, 93, 0.07); color: #ffb4ba; font-size: 11.5px; line-height: 1.5; }
+.sf-unlock-results { margin-top: 10px; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--border-soft); background: var(--bg-soft); font-size: 11.5px; line-height: 1.6; display: flex; flex-direction: column; gap: 4px; word-break: break-word; }
+
 /* 待发送队列增强：拖动排序 / 编辑 / 全部立即发送 */
 .send-queue-head .send-queue-all { margin-left: 6px; border: 1px solid var(--border); background: var(--bg-soft); color: var(--text-dim); font-size: 10.5px; padding: 2px 8px; border-radius: 6px; cursor: pointer; }
 .send-queue-head .send-queue-all:hover { color: #fff; background: var(--accent); border-color: var(--accent); }

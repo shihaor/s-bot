@@ -225,7 +225,7 @@ import {
   slugifySkill, type SkillManifest,
 } from './skillSchema.js';
 import { generateAgentKeyPair, runSshCommand, testSshConnection } from './sshTest.js';
-import { installOffice, officeInstallState, officeStatus } from './office.js';
+import { installOffice, officeInstallState, officeNeedsRepair, officeStatus } from './office.js';
 import { downloadCloudAgent, listCloudTerminals, viewCloudTerminal } from './cloud.js';
 import { clearPackets, listPackets, netStatus, packetDetail, startCapture, stopCapture } from './network.js';
 import { MAX_FILE_BYTES, fileBlobPath, getFileMeta, openFileStream, saveFromResponse, saveUpload } from './files.js';
@@ -248,7 +248,7 @@ import {
   startMattermostAuth,
 } from './mattermostAuth.js';
 import { forwardSbotMessageToMattermost, linkedMattermostChannelId, mattermostBridgeStatus, mattermostHumanId, openMattermostDmForUser, refreshMattermostBridge, startMattermostBridge } from './mattermostBridge.js';
-import { getSeafileStatus, refreshSeafileSync, seafileReposForUi, startSeafileSync, testSeafileConnection, triggerSeafileSync } from './seafileSync.js';
+import { getSeafileStatus, refreshSeafileSync, seafileReposForUi, startSeafileSync, testSeafileConnection, triggerSeafileSync, unlockSeafileFiles } from './seafileSync.js';
 import { cancelScheduledJob, createScheduledJob, listScheduledJobs, parseScheduleTime, startScheduler } from './scheduler.js';
 import { detectHomeActionKind, parseMattermostSendText, type HomeActionKind } from './homeActionIntent.js';
 import { broadcast, bus } from './events.js';
@@ -1514,6 +1514,21 @@ app.get('/api/seafile/repos', async (c) => {
 app.post('/api/seafile/sync-now', (c) => {
   const started = triggerSeafileSync('manual');
   return c.json({ data: { started, status: getSeafileStatus() } }, started ? 202 : 409);
+});
+app.post('/api/seafile/unlock', async (c) => {
+  const b = await c.req.json().catch(() => ({} as any));
+  const keys = Array.isArray(b?.keys)
+    ? (b.keys as unknown[]).map((k) => String(k ?? '').trim()).filter(Boolean)
+    : typeof b?.key === 'string' && b.key.trim() ? [b.key.trim()] : [];
+  const password = typeof b?.password === 'string' ? b.password : '';
+  if (!keys.length) return c.json({ error: '请选择要解除密码的文件', data: { results: [], status: getSeafileStatus() } }, 400);
+  if (!password) return c.json({ error: '请输入文件密码', data: { results: [], status: getSeafileStatus() } }, 400);
+  try {
+    const results = await unlockSeafileFiles(keys, password);
+    return c.json({ data: { results, status: getSeafileStatus() } });
+  } catch (e) {
+    return c.json({ error: String((e as Error)?.message ?? e), data: { results: [], status: getSeafileStatus() } }, 400);
+  }
 });
 
 app.get('/api/kb/datasets', async (c) => {
@@ -12252,6 +12267,21 @@ startSeafileSync();
 
 // 定时任务调度：每 5 秒检查到期任务（定时发送 Mattermost 频道消息等）
 startScheduler();
+
+// Office 内置依赖升级修复：已启用 Office 但旧环境缺少新内置的离线依赖（如 msoffcrypto-tool）时，
+// 后台用安装包自带的 wheels 原地补齐（不联网、不重建已有环境），完成后重启执行引擎让工具生效。
+try {
+  if (officeNeedsRepair()) {
+    installOffice(() => {
+      try {
+        refreshConfig();
+        restartSidecar();
+      } catch { /* ignore */ }
+    });
+  }
+} catch (e) {
+  console.warn('[s-bot] 后台修复 Office 依赖失败：' + String((e as Error)?.message ?? e));
+}
 
 /** 手动上报 / 查看上报状态（设置页用） */
 app.post('/api/sbot/report-now', async (c) => {

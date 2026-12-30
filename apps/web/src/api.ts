@@ -4242,9 +4242,38 @@ export interface SeafileSyncSummary {
   recovered: number;
   failed: number;
   skipped: number;
+  locked?: number;
   parsed: number;
   createdDatasets: number;
   errors: string[];
+}
+
+export interface SeafileLockedFile {
+  key: string;
+  repoName: string;
+  path: string;
+  name: string;
+  size: number;
+  datasetName: string;
+  encryptionKind: 'pdf' | 'office' | '';
+  encryptionLabel: string;
+  realFormat: string;
+  lockedAt: number;
+  lastUnlockError?: string;
+}
+
+export interface SeafileUnlockResult {
+  key: string;
+  repoName: string;
+  path: string;
+  name: string;
+  ok: boolean;
+  error?: string;
+  code?: string;
+  docId?: string;
+  docName?: string;
+  realFormat?: string;
+  correctedExt?: boolean;
 }
 
 export interface SeafileStatusData {
@@ -4260,9 +4289,11 @@ export interface SeafileStatusData {
     done: number;
     parsing: number;
     failed: number;
+    locked: number;
     managedDocs: number;
     pendingDeletes: number;
   };
+  lockedFiles?: SeafileLockedFile[];
   logs: string[];
   stateFile: string;
   logFile: string;
@@ -4292,6 +4323,21 @@ export async function triggerSeafileSync(): Promise<{ started: boolean; status: 
   const res = await apiFetch('/api/seafile/sync-now', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
   const body = (await res.json().catch(() => ({}))) as { data?: { started: boolean; status: SeafileStatusData }; error?: string };
   if (!body.data) throw new Error(body.error ?? `触发同步失败（${res.status}）`);
+  return body.data;
+}
+
+/** 解除一个或多个待解锁 Seafile 文件的密码并上传 RAGFlow（密码仅随本次请求发送，不保存） */
+export async function unlockSeafileFiles(keys: string[], password: string): Promise<{ results: SeafileUnlockResult[]; status: SeafileStatusData }> {
+  const res = await apiFetch('/api/seafile/unlock', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ keys, password }),
+  });
+  const body = (await res.json().catch(() => ({}))) as {
+    data?: { results: SeafileUnlockResult[]; status: SeafileStatusData };
+    error?: string;
+  };
+  if (!res.ok || !body.data) throw new Error(body.error ?? `解除密码失败（${res.status}）`);
   return body.data;
 }
 

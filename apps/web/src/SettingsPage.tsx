@@ -39,10 +39,12 @@ import {
   fetchSeafileRepos,
   testSeafileConnection,
   triggerSeafileSync,
+  unlockSeafileFiles,
   type SeafileMapping,
   type TlsException,
   type SeafileRepoInfo,
   type SeafileStatusData,
+  type SeafileUnlockResult,
   fetchSbotReportStatus,
   testGitlab,
   installOpencodeRuntime,
@@ -177,6 +179,12 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
   const [sfBusy, setSfBusy] = useState(false);
   const [sfReposBusy, setSfReposBusy] = useState(false);
   const [sfLogOpen, setSfLogOpen] = useState(false);
+  const [sfUnlockOpen, setSfUnlockOpen] = useState(false);
+  const [sfUnlockKeys, setSfUnlockKeys] = useState<string[]>([]);
+  const [sfUnlockPassword, setSfUnlockPassword] = useState('');
+  const [sfUnlockBusy, setSfUnlockBusy] = useState(false);
+  const [sfUnlockResults, setSfUnlockResults] = useState<SeafileUnlockResult[]>([]);
+  const [sfUnlockError, setSfUnlockError] = useState('');
   const [importables, setImportables] = useState<ImportableModel[]>([]);
   const [importOpen, setImportOpen] = useState(false);
   const [importPicked, setImportPicked] = useState<Set<string>>(new Set());
@@ -1058,6 +1066,46 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
       if (showMsg) onToast(String((e as Error)?.message ?? e));
     } finally {
       setSfReposBusy(false);
+    }
+  }
+
+  function openSfUnlock(keys: string[]) {
+    setSfUnlockKeys([...new Set(keys.filter(Boolean))]);
+    setSfUnlockPassword('');
+    setSfUnlockResults([]);
+    setSfUnlockError('');
+    setSfUnlockOpen(true);
+  }
+
+  function closeSfUnlock() {
+    if (sfUnlockBusy) return;
+    setSfUnlockOpen(false);
+    setSfUnlockPassword('');
+    setSfUnlockResults([]);
+    setSfUnlockError('');
+  }
+
+  async function submitSfUnlock() {
+    if (sfUnlockBusy) return;
+    if (!sfUnlockKeys.length) { setSfUnlockError('请至少勾选一个待解锁文件'); return; }
+    if (!sfUnlockPassword) { setSfUnlockError('请输入文件打开密码'); return; }
+    setSfUnlockBusy(true);
+    setSfUnlockError('');
+    setSfUnlockResults([]);
+    try {
+      const r = await unlockSeafileFiles(sfUnlockKeys, sfUnlockPassword);
+      setSfUnlockResults(r.results);
+      setSfStatus(r.status);
+      const okCount = r.results.filter((x) => x.ok).length;
+      const failCount = r.results.length - okCount;
+      setSfUnlockKeys(r.results.filter((x) => !x.ok).map((x) => x.key));
+      onToast(okCount ? `已解除 ${okCount} 个文件的密码${failCount ? `，${failCount} 个失败` : ''}` : '没有文件解除成功，请查看失败原因');
+      if (okCount > 0) setSfUnlockPassword('');
+      void loadSfStatus();
+    } catch (e) {
+      setSfUnlockError(String((e as Error)?.message ?? e));
+    } finally {
+      setSfUnlockBusy(false);
     }
   }
 
@@ -2158,15 +2206,47 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
           </button>
           {sfStatus?.lastRun && (
             <span className="sub" style={{ margin: 0 }}>
-              上次同步 {new Date(sfStatus.lastRun.finishedAt).toLocaleString()}：新增 {sfStatus.lastRun.added} / 更新 {sfStatus.lastRun.updated} / 删除 {sfStatus.lastRun.deleted} / 去重 {sfStatus.lastRun.deduped} / 失败 {sfStatus.lastRun.failed}
+              上次同步 {new Date(sfStatus.lastRun.finishedAt).toLocaleString()}：新增 {sfStatus.lastRun.added} / 更新 {sfStatus.lastRun.updated} / 删除 {sfStatus.lastRun.deleted} / 去重 {sfStatus.lastRun.deduped} / 待密码 {sfStatus.lastRun.locked ?? 0} / 失败 {sfStatus.lastRun.failed}
             </span>
           )}
         </div>
 
         {sfStatus && (
           <div className="sub" style={{ marginTop: 8 }}>
-            已跟踪 {sfStatus.stats.files} 个文件（已完成 {sfStatus.stats.done} / 解析中 {sfStatus.stats.parsing} / 失败 {sfStatus.stats.failed}），管理 {sfStatus.stats.managedDocs} 个 RAGFlow 文档。
+            已跟踪 {sfStatus.stats.files} 个文件（已完成 {sfStatus.stats.done} / 解析中 {sfStatus.stats.parsing} / 失败 {sfStatus.stats.failed} / 待解除密码 {sfStatus.stats.locked ?? 0}），管理 {sfStatus.stats.managedDocs} 个 RAGFlow 文档。
             {sfStatus.error && <span style={{ color: 'var(--warn)' }}> 最近错误：{sfStatus.error}</span>}
+          </div>
+        )}
+
+        {sfStatus && (sfStatus.lockedFiles?.length ?? 0) > 0 && (
+          <div className="sf-locked-box">
+            <div className="sf-locked-head">
+              <b>待解除密码 {sfStatus.lockedFiles!.length} 个</b>
+              <span className="sub" style={{ margin: 0 }}>
+                这些文件带打开密码，RAGFlow 无法解析。输入密码后 S-BOT 会解密副本并上传（不修改 Seafile 原文件，密码不保存）。
+              </span>
+              <button
+                className="btn primary"
+                style={{ marginLeft: 'auto' }}
+                onClick={() => openSfUnlock(sfStatus.lockedFiles!.map((f) => f.key))}
+              >
+                输入密码批量解除
+              </button>
+            </div>
+            <div className="sf-locked-list">
+              {sfStatus.lockedFiles!.map((f) => (
+                <div key={f.key} className="sf-locked-row">
+                  <div className="sf-locked-main">
+                    <b title={f.path}>{f.repoName}{f.path}</b>
+                    <span className="sub" style={{ margin: 0 }}>
+                      {f.encryptionLabel} · {f.size >= 1024 * 1024 ? `${(f.size / 1024 / 1024).toFixed(1)} MB` : `${Math.max(1, Math.round(f.size / 1024))} KB`} · 目标数据集：{f.datasetName}
+                      {f.lastUnlockError ? ` · 上次失败：${f.lastUnlockError}` : ''}
+                    </span>
+                  </div>
+                  <button className="btn" onClick={() => openSfUnlock([f.key])}>解除密码</button>
+                </div>
+              ))}
+            </div>
           </div>
         )}
       </div>
@@ -2183,9 +2263,9 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
                 <div><span>配置</span><b className={sfStatus?.configured ? 'ok-text' : 'warn-text'}>{sfStatus?.configured ? '已配置' : '未配置'}</b></div>
                 <div><span>定时同步</span><b className={sfStatus?.enabled ? 'ok-text' : 'warn-text'}>{sfStatus?.enabled ? `已启用（每 ${sfStatus.intervalMinutes} 分钟）` : '未启用'}</b></div>
                 <div><span>当前</span><b>{sfStatus?.running ? '正在同步…' : '空闲'}</b></div>
-                <div><span>跟踪文件</span><b>{sfStatus?.stats.files ?? 0}（完成 {sfStatus?.stats.done ?? 0} / 解析中 {sfStatus?.stats.parsing ?? 0} / 失败 {sfStatus?.stats.failed ?? 0}）</b></div>
+                <div><span>跟踪文件</span><b>{sfStatus?.stats.files ?? 0}（完成 {sfStatus?.stats.done ?? 0} / 解析中 {sfStatus?.stats.parsing ?? 0} / 失败 {sfStatus?.stats.failed ?? 0} / 待解除密码 {sfStatus?.stats.locked ?? 0}）</b></div>
                 <div><span>管理文档</span><b>{sfStatus?.stats.managedDocs ?? 0} · 待删除 {sfStatus?.stats.pendingDeletes ?? 0}</b></div>
-                <div><span>上次同步</span><b>{sfStatus?.lastRun ? `${new Date(sfStatus.lastRun.finishedAt).toLocaleString()} · 新增 ${sfStatus.lastRun.added} / 更新 ${sfStatus.lastRun.updated} / 删除 ${sfStatus.lastRun.deleted} / 去重 ${sfStatus.lastRun.deduped} / 失败 ${sfStatus.lastRun.failed}` : '尚未同步'}</b></div>
+                <div><span>上次同步</span><b>{sfStatus?.lastRun ? `${new Date(sfStatus.lastRun.finishedAt).toLocaleString()} · 新增 ${sfStatus.lastRun.added} / 更新 ${sfStatus.lastRun.updated} / 删除 ${sfStatus.lastRun.deleted} / 去重 ${sfStatus.lastRun.deduped} / 待密码 ${sfStatus.lastRun.locked ?? 0} / 失败 ${sfStatus.lastRun.failed}` : '尚未同步'}</b></div>
               </div>
               {sfStatus?.missing?.length ? (
                 <div className="sf-missing-hint" style={{ marginTop: 8 }}>缺少配置：{sfStatus.missing.join('；')}</div>
@@ -2218,6 +2298,77 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
                 复制日志
               </button>
               <button className="btn primary" onClick={() => setSfLogOpen(false)}>关闭</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {sfUnlockOpen && (
+        <div className="overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) closeSfUnlock(); }}>
+          <div className="sheet sf-unlock-sheet">
+            <div className="sheet-head">
+              <h3>解除文件密码并同步 RAGFlow</h3>
+              <p>密码只用于本次解密请求，仅保存在本次请求内存中，不保存到磁盘或日志，也不会修改 Seafile 里的原文件。</p>
+            </div>
+            <div className="sheet-body">
+              <div className="sf-unlock-field">
+                <span>文件打开密码</span>
+                <input
+                  className="input"
+                  type="password"
+                  autoComplete="new-password"
+                  value={sfUnlockPassword}
+                  disabled={sfUnlockBusy}
+                  placeholder="输入文件密码（同一密码会依次尝试下面勾选的文件）"
+                  onChange={(e) => setSfUnlockPassword(e.target.value)}
+                  onKeyDown={(e) => { if (e.key === 'Enter' && !sfUnlockBusy) void submitSfUnlock(); }}
+                />
+              </div>
+              <div className="sf-unlock-files">
+                <div className="sf-unlock-files-head">
+                  <b>要解除的文件（已选 {sfUnlockKeys.length} / 待解锁 {sfStatus?.lockedFiles?.length ?? 0}）</b>
+                  <button
+                    className="btn"
+                    disabled={sfUnlockBusy || !(sfStatus?.lockedFiles?.length)}
+                    onClick={() => setSfUnlockKeys((sfStatus?.lockedFiles ?? []).map((f) => f.key))}
+                  >
+                    全选
+                  </button>
+                </div>
+                {(sfStatus?.lockedFiles ?? []).map((f) => (
+                  <label key={f.key} className="sf-unlock-file">
+                    <input
+                      type="checkbox"
+                      checked={sfUnlockKeys.includes(f.key)}
+                      disabled={sfUnlockBusy}
+                      onChange={(e) => setSfUnlockKeys((prev) => (e.target.checked ? [...new Set([...prev, f.key])] : prev.filter((k) => k !== f.key)))}
+                    />
+                    <span>
+                      <b>{f.repoName}{f.path}</b>
+                      <span className="sub" style={{ margin: 0 }}>{f.encryptionLabel} · 真实格式 {f.realFormat || '未知'} · 目标数据集 {f.datasetName}</span>
+                    </span>
+                  </label>
+                ))}
+                {!(sfStatus?.lockedFiles?.length) && <div className="sub">当前没有待解除密码的文件。</div>}
+              </div>
+              {sfUnlockError && <div className="sf-unlock-error">{sfUnlockError}</div>}
+              {sfUnlockResults.length > 0 && (
+                <div className="sf-unlock-results">
+                  {sfUnlockResults.map((r) => (
+                    <div key={r.key} className={r.ok ? 'ok-text' : 'warn-text'}>
+                      {r.ok
+                        ? `✅ ${r.repoName}${r.path}：已解除密码并上传${r.correctedExt ? `（按真实格式 .${r.realFormat} 修正后缀）` : ''}，等待 RAGFlow 解析`
+                        : `❌ ${r.repoName}${r.path}：${r.error || '解除失败'}`}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+            <div className="sheet-foot">
+              <button className="btn" disabled={sfUnlockBusy} onClick={closeSfUnlock}>{sfUnlockResults.some((r) => r.ok) ? '关闭' : '取消'}</button>
+              <button className="btn primary" disabled={sfUnlockBusy || !sfUnlockPassword || !sfUnlockKeys.length} onClick={() => void submitSfUnlock()}>
+                {sfUnlockBusy ? '解密并上传中…' : '解密并同步到 RAGFlow'}
+              </button>
             </div>
           </div>
         </div>

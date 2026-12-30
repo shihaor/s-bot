@@ -14,6 +14,17 @@ import {
   uploadDocumentForSync,
   type RfDocument,
 } from './ragflow.js';
+import {
+  SeafileCryptoError,
+  decryptSeafileBuffer,
+  detectSeafileFile,
+  encryptionLabel,
+  mimeForExt,
+  replacePathExt,
+  uploadExtFor,
+  type SeafileDetectResult,
+  type SeafileEncryptionKind,
+} from './seafileCrypto.js';
 
 /**
  * Seafile → RAGFlow 定时增量同步：
@@ -46,6 +57,8 @@ export interface SyncSummary {
   recovered: number;
   failed: number;
   skipped: number;
+  /** 本轮新发现/更新的带打开密码文件数（待用户输入密码解除，不计入失败） */
+  locked: number;
   parsed: number;
   createdDatasets: number;
   errors: string[];
@@ -81,11 +94,23 @@ interface FileRecord {
   docName: string;
   docId: string;
   contentHash?: string;
-  status: 'pending' | 'parsing' | 'done' | 'failed';
+  status: 'pending' | 'parsing' | 'done' | 'failed' | 'locked';
   attempts: number;
   lastError?: string;
   updatedAt: number;
   parsedAt?: number;
+  /** 加密类型（locked 或曾解密上传的文件保留，便于展示与排查） */
+  encryptionKind?: SeafileEncryptionKind;
+  /** 识别到的真实格式（pdf/docx/doc/xlsx/xls/pptx/ppt 等） */
+  realFormat?: string;
+  /** 实际上传给 RAGFlow 的扩展名（扩展名与真实格式不一致时会被修正） */
+  uploadExt?: string;
+  /** 首次发现需要密码的时间 */
+  lockedAt?: number;
+  /** 最近一次解除密码/解密失败的原因（不含密码） */
+  lastUnlockError?: string;
+  /** 是否已按新逻辑做过格式/加密检测（用于升级后让旧版本失败记录再检测一次，之后正常走重试上限） */
+  formatChecked?: boolean;
 }
 
 interface HashDoc {
@@ -320,21 +345,27 @@ async function scanSeafileDir(
   }
 }
 
-function extMime(ext: string): string {
-  switch (ext) {
-    case 'pdf': return 'application/pdf';
-    case 'docx': return 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
-    case 'doc': return 'application/msword';
-    case 'xlsx': return 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
-    case 'xls': return 'application/vnd.ms-excel';
-    case 'pptx': return 'application/vnd.openxmlformats-officedocument.presentationml.presentation';
-    case 'ppt': return 'application/vnd.ms-powerpoint';
-    case 'md': return 'text/markdown';
-    case 'txt': return 'text/plain';
-    case 'html': case 'htm': return 'text/html';
-    case 'csv': return 'text/csv';
-    default: return 'application/octet-stream';
-  }
+/** 计算上传 RAGFlow 的目标：按真实格式修正扩展名/MIME 并生成文档名（原 Seafile 文件名和路径不变） */
+function resolveUploadTarget(repoName: string, filePath: string, originalName: string, realFormat: string, contentHash: string): {
+  uploadExt: string;
+  docName: string;
+  mime: string;
+} {
+  const origExt = extOf(originalName);
+  const uploadExt = uploadExtFor(originalName, realFormat || origExt);
+  const uploadPath = uploadExt && uploadExt !== origExt ? replacePathExt(filePath, uploadExt) : filePath;
+  return {
+    uploadExt,
+    docName: buildDocName(repoName, uploadPath, contentHash),
+    mime: mimeForExt(uploadExt),
+  };
+}
+
+/** 已上传文档对应的路径（依据记录中的 uploadExt 还原，用于判断新旧文档名是否相同） */
+function uploadedPathOf(filePath: string, originalName: string, uploadExt: string | undefined): string {
+  const origExt = extOf(originalName);
+  const ext = uploadExt || origExt;
+  return ext && ext !== origExt ? replacePathExt(filePath, ext) : filePath;
 }
 
 /** 从 Seafile 返回的 JSON/HTML 文本中提取真实下载链接（新版 Seafile 下载接口可能先返回 {"url":"..."}） */
@@ -515,6 +546,7 @@ function newSummary(reason: string): SyncSummary {
     recovered: 0,
     failed: 0,
     skipped: 0,
+    locked: 0,
     parsed: 0,
     createdDatasets: 0,
     errors: [],
@@ -672,9 +704,7 @@ async function processUpload(
 ): Promise<void> {
   const key = `${mapping.id}:${file.path}`;
   const rawDocName = recoveryDocName(repoName, file.path);
-  if (!ctx.dedup) {
-    // 关闭去重时不复用哈希索引
-  }
+  const origExt = extOf(file.name);
   let buffer: Buffer;
   let hash: string;
   try {
@@ -704,11 +734,62 @@ async function processUpload(
       status: 'failed',
       attempts: priorAttempts + 1,
       lastError: msg,
+      formatChecked: true,
       updatedAt: Date.now(),
     };
     persistState();
     return;
   }
+
+  // 识别真实格式与打开密码：带密码的文件不直接上传 RAGFlow，记录为 locked 等待用户在设置页输入密码解除
+  let detection: SeafileDetectResult;
+  try {
+    detection = await detectSeafileFile(buffer, file.name);
+  } catch (e) {
+    const msg = String((e as Error)?.message ?? e);
+    log('warn', `识别文件格式失败，按未加密文件继续处理：${file.path}：${msg}`, { repoId });
+    detection = { container: 'other', format: origExt, encrypted: false, encryptionKind: '' };
+  }
+  if (detection.encrypted) {
+    const prev = state.files[key];
+    if (prev?.docId) {
+      // 之前上传过加密原文件（例如旧版本同步留下的解析失败文档）：先解除引用并删除由本程序管理的旧文档
+      await detachFileRecord(ctx, key, true);
+    }
+    const lockedAt = prev?.status === 'locked' && prev.lockedAt ? prev.lockedAt : Date.now();
+    state.files[key] = {
+      key,
+      mappingId: mapping.id,
+      repoId,
+      repoName,
+      path: file.path,
+      name: file.name,
+      seafileId: file.id,
+      size: file.size,
+      mtime: file.mtime,
+      datasetId,
+      datasetName: mapping.dataset,
+      docName: '',
+      docId: '',
+      contentHash: '',
+      status: 'locked',
+      attempts: priorAttempts,
+      encryptionKind: detection.encryptionKind || 'office',
+      realFormat: detection.format || origExt,
+      uploadExt: '',
+      lockedAt,
+      lastUnlockError: '',
+      formatChecked: true,
+      updatedAt: Date.now(),
+    };
+    ctx.summary.locked += 1;
+    log('warn', `发现带密码的文件，待用户输入密码后解除：${file.path}（${encryptionLabel(detection.encryptionKind, detection.format || origExt)}）`, { repoId, datasetId });
+    persistState();
+    return;
+  }
+
+  const realFormat = detection.format || origExt;
+  const target = resolveUploadTarget(repoName, file.path, file.name, realFormat, hash);
 
   // 内容哈希去重：同 dataset 下同 hash 复用已有文档
   if (ctx.dedup) {
@@ -737,6 +818,9 @@ async function processUpload(
           contentHash: hash,
           status: docStatus === 'done' ? 'done' : docStatus === 'failed' ? 'failed' : 'parsing',
           attempts: existingHash.attempts,
+          realFormat,
+          uploadExt: target.uploadExt,
+          formatChecked: true,
           updatedAt: Date.now(),
         };
         ctx.summary.deduped += 1;
@@ -750,8 +834,8 @@ async function processUpload(
     }
   }
 
-  const docName = buildDocName(repoName, file.path, hash);
-  const mime = extMime(extOf(file.name));
+  const docName = target.docName;
+  const mime = target.mime;
   try {
     const uploaded = await uploadDocumentForSync(datasetId, docName, buffer, mime);
     const doc = uploaded.doc;
@@ -779,6 +863,9 @@ async function processUpload(
       contentHash: hash,
       status: 'parsing',
       attempts: priorAttempts,
+      realFormat,
+      uploadExt: target.uploadExt,
+      formatChecked: true,
       updatedAt: Date.now(),
     };
     if (uploaded.parseError) {
@@ -787,6 +874,9 @@ async function processUpload(
     }
     if (doc.name !== docName) {
       log('warn', `RAGFlow 返回的文档名与预期不一致（可能同名冲突）：预期 ${docName}，实际 ${doc.name}`, { docId: doc.id });
+    }
+    if (target.uploadExt !== origExt) {
+      log('info', `文件扩展名与真实格式不一致，已按真实格式 .${target.uploadExt} 上传：${file.path}`, { realFormat });
     }
     state.files[key] = rec;
     if (ctx.dedup) {
@@ -826,6 +916,9 @@ async function processUpload(
       status: 'failed',
       attempts: priorAttempts + 1,
       lastError: msg,
+      realFormat,
+      uploadExt: target.uploadExt,
+      formatChecked: true,
       updatedAt: Date.now(),
     };
   }
@@ -1135,6 +1228,9 @@ async function executeSync(reason: string): Promise<SyncSummary> {
         if (rec) {
           const unchanged = rec.seafileId === file.id && rec.mtime === file.mtime && rec.size === file.size;
           if (unchanged) {
+            if (rec.status === 'locked') {
+              continue; // 等待用户在设置页输入密码解除，不自动重试上传
+            }
             if (rec.status === 'done') {
               // 运行时抽查文档是否还在，不在则交给对账阶段标记重传
               continue;
@@ -1143,7 +1239,9 @@ async function executeSync(reason: string): Promise<SyncSummary> {
               continue; // 解析中，后面统一查状态
             }
             if (rec.status === 'failed') {
-              if (rec.attempts >= MAX_ATTEMPTS) {
+              // 旧版本状态库里的失败记录还没有做过加密检测（formatChecked 为空）：即使已达重试上限也再检测一次，
+              // 这样旧版本上传过但解析失败的加密文件能被识别为“待解除密码”并清理旧文档。
+              if (rec.attempts >= MAX_ATTEMPTS && rec.formatChecked) {
                 summary.skipped += 1;
                 continue;
               }
@@ -1170,7 +1268,8 @@ async function executeSync(reason: string): Promise<SyncSummary> {
           const oldDocId = rec.docId;
           const oldDocName = rec.docName;
           const oldDatasetId = rec.datasetId;
-          const sameName = rec.datasetId === datasetId && oldDocName === buildDocName(scan.repoName, file.path, rec.contentHash ?? '');
+          const prevUploadPath = uploadedPathOf(file.path, file.name, rec.uploadExt);
+          const sameName = rec.datasetId === datasetId && oldDocName === buildDocName(scan.repoName, prevUploadPath, rec.contentHash ?? '');
           const removeOk = await detachFileRecord(ctx, key, !sameName);
           if (!removeOk && sameName) {
             // 旧文档删除失败且新旧同名：恢复旧记录，下一轮再试，避免 RAGFlow 自动改名产生重复副本
@@ -1208,7 +1307,7 @@ async function executeSync(reason: string): Promise<SyncSummary> {
     summary.durationMs = summary.finishedAt - summary.startedAt;
     state.lastRun = summary;
     persistState();
-    log('info', `同步结束：新增 ${summary.added} / 更新 ${summary.updated} / 删除 ${summary.deleted} / 去重 ${summary.deduped} / 恢复 ${summary.recovered} / 失败 ${summary.failed} / 解析完成 ${summary.parsed}，耗时 ${summary.durationMs}ms`, { summary });
+    log('info', `同步结束：新增 ${summary.added} / 更新 ${summary.updated} / 删除 ${summary.deleted} / 去重 ${summary.deduped} / 恢复 ${summary.recovered} / 待密码 ${summary.locked} / 失败 ${summary.failed} / 解析完成 ${summary.parsed}，耗时 ${summary.durationMs}ms`, { summary });
     return summary;
   } catch (e) {
     const msg = String((e as Error)?.message ?? e);
@@ -1278,6 +1377,35 @@ export async function runSeafileSyncOnce(reason = 'manual'): Promise<SyncSummary
   return r;
 }
 
+export interface SeafileLockedFile {
+  key: string;
+  repoName: string;
+  path: string;
+  name: string;
+  size: number;
+  datasetName: string;
+  encryptionKind: SeafileEncryptionKind;
+  encryptionLabel: string;
+  realFormat: string;
+  lockedAt: number;
+  lastUnlockError?: string;
+}
+
+export interface SeafileUnlockResult {
+  key: string;
+  repoName: string;
+  path: string;
+  name: string;
+  ok: boolean;
+  error?: string;
+  code?: string;
+  docId?: string;
+  docName?: string;
+  realFormat?: string;
+  correctedExt?: boolean;
+  status?: FileRecord['status'];
+}
+
 export interface SeafileStatusData {
   configured: boolean;
   enabled: boolean;
@@ -1291,9 +1419,12 @@ export interface SeafileStatusData {
     done: number;
     parsing: number;
     failed: number;
+    locked: number;
     managedDocs: number;
     pendingDeletes: number;
   };
+  /** 等待用户输入密码解除的加密文件列表（不含任何密码信息） */
+  lockedFiles: SeafileLockedFile[];
   logs: string[];
   stateFile: string;
   logFile: string;
@@ -1313,6 +1444,23 @@ export function getSeafileStatus(): SeafileStatusData {
   const files = Object.values(state.files);
   const lastAt = state.lastRun?.finishedAt ?? 0;
   const intervalMs = Math.max(1, Number(s.seafileSyncMinutes) || 30) * 60_000;
+  const lockedFiles: SeafileLockedFile[] = files
+    .filter((f) => f.status === 'locked')
+    .map((f) => ({
+      key: f.key,
+      repoName: f.repoName,
+      path: f.path,
+      name: f.name,
+      size: f.size,
+      datasetName: f.datasetName,
+      encryptionKind: f.encryptionKind || 'office',
+      encryptionLabel: encryptionLabel(f.encryptionKind || 'office', f.realFormat),
+      realFormat: f.realFormat || '',
+      lockedAt: f.lockedAt || f.updatedAt,
+      lastUnlockError: f.lastUnlockError || '',
+    }))
+    .sort((a, b) => a.repoName.localeCompare(b.repoName) || a.path.localeCompare(b.path))
+    .slice(0, 500);
   return {
     configured,
     enabled: s.seafileSyncEnabled,
@@ -1326,15 +1474,203 @@ export function getSeafileStatus(): SeafileStatusData {
       done: files.filter((f) => f.status === 'done').length,
       parsing: files.filter((f) => f.status === 'pending' || f.status === 'parsing').length,
       failed: files.filter((f) => f.status === 'failed').length,
+      locked: files.filter((f) => f.status === 'locked').length,
       managedDocs: Object.keys(state.managedDocs).length,
       pendingDeletes: state.pendingDeletes.length,
     },
+    lockedFiles,
     logs: logBuffer.slice(-200),
     stateFile,
     logFile,
     error: state.lastRun?.errors?.slice(-1)[0],
     missing,
   };
+}
+
+/**
+ * 使用用户本次输入的密码解除一个或多个待解锁文件，并把解密后的文件上传 RAGFlow。
+ * - 只处理 status=locked 的记录；密码只在本次调用内存中使用，不落盘、不写日志、不进入 RAGFlow 文档名；
+ * - 解密成功后按真实格式修正上传扩展名、按解密后内容哈希去重，状态变为 parsing；
+ * - 密码错误不改变 locked 状态，只记录 lastUnlockError 供界面提示重试。
+ */
+export async function unlockSeafileFiles(keys: string[], password: string): Promise<SeafileUnlockResult[]> {
+  const s = getSettings();
+  const rf = ragflowConfig();
+  if (!rf.baseUrl || !rf.apiKey) throw new Error('请先在设置里配置 RAGFlow 地址和 API Key');
+  if (!s.seafileUrl.trim() || !s.seafileUsername.trim() || !s.seafilePassword) {
+    throw new Error('请先在设置里配置 Seafile 地址、账号和密码');
+  }
+  const uniqueKeys = [...new Set((Array.isArray(keys) ? keys : []).map((k) => String(k ?? '').trim()).filter(Boolean))];
+  if (!uniqueKeys.length) throw new Error('请选择要解除密码的文件');
+  if (typeof password !== 'string' || password.length === 0) throw new Error('请输入文件密码');
+  if (running) throw new Error('同步正在进行中，请等待本轮同步结束后再解除密码');
+
+  // 与定时同步共用同一把锁文件，避免解锁上传与同步扫描/对账并发修改状态
+  if (existsSync(lockFile)) {
+    const age = Date.now() - statSync(lockFile).mtimeMs;
+    if (age < LOCK_STALE_MS) throw new Error('同步正在进行中，请等待本轮同步结束后再解除密码');
+    rmSync(lockFile, { force: true });
+  }
+  try {
+    writeFileSync(lockFile, JSON.stringify({ pid: process.pid, startedAt: Date.now(), reason: 'unlock' }), 'utf8');
+  } catch (e) {
+    throw new Error(`获取同步锁失败，请稍后重试：${String((e as Error)?.message ?? e)}`);
+  }
+
+  const results: SeafileUnlockResult[] = [];
+  try {
+    const { token, baseUrl } = await seafileLogin();
+    const maxBytes = Math.max(1, Number(s.seafileMaxFileMb) || 100) * 1024 * 1024;
+    const summary = newSummary('unlock');
+    const ctx: RunContext = {
+      summary,
+      docsCache: new Map(),
+      baseUrl,
+      token,
+      maxBytes,
+      dedup: s.seafileDedupByHash !== false,
+    };
+    log('info', `开始解除文件密码（共 ${uniqueKeys.length} 个文件）`);
+
+    for (const key of uniqueKeys) {
+      const rec = state.files[key];
+      if (!rec) {
+        results.push({ key, repoName: '', path: '', name: '', ok: false, code: 'NOT_FOUND', error: '文件记录不存在或已同步变更，请刷新后重试' });
+        continue;
+      }
+      const baseResult = { key, repoName: rec.repoName, path: rec.path, name: rec.name };
+      if (rec.status !== 'locked') {
+        results.push({ ...baseResult, ok: false, code: 'NOT_LOCKED', error: '该文件当前不是待解除密码状态' });
+        continue;
+      }
+      try {
+        const file: SeafileFile = { path: rec.path, name: rec.name, id: rec.seafileId, size: rec.size, mtime: rec.mtime };
+        const dl = await downloadFileBuffer(ctx, rec.repoId, file);
+        let decrypted;
+        try {
+          decrypted = await decryptSeafileBuffer(dl.buffer, rec.name, password);
+        } catch (e) {
+          const code = e instanceof SeafileCryptoError ? e.code : 'DECRYPT_FAILED';
+          const rawMsg = String((e as Error)?.message ?? e);
+          const msg = code === 'BAD_PASSWORD' ? '密码不正确，请重新输入' : rawMsg;
+          rec.lastUnlockError = msg;
+          rec.updatedAt = Date.now();
+          state.files[key] = rec;
+          persistState();
+          log('warn', `解除密码失败：${rec.path}：${msg}`, { key });
+          results.push({ ...baseResult, ok: false, code, error: msg });
+          continue;
+        }
+
+        const decryptedHash = sha256Buffer(decrypted.buffer);
+        const realFormat = decrypted.format || extOf(rec.name);
+        const target = resolveUploadTarget(rec.repoName, rec.path, rec.name, realFormat, decryptedHash);
+
+        // 理论上 locked 记录没有 docId；若旧版本残留了加密原文件的 docId，先清理（仍被其他路径引用时只解除引用）
+        if (rec.docId) {
+          const stillUsed = Object.entries(state.files).some(([k, r]) => k !== key && r.datasetId === rec.datasetId && r.docId === rec.docId);
+          if (!stillUsed) await detachFileRecord(ctx, key, true);
+        }
+
+        let reused: { docId: string; docName: string; status: 'done' | 'failed' | 'parsing' } | null = null;
+        if (ctx.dedup) {
+          const hk = hashKey(rec.datasetId, decryptedHash);
+          const existingHash = state.hashIndex[hk];
+          if (existingHash && existingHash.status !== 'failed') {
+            const docs = await loadDocs(ctx, rec.datasetId);
+            const docStillThere = docs.has(existingHash.docId) && !!state.managedDocs[docKey(rec.datasetId, existingHash.docId)];
+            if (docStillThere) {
+              const doc = docs.get(existingHash.docId)!;
+              reused = { docId: doc.id, docName: existingHash.docName, status: statusFromDoc(doc) };
+            } else {
+              delete state.hashIndex[hk];
+              delete state.managedDocs[docKey(rec.datasetId, existingHash.docId)];
+            }
+          }
+        }
+
+        let docId = '';
+        let docName = '';
+        let parseError: string | undefined;
+        if (reused) {
+          docId = reused.docId;
+          docName = reused.docName;
+          rec.status = reused.status;
+          if (reused.status === 'done') rec.parsedAt = Date.now();
+        } else {
+          const uploaded = await uploadDocumentForSync(rec.datasetId, target.docName, decrypted.buffer, target.mime);
+          const doc = uploaded.doc;
+          parseError = uploaded.parseError;
+          docId = doc.id;
+          docName = doc.name;
+          state.managedDocs[docKey(rec.datasetId, doc.id)] = { datasetId: rec.datasetId, docId: doc.id, docName: doc.name, addedAt: Date.now() };
+          mutateDocCache(ctx, rec.datasetId, doc.id, doc);
+          rec.status = 'parsing';
+          if (ctx.dedup) {
+            state.hashIndex[hashKey(rec.datasetId, decryptedHash)] = {
+              datasetId: rec.datasetId,
+              docId: doc.id,
+              docName: doc.name,
+              contentHash: decryptedHash,
+              status: 'parsing',
+              attempts: 0,
+              updatedAt: Date.now(),
+            };
+          }
+        }
+
+        rec.docId = docId;
+        rec.docName = docName;
+        rec.contentHash = decryptedHash;
+        rec.realFormat = realFormat;
+        rec.uploadExt = target.uploadExt;
+        rec.encryptionKind = decrypted.encryptionKind || rec.encryptionKind || '';
+        rec.lockedAt = undefined;
+        rec.lastUnlockError = undefined;
+        rec.lastError = parseError ? `自动解析触发失败：${parseError}` : undefined;
+        rec.formatChecked = true;
+        rec.updatedAt = Date.now();
+        state.files[key] = rec;
+        persistState();
+        log('info', `已解除密码并${reused ? '命中内容去重' : '上传 RAGFlow'}：${rec.path} → ${docName} (#${docId})`, {
+          datasetId: rec.datasetId,
+          realFormat,
+          correctedExt: target.uploadExt !== extOf(rec.name),
+        });
+        if (target.uploadExt !== extOf(rec.name)) {
+          log('info', `解除密码后按真实格式 .${target.uploadExt} 上传：${rec.path}`, { realFormat });
+        }
+        results.push({
+          ...baseResult,
+          ok: true,
+          docId,
+          docName,
+          realFormat,
+          correctedExt: target.uploadExt !== extOf(rec.name),
+          status: rec.status,
+        });
+      } catch (e) {
+        const msg = String((e as Error)?.message ?? e);
+        const cur = state.files[key] || rec;
+        cur.status = 'locked';
+        cur.lastUnlockError = `处理失败：${msg}`;
+        cur.updatedAt = Date.now();
+        state.files[key] = cur;
+        persistState();
+        log('error', `解除密码处理失败：${rec.path}：${msg}`, { key });
+        results.push({ ...baseResult, ok: false, code: 'UNLOCK_FAILED', error: msg });
+      }
+    }
+    const okCount = results.filter((r) => r.ok).length;
+    log('info', `解除文件密码结束：成功 ${okCount} / 失败 ${results.length - okCount}`);
+    // 释放锁后按需触发一次同步，刷新上传后的解析状态
+    setTimeout(() => {
+      try { refreshSeafileSync(); } catch { /* ignore */ }
+    }, 800);
+    return results;
+  } finally {
+    try { if (existsSync(lockFile)) rmSync(lockFile, { force: true }); } catch { /* ignore */ }
+  }
 }
 
 export async function testSeafileConnection(): Promise<{ ok: boolean; repos?: SeafileRepoInfo[]; error?: string }> {
