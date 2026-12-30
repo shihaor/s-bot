@@ -916,7 +916,8 @@ app.patch('/api/settings', async (c) => {
     b?.mattermostClientId !== undefined ||
     b?.mattermostClientSecret !== undefined
   ) {
-    // Mattermost 配置变化后重启执行引擎，让智能体拿到最新的 Mattermost MCP 凭据/工具
+    // Mattermost 配置变化后立即重写引擎配置并重启，让智能体拿到最新的 Mattermost MCP 凭据/工具
+    try { refreshConfig(); } catch { /* ignore */ }
     restartSidecar();
   }
   if (
@@ -1784,7 +1785,8 @@ app.get('/api/auth/mattermost/callback', async (c) => {
     markHumanOnline(result.human.id);
     broadcast('humans', {});
     refreshMattermostBridge();
-    // 单点登录令牌更新后重启执行引擎，让 Mattermost MCP 使用当前用户令牌
+    // 单点登录令牌更新后立即重写配置并重启执行引擎，让 Mattermost MCP 使用当前用户令牌
+    try { refreshConfig(); } catch { /* ignore */ }
     restartSidecar();
     return c.html(mmAuthHtml('登录成功', `${result.human.name}，已通过 Mattermost 单点登录。`, true));
   } catch (e) {
@@ -1816,6 +1818,7 @@ app.post('/api/auth/mattermost/logout', (c) => {
   const token = auth.toLowerCase().startsWith('bearer ') ? auth.slice(7).trim() : '';
   if (token) {
     mattermostAuthLogout(token);
+    try { refreshConfig(); } catch { /* ignore */ }
     restartSidecar();
   }
   return c.json({ ok: true });
@@ -7010,6 +7013,7 @@ async function executeHomeActionSession(session: HomeActionSession): Promise<voi
       mattermostBridgeEnabled: s.mattermostBridgeEnabled === '1',
     });
     refreshMattermostBridge();
+    try { refreshConfig(); } catch { /* ignore */ }
     try { restartSidecar(); } catch { /* ignore */ }
     const st = await getMattermostStatus();
     if (st.configured && !st.ok) {
@@ -7021,6 +7025,7 @@ async function executeHomeActionSession(session: HomeActionSession): Promise<voi
         mattermostBridgeEnabled: before.mattermostBridgeEnabled,
       });
       refreshMattermostBridge();
+      try { refreshConfig(); } catch { /* ignore */ }
       try { restartSidecar(); } catch { /* ignore */ }
       session.status = 'error';
       session.error = st.error || 'Mattermost 连接测试失败';
@@ -9469,6 +9474,11 @@ function buildOpencodePrompt(
       `已绑定：${kbList.join('、')}`,
     ].join('\n')
     : '';
+  const mattermostSection = [
+    '【Mattermost 消息】',
+    '需要向 Mattermost 频道发送消息时，直接调用 MCP 工具 mattermost_send_channel（实际工具名以当前工具列表为准，可能带 sbot-mattermost 前缀）：参数 channel_id 传频道 ID（例如 URL 或 mattermost_list_channels 返回的 26 位 ID），message 传正文，可选 file_paths 传本地附件绝对路径数组；不确定频道 ID 时先调用 mattermost_list_channels 查询。',
+    '如果工具调用返回「未配置 Mattermost 可用凭据 / 401 凭据无效或已过期」等错误，请把具体错误如实告诉用户，并提示到「设置 → Mattermost」填写 Bot Token 或重新完成 Mattermost 单点登录；不要谎称消息已发送，也不要只笼统回复“工具不可用”而不排查具体原因。',
+  ].join('\n');
 
   return [
     persona,
@@ -9478,6 +9488,7 @@ function buildOpencodePrompt(
     ...(penpotSection ? ['', penpotSection] : []),
     ...(pluginSection ? ['', pluginSection] : []),
     ...(scheduleSection ? ['', scheduleSection] : []),
+    ...(mattermostSection ? ['', mattermostSection] : []),
     ...(kbSection ? ['', kbSection] : []),
     ...(referral ? ['', referral] : []),
     ...(handoffRule ? ['', handoffRule] : []),

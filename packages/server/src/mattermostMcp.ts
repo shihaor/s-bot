@@ -20,7 +20,8 @@ const FALLBACK = String(process.env.SBOT_MM_FALLBACK_TOKEN || '');
 const MAX_FILE_BYTES = 50 * 1024 * 1024;
 
 function requireConfig() {
-  if (!BASE || !TOKEN) throw new Error('S-BOT 还没有配置 Mattermost 地址或可用凭据（请先在设置中配置 Mattermost 或完成单点登录）');
+  if (!BASE) throw new Error('S-BOT 还没有配置 Mattermost 地址（请在「设置 → Mattermost」填写地址）');
+  if (!TOKEN) throw new Error('S-BOT 还没有配置 Mattermost 可用凭据：请在「设置 → Mattermost」填写 Bot Token，或保存 OAuth 配置后完成 Mattermost 单点登录');
 }
 
 async function mmFetch(path, init = {}) {
@@ -43,6 +44,9 @@ async function mmFetch(path, init = {}) {
   try { body = text ? JSON.parse(text) : null; } catch { /* ignore */ }
   if (!res.ok) {
     const detail = body?.message ? String(body.message) : text.slice(0, 200);
+    if (res.status === 401) {
+      throw new Error('Mattermost 凭据无效或已过期（HTTP 401）' + (detail ? '：' + detail : '') + '；请在「设置 → Mattermost」重新登录 Mattermost 或更新 Bot Token');
+    }
     throw new Error('Mattermost ' + res.status + (detail ? '：' + detail : ''));
   }
   return body;
@@ -225,7 +229,11 @@ export function ensureMattermostMcp(): string {
   }
 }
 
-/** 给执行引擎注册 Mattermost MCP（未配置 Mattermost 时不注册） */
+/**
+ * 给执行引擎注册 Mattermost MCP。
+ * 即使暂时没有可用凭据也注册工具：工具调用时会返回明确的「未配置 / 凭据失效」错误，
+ * 避免模型找不到工具后只回复“工具不可用、工具未加载”，让用户能知道具体要配置什么。
+ */
 export function mattermostMcpConfig(): Record<string, unknown> | null {
   const s = getSettings();
   const url = (s.mattermostUrl ?? '').trim().replace(/\/+$/, '');
@@ -234,7 +242,6 @@ export function mattermostMcpConfig(): Record<string, unknown> | null {
   const mm = latestMattermostSession();
   const ssoToken = (mm?.mmAccessToken ?? '').trim();
   const token = ssoToken || botToken;
-  if (!token) return null;
   const script = ensureMattermostMcp();
   if (!script) return null;
   return {
