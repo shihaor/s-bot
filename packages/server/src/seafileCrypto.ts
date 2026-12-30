@@ -288,6 +288,8 @@ async function runCryptoHelper(payload: Record<string, unknown>, timeoutMs = 120
       try { child.kill(); } catch { /* ignore */ }
       done(() => rejectPromise(new SeafileCryptoError('DECRYPT_TIMEOUT', '解密处理超时，文件可能过大或已损坏')));
     }, timeoutMs);
+    // 子进程提前退出时 stdin 可能异步触发 EPIPE error；没有监听器会变成未捕获异常导致主进程退出
+    child.stdin?.on('error', () => { /* ignore EPIPE */ });
     child.stdout?.on('data', (d: Buffer) => { stdout = cap(stdout, d); });
     child.stderr?.on('data', (d: Buffer) => { stderr = cap(stderr, d); });
     child.on('error', (e) => done(() => rejectPromise(new Error(`无法执行解密辅助脚本：${e.message}`))));

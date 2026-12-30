@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { rm as rmAsync } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { getSettings, saveSettings } from './repo.js';
@@ -304,45 +305,49 @@ async function extractAssets(zip: string, dir: string): Promise<{ ok: boolean; d
 }
 
 /**
- * 从新版 office.zip 只同步离线 wheels 与技能到已解压目录，不覆盖正在使用的 plugin/python，
- * 用于 S-BOT 升级后给旧环境补齐 msoffcrypto-tool 等新内置依赖（内网无网络也能完成）。
+ * 所有会修改 Office 资源/venv 的操作（启动自动修复 installOffice、Seafile 解密按需准备 ensureDecryptPython）
+ * 共用同一把异步锁，避免并发解压/安装互相踩踏（曾导致 office.syncing 目录 ENOTEMPTY、同步反复失败甚至卡死主进程）。
+ */
+let officeSetupQueue: Promise<unknown> = Promise.resolve();
+function withOfficeSetupLock<T>(fn: () => Promise<T>): Promise<T> {
+  const runNext = officeSetupQueue.then(fn, fn);
+  officeSetupQueue = runNext.then(() => undefined, () => undefined);
+  return runNext;
+}
+
+/** 异步清理上次异常退出遗留的临时目录（不阻塞 Electron 主进程事件循环） */
+async function cleanupStaleOfficeTemp(dir: string): Promise<void> {
+  for (const suffix of ['.syncing', '.extracting']) {
+    const p = `${dir}${suffix}`;
+    if (!existsSync(p)) continue;
+    try {
+      await rmAsync(p, { recursive: true, force: true, maxRetries: 2, retryDelay: 100 });
+    } catch { /* 清不掉也不影响后续流程 */ }
+  }
+}
+
+/**
+ * 从新版 office.zip 只解压离线 wheels 与技能到已解压目录（不覆盖正在使用的 plugin/python）。
+ * 直接让 tar 只解压 ./wheels 和 ./skill（十几个文件），不再整包解压 2 万多个文件再复制——
+ * 旧写法既慢，又会在删除中间目录时长时间阻塞主进程，并可能与启动自动修复并发导致 ENOTEMPTY。
  */
 async function syncBundledAssets(zip: string, dir: string): Promise<{ ok: boolean; detail?: string }> {
-  const tmp = `${dir}.syncing`;
-  rmSync(tmp, { recursive: true, force: true });
-  mkdirSync(tmp, { recursive: true });
-  try {
-    let ok = false;
-    let detail = '';
-    const tar = await run('tar', ['-xf', zip, '-C', tmp], 300_000);
-    if (tar.code === 0 && existsSync(join(tmp, 'wheels'))) ok = true;
-    if (!ok) {
-      try {
-        const mod = await import('adm-zip');
-        const AdmZip = (mod as unknown as { default: new (p: string) => { extractAllTo: (to: string, overwrite: boolean) => void } }).default;
-        new AdmZip(zip).extractAllTo(tmp, true);
-        ok = existsSync(join(tmp, 'wheels'));
-      } catch (e) {
-        detail = tail(`${tar.out}\n${String(e)}`);
-      }
+  mkdirSync(dir, { recursive: true });
+  const attempts: string[][] = [
+    ['./wheels', './skill'],
+    ['./wheels'],
+    ['wheels', 'skill'],
+    ['wheels'],
+  ];
+  let lastOut = '';
+  for (const patterns of attempts) {
+    const res = await run('tar', ['-xf', zip, '-C', dir, ...patterns], 120_000);
+    lastOut = res.out || lastOut;
+    if (res.code === 0 && hasBundledWheels(dir)) {
+      return { ok: true, detail: patterns.includes('./skill') || patterns.includes('skill') ? '已同步离线依赖与技能' : '已同步离线依赖' };
     }
-    if (!ok) return { ok: false, detail: detail || 'office.zip 中没有 wheels 目录' };
-    const srcWheels = join(tmp, 'wheels');
-    const dstWheels = join(dir, 'wheels');
-    mkdirSync(dstWheels, { recursive: true });
-    for (const name of readdirSync(srcWheels)) {
-      const src = join(srcWheels, name);
-      if (existsSync(src)) cpSync(src, join(dstWheels, name), { force: true });
-    }
-    const srcSkill = join(tmp, 'skill', 'SKILL.md');
-    if (existsSync(srcSkill)) {
-      mkdirSync(join(dir, 'skill'), { recursive: true });
-      cpSync(srcSkill, join(dir, 'skill', 'SKILL.md'), { force: true });
-    }
-    return { ok: true, detail: '已同步离线依赖与技能' };
-  } finally {
-    rmSync(tmp, { recursive: true, force: true });
   }
+  return { ok: false, detail: tail(lastOut || 'office.zip 中缺少离线依赖 wheels') };
 }
 
 async function createOfficeVenv(dir: string): Promise<{ ok: boolean; out: string }> {
@@ -397,26 +402,39 @@ async function ensureDecryptAssets(dir: string): Promise<void> {
  * 若 Office 工具尚未启用，会按需解压 office.zip 并创建 venv；不会自动打开 Office 工具开关。
  */
 let decryptEnvPromise: Promise<string> | null = null;
+let decryptSetupFailure: { at: number; message: string } | null = null;
 export function ensureDecryptPython(): Promise<string> {
   if (decryptEnvPromise) return decryptEnvPromise;
-  decryptEnvPromise = (async () => {
+  decryptEnvPromise = withOfficeSetupLock(async () => {
     if (venvReady()) return venvPython();
-    const dir = officeDir();
-    if (!existsSync(join(dir, 'python', 'python.exe')) || !hasBundledWheels(dir)) {
-      await ensureDecryptAssets(dir);
+    // 环境准备失败后 30 秒内不重复尝试，避免每个待检测文件都触发一次漫长的解压/安装（会卡住同步与界面）
+    if (decryptSetupFailure && Date.now() - decryptSetupFailure.at < 30_000) {
+      throw new Error(decryptSetupFailure.message);
     }
-    const reuse = venvHasCoreFingerprint();
-    if (!reuse) {
-      const created = await createOfficeVenv(dir);
-      if (!created.ok) throw new Error('创建解密 Python 环境失败：' + tail(created.out));
+    try {
+      const dir = officeDir();
+      await cleanupStaleOfficeTemp(dir);
+      if (!existsSync(join(dir, 'python', 'python.exe')) || !hasBundledWheels(dir)) {
+        await ensureDecryptAssets(dir);
+      }
+      const reuse = venvHasCoreFingerprint();
+      if (!reuse) {
+        const created = await createOfficeVenv(dir);
+        if (!created.ok) throw new Error('创建解密 Python 环境失败：' + tail(created.out));
+      }
+      const installed = await installOfficePinned(dir);
+      if (!installed.ok) throw new Error('安装解密离线依赖失败：' + tail(installed.out));
+      const verified = await verifyOfficeVenv();
+      if (!verified.ok) throw new Error('解密依赖校验失败：' + tail(verified.out));
+      writeVenvMarkers();
+      decryptSetupFailure = null;
+      return venvPython();
+    } catch (e) {
+      const msg = `解密环境准备失败：${String((e as Error)?.message ?? e)}`;
+      decryptSetupFailure = { at: Date.now(), message: msg };
+      throw new Error(msg);
     }
-    const installed = await installOfficePinned(dir);
-    if (!installed.ok) throw new Error('安装解密离线依赖失败：' + tail(installed.out));
-    const verified = await verifyOfficeVenv();
-    if (!verified.ok) throw new Error('解密依赖校验失败：' + tail(verified.out));
-    writeVenvMarkers();
-    return venvPython();
-  })().finally(() => {
+  }).finally(() => {
     decryptEnvPromise = null;
   });
   return decryptEnvPromise;
@@ -453,7 +471,7 @@ export function installOffice(onDone?: () => void): InstallOfficeResult {
     log: [],
   };
 
-  void (async () => {
+  void withOfficeSetupLock(async () => {
     const state = installState!;
     const dir = officeDir();
     const fail = (error: string) => {
@@ -462,6 +480,7 @@ export function installOffice(onDone?: () => void): InstallOfficeResult {
     };
 
     try {
+      await cleanupStaleOfficeTemp(dir);
       step('check', 'running');
       const hasPlugin = existsSync(join(officePluginDir(), 'package.json'));
       const hasPython = existsSync(join(dir, 'python', 'python.exe'));
@@ -577,7 +596,7 @@ export function installOffice(onDone?: () => void): InstallOfficeResult {
       state.running = false;
       state.finishedAt = Date.now();
     }
-  })();
+  });
 
   return { ok: true, started: true, state: installState, status: officeStatus() };
 }

@@ -533,6 +533,27 @@ let started = false;
 let timer: ReturnType<typeof setInterval> | null = null;
 let forced = false;
 
+/** 同步锁是否被存活进程持有；进程已退出（例如上次卡死被结束）时立即视为过期，避免重启后 2 小时内不再同步 */
+function lockHeldByLiveProcess(): boolean {
+  try {
+    if (!existsSync(lockFile)) return false;
+    const age = Date.now() - statSync(lockFile).mtimeMs;
+    if (age >= LOCK_STALE_MS) return false;
+    let pid = 0;
+    try { pid = Number(JSON.parse(readFileSync(lockFile, 'utf8'))?.pid); } catch { pid = 0; }
+    if (Number.isInteger(pid) && pid > 0 && pid !== process.pid) {
+      try {
+        process.kill(pid, 0);
+      } catch (e) {
+        if ((e as NodeJS.ErrnoException)?.code !== 'EPERM') return false;
+      }
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function newSummary(reason: string): SyncSummary {
   return {
     startedAt: Date.now(),
@@ -1063,19 +1084,17 @@ async function executeSync(reason: string): Promise<SyncSummary> {
     }
   } catch { /* ignore */ }
 
-  // 单实例锁
+  // 单实例锁（持锁进程已退出时立即清理过期锁，而不是死等 2 小时）
   try {
-    if (existsSync(lockFile)) {
-      const age = Date.now() - statSync(lockFile).mtimeMs;
-      if (age < LOCK_STALE_MS) {
-        log('warn', `已有同步实例在运行（锁文件 ${Math.round(age / 1000)} 秒前创建），本轮跳过`);
-        summary.skipped += 1;
-        summary.finishedAt = Date.now();
-        summary.durationMs = summary.finishedAt - summary.startedAt;
-        return summary;
-      }
-      rmSync(lockFile, { force: true });
+    if (lockHeldByLiveProcess()) {
+      const age = existsSync(lockFile) ? Math.round((Date.now() - statSync(lockFile).mtimeMs) / 1000) : 0;
+      log('warn', `已有同步实例在运行（锁文件 ${age} 秒前创建），本轮跳过`);
+      summary.skipped += 1;
+      summary.finishedAt = Date.now();
+      summary.durationMs = summary.finishedAt - summary.startedAt;
+      return summary;
     }
+    if (existsSync(lockFile)) rmSync(lockFile, { force: true });
     writeFileSync(lockFile, JSON.stringify({ pid: process.pid, startedAt: Date.now(), reason }), 'utf8');
   } catch (e) {
     const msg = String((e as Error)?.message ?? e);
@@ -1506,12 +1525,9 @@ export async function unlockSeafileFiles(keys: string[], password: string): Prom
   if (running) throw new Error('同步正在进行中，请等待本轮同步结束后再解除密码');
 
   // 与定时同步共用同一把锁文件，避免解锁上传与同步扫描/对账并发修改状态
-  if (existsSync(lockFile)) {
-    const age = Date.now() - statSync(lockFile).mtimeMs;
-    if (age < LOCK_STALE_MS) throw new Error('同步正在进行中，请等待本轮同步结束后再解除密码');
-    rmSync(lockFile, { force: true });
-  }
+  if (lockHeldByLiveProcess()) throw new Error('同步正在进行中，请等待本轮同步结束后再解除密码');
   try {
+    if (existsSync(lockFile)) rmSync(lockFile, { force: true });
     writeFileSync(lockFile, JSON.stringify({ pid: process.pid, startedAt: Date.now(), reason: 'unlock' }), 'utf8');
   } catch (e) {
     throw new Error(`获取同步锁失败，请稍后重试：${String((e as Error)?.message ?? e)}`);
