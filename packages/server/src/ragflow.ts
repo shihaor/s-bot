@@ -335,11 +335,15 @@ export async function updateChunk(
 }
 
 /** 从 RAGFlow 取分块，按内容去重；失败/超时返回空数组，不影响发言 */
-export async function retrieve(question: string, datasetIds: string[], timeout = 800): Promise<Citation[]> {
+export async function retrieve(question: string, datasetIds: string[], timeout = 3000): Promise<Citation[]> {
   const ids = datasetIds.filter(Boolean);
+  lastError = '';
   if (!ids.length || !question.trim()) return [];
   const { apiKey } = ragflowConfig();
-  if (!apiKey) return [];
+  if (!apiKey) {
+    lastError = '未配置 RAGFlow API Key';
+    return [];
+  }
 
   try {
     const json = await rf(
@@ -349,8 +353,8 @@ export async function retrieve(question: string, datasetIds: string[], timeout =
         body: JSON.stringify({
           question: question.slice(0, 500),
           dataset_ids: ids,
-          top_k: 6,
-          similarity_threshold: 0.2,
+          top_k: 12,
+          similarity_threshold: 0.15,
           page_size: 100,
         }),
       },
@@ -364,16 +368,16 @@ export async function retrieve(question: string, datasetIds: string[], timeout =
     const seen = new Set<string>();
     const out: Citation[] = [];
     for (const c of chunks) {
-      const text = String(c.content ?? c.text ?? '').trim();
+      const text = String(c?.content ?? c?.content_with_weight ?? c?.text ?? '').trim();
       if (!text) continue;
       const key = text.replace(/\s+/g, ' ').slice(0, 200);
       if (seen.has(key)) continue;
       seen.add(key);
       out.push({
         n: out.length + 1,
-        kb: names.get(String(c.dataset_id ?? '')) ?? String(c.dataset_name ?? '知识库'),
-        doc: String(c.document_keyword ?? c.document_name ?? c.doc_name ?? '未命名文档'),
-        score: Number(c.similarity ?? c.score ?? 0),
+        kb: names.get(String(c?.dataset_id ?? c?.kb_id ?? '')) ?? String(c?.dataset_name ?? '知识库'),
+        doc: String(c?.document_keyword ?? c?.docnm_kwd ?? c?.document_name ?? c?.doc_name ?? '未命名文档'),
+        score: Number(c?.similarity ?? c?.score ?? 0),
         text: text.slice(0, 1200),
       });
       if (out.length >= 4) break;

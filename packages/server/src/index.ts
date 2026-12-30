@@ -164,7 +164,7 @@ import {
   syncModelConfig,
   workspaceDirFor,
 } from './opencode.js';
-import { createDataset, deleteDatasets, deleteDocuments, kbNameOf, listChunks, listDatasets, listDocuments, ragflowStatus, retrieve, updateChunk, uploadDocuments } from './ragflow.js';
+import { createDataset, deleteDatasets, deleteDocuments, kbNameOf, listChunks, listDatasets, listDocuments, ragflowLastError, ragflowStatus, retrieve, updateChunk, uploadDocuments } from './ragflow.js';
 import { getLanIdentity, getLanPeers, registerPeer, setLanIdentity, setLanPaused, setLanPort } from './lan.js';
 import { ensureCenterSession, getCenterStatus, getCenterTaskDetail, listCenterMyTasks, listCenterProjects, listWorkReports, publishAgentShareNotice, publishAgentVersionNotice, registerCenterTask, reporterStatus, reportToCenter, startReporter } from './sbotCenter.js';
 import { centerNoticeStatus, startNoticePoller, syncCenterNotices, triggerNoticeSyncSoon } from './centerNotices.js';
@@ -4492,6 +4492,7 @@ app.post('/api/agents', async (c) => {
   const actor = c.req.header('x-sbot-user') || '';
   recordAgentVersion(agent.id, { note: '创建', author: actor, source: 'manual', status: 'released', action: 'create', actor });
   broadcast('agents', { action: 'create', agentId: agent.id });
+  try { refreshConfig(); } catch { /* 同步 kb_search 默认知识库范围 */ }
   if (agent.shared) {
     void publishAgentShareNotice(agent).then((r) => {
       if (r.ok) triggerNoticeSyncSoon();
@@ -4539,6 +4540,7 @@ app.patch('/api/agents/:id', async (c) => {
     actor,
   });
   broadcast('agents', { action: 'update', agentId: id });
+  try { refreshConfig(); } catch { /* 同步 kb_search 默认知识库范围 */ }
   const after = getAgent(id)!;
   // 仅在「未共享 → 已共享」时发布智能体共享通知公告
   if (before.shared !== true && after.shared === true) {
@@ -5026,6 +5028,7 @@ app.delete('/api/agents/:id', (c) => {
   if (!getAgent(id)) return c.json({ error: 'agent not found' }, 404);
   deleteAgent(id);
   broadcast('agents', { action: 'delete', agentId: id });
+  try { refreshConfig(); } catch { /* 同步 kb_search 默认知识库范围 */ }
   return c.json({ ok: true });
 });
 
@@ -9337,6 +9340,7 @@ function buildOpencodePrompt(
   beforeAt: number,
   citations: Array<{ n: number; doc: string; text: string }> = [],
   recap: string = '',
+  retrievalWarning: string = '',
 ): string {
   const isGroup = conv.type === 'group';
   // 私聊不拉别的智能体的发言，避免上下文串味
@@ -9450,15 +9454,18 @@ function buildOpencodePrompt(
     '如果用户要的是其他类型的定时任务（例如定时运行脚本/定时给某个智能体派任务），当前定时任务工具暂不支持时请明确说明，不要假装已经安排。',
   ].join('\n');
 
-  const kbList = (agent.kbIds ?? []).map((id) => {
+  const boundKbIds = (agent.kbIds ?? []).map((id) => String(id ?? '').trim()).filter(Boolean);
+  const kbList = boundKbIds.map((id) => {
     const name = kbNameOf(id);
     return name ? `${name}（id: ${id}）` : id;
   });
   const kbSection = kbList.length
     ? [
       '【可用知识库】',
-      '你可以调用 kb_search 工具，在用户上传的方案文档里检索。一次没查准就换关键词再查，可以多轮调用。',
-      '写代码前先把接口、表结构、字段、约束查清楚再动手；回答里用 [n] 标注引用了哪段。',
+      `你可以调用 kb_search 工具，在用户上传的方案文档里检索。调用 kb_search 时必须显式传 dataset_ids: ${JSON.stringify(boundKbIds)}（只传这些已绑定的知识库 id，不要传知识库名称；不要省略 dataset_ids）。`,
+      '一次没查准就换关键词再查，可以多轮调用；如果工具返回「检索失败」或接口报错，请把失败原因如实告诉用户，不要误判成知识库为空。',
+      '写代码前先把接口、表结构、字段约束查清楚再动手；回答里用 [n] 标注引用了哪段。',
+      ...(retrievalWarning ? [`注意：本轮自动预检索没有拿到结果，错误信息：${retrievalWarning}。这不代表知识库为空，请调用 kb_search 重试。`] : []),
       `已绑定：${kbList.join('、')}`,
     ].join('\n')
     : '';
@@ -11667,11 +11674,13 @@ app.post('/api/conversations/:id/messages', async (c) => {
         const agent = getAgent(agentId);
         if (!agent) continue;
 
-      // 绑定了知识库的智能体，先检索（超时/失败都不影响发言）
+      // 绑定了知识库的智能体，先检索（超时/失败都不影响发言，但要把失败原因告诉模型，避免它误判知识库为空）
       let citations: Array<{ n: number; kb: string; doc: string; score: number; text: string }> = [];
+      let retrievalWarning = '';
       if (agent.kbIds.length) {
         await stream.writeSSE({ event: 'retrieval.start', data: JSON.stringify({ agentId }) });
         citations = await retrieve(text, agent.kbIds);
+        if (!citations.length) retrievalWarning = ragflowLastError();
         await stream.writeSSE({ event: 'retrieval.done', data: JSON.stringify({ agentId, count: citations.length }) });
       }
 
@@ -11755,7 +11764,7 @@ app.post('/api/conversations/:id/messages', async (c) => {
             startedAt: Date.now(),
           });
           const recap = sess.created ? recentRecap(id, userMessage.createdAt) : '';
-          const prompt = buildOpencodePrompt(conv, agent, roundText, userMessage.createdAt, citations, recap);
+          const prompt = buildOpencodePrompt(conv, agent, roundText, userMessage.createdAt, citations, recap, retrievalWarning);
 
           // 模型有时只回一句「我这就去查」就停了：自动补一轮「继续，直接动手」
           // 模型声称“文件已生成/保存”但没实际写文件时：补一轮纠正提示，让它真的写入磁盘
