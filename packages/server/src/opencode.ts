@@ -1586,6 +1586,8 @@ export async function* runAgent(input: RunInput): AsyncGenerator<OpencodeEvent> 
 
   const toolNames = new Map<string, string>();
   const toolInputDetail = new Map<string, string>();
+  /** 已计入循环保护的工具调用 id，避免执行引擎重复推送同一 tool.called 事件造成误判 */
+  const guardedToolCallIds = new Set<string>();
 
   try {
     const sendPrompt = () =>
@@ -1673,14 +1675,36 @@ export async function* runAgent(input: RunInput): AsyncGenerator<OpencodeEvent> 
           // 工具真正开始执行：入参最完整，用它覆盖摘要（比解析流式片段可靠）
           const id = String(raw.data.id);
           const name = toolNames.get(id) ?? String(raw.data.name ?? 'tool');
-          const input = raw.data.input ?? raw.data.args;
-          // 工具循环保护：同一工具+相同参数反复调用，或单轮工具次数超限
-          const toolHit = toolGuard.record(name, toolFingerprint(input));
-          if (toolHit.loop) {
-            void interruptSession(sessionId);
-            yield { type: 'tool-end', id, ok: false, output: '检测到工具调用循环，已自动中止' };
-            yield { type: 'loop-stop', reason: toolHit.reason || '工具调用循环' };
-            return;
+          const rawInput = raw.data.input ?? raw.data.args;
+          const streamedInputText = toolInputDetail.get(id) ?? '';
+          const parsedStreamed = (() => {
+            if (!streamedInputText) return undefined;
+            try { return JSON.parse(streamedInputText) as unknown; } catch { return { text: streamedInputText }; }
+          })();
+          const hasRawInput = rawInput !== undefined && rawInput !== null
+            && !(typeof rawInput === 'object' && !Array.isArray(rawInput) && Object.keys(rawInput as Record<string, unknown>).length === 0);
+          const input = hasRawInput ? rawInput : parsedStreamed;
+
+          // 工具循环保护：同一工具+相同参数反复调用，或单轮工具次数超限。
+          // - 同一 tool call id 被引擎重复推送时去重后只计一次；
+          // - 没拿到入参时只计总调用次数，不把不同调用误判成“相同参数”；
+          // - execute / execute_code（Code Mode 包装器）与浏览器工具正常操作中可能连续重复相近步骤
+          //   （等待页面变化、反复快照等），放宽相同参数阈值，仍受单轮工具总调用上限约束。
+          if (!id || !guardedToolCallIds.has(id)) {
+            if (id) guardedToolCallIds.add(id);
+            const automationTool = name === 'execute' || name === 'execute_code' || /browser|playwright/i.test(name);
+            const guardFp = input === undefined ? '' : toolFingerprint(input);
+            const toolHit = toolGuard.record(name, guardFp, {
+              skipIdentical: input === undefined || !guardFp,
+              maxIdenticalConsecutive: automationTool ? 6 : undefined,
+              maxIdenticalTotal: automationTool ? 12 : undefined,
+            });
+            if (toolHit.loop) {
+              void interruptSession(sessionId);
+              yield { type: 'tool-end', id, ok: false, output: '检测到工具调用循环，已自动中止' };
+              yield { type: 'loop-stop', reason: toolHit.reason || '工具调用循环' };
+              return;
+            }
           }
           const detail = summarizeInput(input);
           const file = extractFile(input);

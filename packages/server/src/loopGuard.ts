@@ -154,12 +154,29 @@ export class ToolLoopGuard {
     this.maxToolCalls = Math.max(1, Math.floor(opts.maxToolCalls ?? LOOP_LIMITS.maxToolCalls));
   }
 
-  record(name: string, fingerprint: string): LoopCheck {
+  record(
+    name: string,
+    fingerprint: string,
+    opts?: {
+      /** 没有拿到工具入参（事件未带 input）时只计总数，不按“相同参数”误判 */
+      skipIdentical?: boolean;
+      /** 可选：对浏览器操作 / Code Mode execute 等允许更多次相同调用 */
+      maxIdenticalConsecutive?: number;
+      maxIdenticalTotal?: number;
+    },
+  ): LoopCheck {
     this.total += 1;
     if (this.total > this.maxToolCalls) {
       return { loop: true, reason: `单轮工具调用超过 ${this.maxToolCalls} 次上限` };
     }
-    const fp = `${name || 'tool'}|${fingerprint || ''}`;
+    if (opts?.skipIdentical || !fingerprint) {
+      this.lastFingerprint = '';
+      this.consecutive = 1;
+      return { loop: false };
+    }
+    const consecutiveLimit = Math.max(2, Math.floor(opts?.maxIdenticalConsecutive ?? this.maxIdenticalConsecutive));
+    const totalLimit = Math.max(consecutiveLimit, Math.floor(opts?.maxIdenticalTotal ?? this.maxIdenticalTotal));
+    const fp = `${name || 'tool'}|${fingerprint}`;
     const count = (this.counts.get(fp) ?? 0) + 1;
     this.counts.set(fp, count);
     if (fp === this.lastFingerprint) this.consecutive += 1;
@@ -167,10 +184,10 @@ export class ToolLoopGuard {
       this.lastFingerprint = fp;
       this.consecutive = 1;
     }
-    if (this.consecutive >= this.maxIdenticalConsecutive) {
+    if (this.consecutive >= consecutiveLimit) {
       return { loop: true, reason: `同一工具「${name || 'tool'}」以相同参数连续调用 ${this.consecutive} 次` };
     }
-    if (count >= this.maxIdenticalTotal) {
+    if (count >= totalLimit) {
       return { loop: true, reason: `同一工具「${name || 'tool'}」以相同参数重复调用 ${count} 次` };
     }
     return { loop: false };
