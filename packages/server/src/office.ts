@@ -360,7 +360,8 @@ async function createOfficeVenv(dir: string): Promise<{ ok: boolean; out: string
 async function installOfficePinned(dir: string): Promise<{ ok: boolean; out: string }> {
   const wheels = join(dir, 'wheels');
   const py = venvPython();
-  const installArgs = ['install', '--no-index', '--find-links', wheels, ...PINNED];
+  // 完全离线安装：只用本地 wheels，不访问 PyPI，也不做 pip 版本联网检查
+  const installArgs = ['install', '--no-index', '--disable-pip-version-check', '--no-input', '--find-links', wheels, ...PINNED];
   const errors: string[] = [];
   const basePython = join(dir, 'python', 'python.exe');
 
