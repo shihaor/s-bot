@@ -178,6 +178,8 @@ function ServersPageContent({ onToast }: Props) {
   const [serverQuery, setServerQuery] = useState('');
   const [form, setForm] = useState<Form>({ ...EMPTY });
   const [modalOpen, setModalOpen] = useState(false);
+  const [postCreateServer, setPostCreateServer] = useState<ServerInfo | null>(null);
+  const [postKeyBusy, setPostKeyBusy] = useState(false);
   const [busyAction, setBusyAction] = useState<BusyAction>('');
   const [testing, setTesting] = useState(false);
 
@@ -420,10 +422,11 @@ function ServersPageContent({ onToast }: Props) {
         agentId: form.agentId,
       };
       const wasEdit = !!form.id;
-      await (wasEdit ? updateServer(form.id!, base) : createServer(base));
+      const saved = await (wasEdit ? updateServer(form.id!, base) : createServer(base));
       onToast(wasEdit ? '已保存' : '已添加服务器');
       setModalOpen(false);
       await refresh();
+      if (!wasEdit) setPostCreateServer(saved);
     } catch (e) {
       onToast(String((e as Error).message ?? e));
     } finally {
@@ -445,6 +448,22 @@ function ServersPageContent({ onToast }: Props) {
       onToast(String((e as Error).message ?? e));
     } finally {
       setDeletingId('');
+    }
+  }
+
+  async function configureKeyForCreated() {
+    const s = postCreateServer;
+    if (!s || postKeyBusy) return;
+    setPostKeyBusy(true);
+    try {
+      await installAgentKey(s.id);
+      onToast('已给智能体配置密钥');
+      setPostCreateServer(null);
+      await refresh();
+    } catch (e) {
+      onToast(String((e as Error).message ?? e));
+    } finally {
+      setPostKeyBusy(false);
     }
   }
 
@@ -1505,6 +1524,59 @@ function ServersPageContent({ onToast }: Props) {
             message="私钥只保存在本机数据目录，不会上传到服务端。只有密码的服务器：保存密码后点「为智能体配置密钥」，会用密码登录一次、自动把公钥写进服务器的 ~/.ssh/authorized_keys，之后智能体就能非交互连接（密码不会给模型）。"
           />
         </Form>
+      </Modal>
+
+      <Modal
+        open={!!postCreateServer}
+        classNames={{ root: 'servers-modal servers-key-prompt-modal' }}
+        title={(<span className="servers-modal-title"><KeyOutlined /><span>是否配置密钥</span></span>)}
+        width={480}
+        centered
+        maskClosable={!postKeyBusy}
+        closable={!postKeyBusy}
+        keyboard={!postKeyBusy}
+        onCancel={() => { if (!postKeyBusy) setPostCreateServer(null); }}
+        footer={postCreateServer && !(postCreateServer.hasPassword || postCreateServer.keyPath) ? (
+          <Flex justify="flex-end" gap={8}>
+            <Button disabled={postKeyBusy} onClick={() => setPostCreateServer(null)}>暂不配置</Button>
+            <Button type="primary" onClick={() => { const s = postCreateServer; setPostCreateServer(null); if (s) openEdit(s); }}>去补充凭据</Button>
+          </Flex>
+        ) : (
+          <Flex justify="flex-end" gap={8}>
+            <Button disabled={postKeyBusy} onClick={() => setPostCreateServer(null)}>暂不配置</Button>
+            <Button
+              type="primary"
+              icon={<KeyOutlined />}
+              loading={postKeyBusy}
+              onClick={() => void configureKeyForCreated()}
+            >
+              {postKeyBusy ? '配置中…' : '配置密钥'}
+            </Button>
+          </Flex>
+        )}
+      >
+        {postCreateServer && (
+          <Flex vertical gap={10}>
+            <Typography.Text>
+              已添加服务器「{serverName(postCreateServer)}」。是否为智能体配置免密密钥？
+            </Typography.Text>
+            {(postCreateServer.hasPassword || postCreateServer.keyPath) ? (
+              <Alert
+                type="info"
+                showIcon
+                className="servers-info-alert"
+                message="会用刚保存的密码或私钥登录一次，把公钥写入服务器 ~/.ssh/authorized_keys，之后智能体就能非交互连接；密码不会交给模型。"
+              />
+            ) : (
+              <Alert
+                type="warning"
+                showIcon
+                className="servers-key-alert"
+                message="当前没有保存登录密码或私钥，无法自动配置密钥。请先到编辑服务器里补充凭据，再为智能体配置密钥。"
+              />
+            )}
+          </Flex>
+        )}
       </Modal>
     </div>
   );

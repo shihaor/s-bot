@@ -6436,8 +6436,11 @@ html { transition: background-color 0.16s ease, color 0.16s ease; }
 .gl-ui-page .gl-action-row-end { margin-top: 12px; margin-bottom: 0; }
 
 .gl-ui-page .gl-repo-pane { overflow: hidden; padding-right: 0; }
-.gl-ui-page .gl-repo-scroll { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; display: flex; flex-direction: column; gap: 10px; padding-right: 4px; overscroll-behavior: contain; scrollbar-width: thin; }
-.gl-ui-page .gl-repo-scroll > * { flex: 0 0 auto; }
+.gl-ui-page .gl-repo-layout { flex: 1; min-height: 0; display: grid; grid-template-columns: clamp(260px, 32%, 360px) minmax(0, 1fr); gap: 12px; overflow: hidden; }
+.gl-ui-page .gl-repo-side { min-height: 0; overflow-y: auto; overflow-x: hidden; display: flex; flex-direction: column; gap: 10px; padding-right: 4px; overscroll-behavior: contain; scrollbar-width: thin; }
+.gl-ui-page .gl-repo-side > * { flex: 0 0 auto; }
+.gl-ui-page .gl-repo-main { min-height: 0; overflow: hidden; display: flex; flex-direction: column; gap: 10px; }
+.gl-ui-page .gl-repo-main .gl-search-row { flex: none; }
 .gl-ui-page .gl-repo-bound.ant-card,
 .gl-ui-page .gl-repo-local.ant-card,
 .gl-ui-page .gl-project-card.ant-card,
@@ -6463,7 +6466,8 @@ html { transition: background-color 0.16s ease, color 0.16s ease; }
 .gl-ui-page .gl-bound-list .ant-list-item-action > li { padding: 0 2px; }
 .gl-ui-page .gl-search-row .ant-input-affix-wrapper { flex: 1; min-width: 200px; max-width: 520px; }
 .gl-ui-page .gl-search-row .ant-btn { flex: none; }
-.gl-ui-page .gl-project-list { display: flex; flex-direction: column; gap: 8px; }
+.gl-ui-page .gl-project-list { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; display: flex; flex-direction: column; gap: 8px; padding-right: 4px; overscroll-behavior: contain; scrollbar-width: thin; }
+.gl-ui-page .gl-project-list > * { flex: 0 0 auto; }
 .gl-ui-page .gl-project-card .ant-card-body { padding: 10px 12px; }
 .gl-ui-page .gl-project-main { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .gl-ui-page .gl-project-sub.ant-typography { font-size: 11px; }

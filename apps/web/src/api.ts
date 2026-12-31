@@ -4775,9 +4775,11 @@ export async function startPullFile(input: {
   name?: string;
   size?: number;
   mime?: string;
-  host: string;
-  port: number;
+  host?: string;
+  port?: number;
   token?: string;
+  /** 回源地址缺失时，由服务端按会话里保存的 P2P 对端地址兜底 */
+  conversationId?: string;
 }): Promise<{ jobId: string }> {
   const res = await apiFetch('/api/p2p/pull-file', {
     method: 'POST',

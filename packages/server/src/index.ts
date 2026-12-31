@@ -85,6 +85,7 @@ import {
   tasksForConversation,
   touchAgentSession,
   updateAgent,
+  migrateLegacyAgentShellDefault,
   updateServer,
   updateConversation,
   updateMember,
@@ -2170,38 +2171,60 @@ app.post('/api/p2p/pull-file', async (c) => {
   const host = String(b?.host ?? '');
   const port = Number(b?.port ?? 0);
   const token = String(b?.token ?? '');
+  const conversationId = String(b?.conversationId ?? '');
   const name = String(b?.name ?? '文件');
   const mime = String(b?.mime ?? '');
-  if (!fileId || !host || !port) return c.json({ error: '缺少文件来源信息' }, 400);
-  if (!isKnownPeerHost(host)) return c.json({ error: '来源不是已识别的内网同事' }, 403);
+  if (!fileId) return c.json({ error: '缺少文件来源信息' }, 400);
+  const candidates: Array<{ host: string; port: number }> = [];
+  const addCandidate = (h: string, p: number) => {
+    if (!h || !p) return;
+    if (candidates.some((c) => c.host === h && c.port === p)) return;
+    candidates.push({ host: h, port: p });
+  };
+  if (host && port && isKnownPeerHost(host)) addCandidate(host, port);
+  if (conversationId) {
+    const state = getP2PState(conversationId);
+    for (const peer of state?.peers ?? []) {
+      if (isKnownPeerHost(peer.host)) addCandidate(peer.host, peer.port);
+    }
+  }
+  if (!candidates.length) {
+    if (host && port) return c.json({ error: '来源不是已识别的内网同事' }, 403);
+    return c.json({ error: '缺少文件来源信息，请让对方重新发送' }, 400);
+  }
 
   const jobId = `job_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
   const expected = Number(b?.size ?? 0);
 
   void (async () => {
-    try {
-      const res = await fetch(`http://${host}:${port}/api/files/${encodeURIComponent(fileId)}`, {
-        headers: token ? { 'x-sbot-p2p': token } : {},
-        signal: AbortSignal.timeout(10 * 60 * 1000),
-      });
-      if (!res.ok) throw new Error(`对方返回 ${res.status}`);
-      const total = Number(res.headers.get('content-length') ?? expected ?? 0);
-      let lastAt = 0;
-      let lastPct = -1;
-      const meta = await saveFromResponse(res, name, mime, (received, declared) => {
-        const totalBytes = declared || total;
-        const pct = totalBytes > 0 ? Math.floor((received / totalBytes) * 100) : -1;
-        const now = Date.now();
-        // 节流：最多每 150ms 或每 1% 推一次
-        if (now - lastAt < 150 && pct === lastPct) return;
-        lastAt = now;
-        lastPct = pct;
-        broadcast('file.progress', { jobId, fileId, name, received, total: totalBytes });
-      });
-      broadcast('file.done', { jobId, fileId, name: meta.name, size: meta.size, id: meta.id, path: fileBlobPath(meta.id) });
-    } catch (e) {
-      broadcast('file.failed', { jobId, fileId, name, error: String((e as Error).message ?? e).slice(0, 200) });
+    let lastError = '';
+    for (const candidate of candidates) {
+      try {
+        const res = await fetch(`http://${candidate.host}:${candidate.port}/api/files/${encodeURIComponent(fileId)}`, {
+          headers: token ? { 'x-sbot-p2p': token } : {},
+          signal: AbortSignal.timeout(10 * 60 * 1000),
+        });
+        if (!res.ok) throw new Error(`对方返回 ${res.status}`);
+        const total = Number(res.headers.get('content-length') ?? expected ?? 0);
+        let lastAt = 0;
+        let lastPct = -1;
+        const meta = await saveFromResponse(res, name, mime, (received, declared) => {
+          const totalBytes = declared || total;
+          const pct = totalBytes > 0 ? Math.floor((received / totalBytes) * 100) : -1;
+          const now = Date.now();
+          // 节流：最多每 150ms 或每 1% 推一次
+          if (now - lastAt < 150 && pct === lastPct) return;
+          lastAt = now;
+          lastPct = pct;
+          broadcast('file.progress', { jobId, fileId, name, received, total: totalBytes });
+        });
+        broadcast('file.done', { jobId, fileId, name: meta.name, size: meta.size, id: meta.id, path: fileBlobPath(meta.id) });
+        return;
+      } catch (e) {
+        lastError = String((e as Error).message ?? e);
+      }
     }
+    broadcast('file.failed', { jobId, fileId, name, error: lastError.slice(0, 200) });
   })();
 
   return c.json({ data: { jobId } });
@@ -2312,10 +2335,23 @@ app.post('/api/p2p/receive-message', async (c) => {
   // 同一条消息可能从多个路径到达；带 id 时去重，避免重复落库
   if (msg.id && messageExists(msg.id)) return c.json({ ok: true, duplicate: true });
 
-  // 对方在 P2P 里登记的 host/port（文件回源要用）
+  // 对方在 P2P 里登记的 host/port（文件回源要用）：优先本次请求来源地址与对方上报的端口
   const peerIdForFile = String(from.id);
   const peerLink = state.peers.find((p) => p.id === peerIdForFile);
-  const fileOrigin = { host: peerLink?.host || p2pRemoteAddress(c), port: Number(peerLink?.port ?? 0), token: state.token };
+  const fromHost = String((b?.from as { host?: unknown } | undefined)?.host ?? '');
+  const fromPort = Number((b?.from as { port?: unknown } | undefined)?.port ?? 0);
+  const fileOrigin = {
+    host: p2pRemoteAddress(c) || fromHost || peerLink?.host || '',
+    port: fromPort || Number(peerLink?.port ?? 0),
+    token: state.token,
+  };
+  // 对方 IP / 端口变化时同步刷新，避免之后发消息或回源拉文件仍用旧地址
+  if (peerLink && fileOrigin.host && fileOrigin.port
+    && (peerLink.host !== fileOrigin.host || peerLink.port !== fileOrigin.port)) {
+    peerLink.host = fileOrigin.host;
+    peerLink.port = fileOrigin.port;
+    setP2PState(conv.id, { peers: state.peers });
+  }
 
   // 把发送方的成员 id 映射到本地成员：
   // - 普通本地 id → p_<peerId>_<memberId> 影子
@@ -2845,7 +2881,7 @@ async function forwardGroupMessage(
   const payload = {
     groupId: state.groupId,
     token: state.token,
-    from: { id: own.id, name: own.name },
+    from: { id: own.id, name: own.name, host: p2pHostAddress(), port: own.port || p2pHostPort() },
     message: {
       id: msg.id,
       authorType: msg.authorType,
@@ -11841,7 +11877,15 @@ app.post('/api/conversations/:id/messages', async (c) => {
     });
     try {
       await p2pPost(p2pPeer.host, p2pPeer.port, '/api/p2p/receive-dm', {
-        from: { id: own.id, name: own.name, role: own.role, color: own.color, initial: own.initial, host: '', port: own.port },
+        from: {
+          id: own.id,
+          name: own.name,
+          role: own.role,
+          color: own.color,
+          initial: own.initial,
+          host: p2pHostAddress(),
+          port: own.port || p2pHostPort(),
+        },
         text,
         parts: wireParts(parts),
         ts: Date.now(),
@@ -12799,6 +12843,12 @@ app.get('/api/sbot/report-status', (c) => c.json({ data: reporterStatus() }));
 const staticDir = process.env.SBOT_STATIC_DIR;
 if (staticDir) {
   app.use('*', serveStatic({ root: staticDir }));
+}
+
+try {
+  migrateLegacyAgentShellDefault();
+} catch (e) {
+  console.warn(`[s-bot] 迁移智能体 shell 默认权限失败：${String((e as Error)?.message ?? e)}`);
 }
 
 serve({ fetch: app.fetch, port }, (info) => {

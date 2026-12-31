@@ -1591,6 +1591,33 @@ export function setSettingValue(key: string, value: string): void {
   db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(key, value);
 }
 
+/**
+ * 一次性迁移：旧版本创建智能体时默认 shell=false 并写入数据库，
+ * 导致升级后已有智能体仍然无法执行命令。这里统一把历史智能体的 shell 打开，
+ * 仅执行一次，之后用户手动关闭的智能体不会被再次覆盖。
+ */
+export function migrateLegacyAgentShellDefault(): void {
+  const flag = 'migration.agent_shell_default_v1';
+  if (getSettingValue(flag) === '1') return;
+  const rows = db.prepare('SELECT id, tools FROM agents').all() as Array<{ id: string; tools: string }>;
+  const update = db.prepare('UPDATE agents SET tools = ? WHERE id = ?');
+  for (const row of rows) {
+    let tools: Record<string, unknown> = {};
+    try {
+      const parsed = JSON.parse(row.tools || '{}');
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) tools = parsed as Record<string, unknown>;
+    } catch { /* ignore */ }
+    if (tools.shell === true) continue;
+    const next = {
+      read: tools.read !== false,
+      web: tools.web === true,
+      shell: true,
+    };
+    update.run(JSON.stringify(next), row.id);
+  }
+  setSettingValue(flag, '1');
+}
+
 export function setTaskMr(id: string, url: string, title: string): void {
   db.prepare('UPDATE tasks SET mr_url = ?, mr_title = ? WHERE id = ?').run(url, title, id);
 }

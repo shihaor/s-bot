@@ -1204,8 +1204,7 @@ function renderParts(
     } else if (part.type === 'file' || part.name) {
       const fileId = (part as any).fileId as string | undefined;
       const remote = !!(part as any).remote;
-      const origin = (part as any).origin as { host?: string; port?: number } | null;
-      const canSave = !!fileId && (!remote || !!(origin?.host && origin?.port));
+      const canSave = !!fileId;
       files.push(
         <div key={i} className="msg-file-row">
           <FileCard
@@ -2164,6 +2163,7 @@ export default function App() {
             authorInitial?: string | null;
             role?: Message['role'];
             text?: string;
+            parts?: unknown[];
             createdAt?: number;
           };
           if (p.conversationId !== activeIdRef.current && (p.authorType === 'agent' || p.authorType === 'human')) {
@@ -2204,7 +2204,7 @@ export default function App() {
                   authorInitial: p.authorInitial ?? null,
                   role: p.role ?? 'user',
                   text: p.text ?? '',
-                  parts: [],
+                  parts: Array.isArray(p.parts) ? p.parts : [],
                   modelId: null,
                   status: 'done',
                   createdAt: p.createdAt ?? Date.now(),
@@ -4831,18 +4831,15 @@ export default function App() {
       let localName = name;
       if (part?.remote) {
         const origin = part?.origin as { host?: string; port?: number; token?: string } | null;
-        if (!origin?.host || !origin?.port) {
-          showToast('不知道对方地址，接收不了');
-          return;
-        }
         const { jobId } = await startPullFile({
           fileId,
           name,
           size: Number(part?.size ?? 0),
           mime: part?.mime,
-          host: origin.host,
-          port: origin.port,
-          token: origin.token,
+          host: origin?.host,
+          port: origin?.port,
+          token: origin?.token,
+          conversationId: activeIdRef.current ?? undefined,
         });
         setFileJob({ jobId, name, received: 0, total: Number(part?.size ?? 0) });
         // 等 file.done / file.failed 事件回来
