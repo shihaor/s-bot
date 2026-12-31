@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Agent, Conversation, Message, Task } from '@sbot/shared';
 import { Bubble, Prompts, Sender, Welcome, XProvider } from '@ant-design/x';
 import { theme as antdTheme } from 'antd';
-import { fetchHomeGreeting, fetchMessageCenter, fetchMessages, type HomeActionView, type HomeGreetingResult, type HomeGreetingStats, type UnifiedMessage } from './api';
+import { fetchHomeGreeting, fetchMessageCenter, fetchMessages, uploadFile, type HomeActionView, type HomeGreetingResult, type HomeGreetingStats, type UnifiedMessage } from './api';
 import { EmojiPicker } from './EmojiPicker';
 import { Markdown } from './markdown';
 import { getThemeMode, onThemeChange, resolveTheme, type ResolvedTheme } from './theme';
@@ -21,6 +21,50 @@ function useResolvedTheme(): ResolvedTheme {
     };
   }, []);
   return resolved;
+}
+
+const HOME_TEXT_FILE_RE = /\.(txt|md|markdown|json|jsonl|xml|ya?ml|toml|ini|conf|log|csv|tsv|html?|css|scss|less|js|jsx|ts|tsx|vue|java|kt|go|rs|c|cpp|h|hpp|py|sh|bash|ps1|bat|cmd|sql|env)$/i;
+
+function isHomeTextFile(file: File): boolean {
+  return file.type.startsWith('text/') || /json|xml|javascript|typescript|x-sh|yaml|toml/.test(file.type) || HOME_TEXT_FILE_RE.test(file.name || '');
+}
+
+function readFileAsText(file: File): Promise<string> {
+  return new Promise((resolve) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result ?? '').slice(0, 200_000));
+    reader.onerror = () => resolve('');
+    reader.readAsText(file, 'utf-8');
+  });
+}
+
+async function readHomeFile(file: File): Promise<HomeAttachmentPart> {
+  const isImage = file.type.startsWith('image/');
+  const part: HomeAttachmentPart = {
+    type: isImage ? 'image' : 'file',
+    name: file.name || '文件',
+    size: file.size,
+    mime: file.type || undefined,
+  };
+  try {
+    const path = (window as any).sbot?.getPathForFile?.(file);
+    if (path) part.path = String(path);
+  } catch { /* ignore */ }
+  if (file.size > 200 * 1024 * 1024) throw new Error(`${part.name} 超过 200MB 上限`);
+  if (file.size > 0) {
+    try {
+      const up = await uploadFile(file);
+      part.fileId = up.id;
+      if (!part.size) part.size = up.size;
+    } catch (e) {
+      if (!part.path) throw new Error(`上传 ${part.name} 失败：${String((e as Error)?.message ?? e)}`);
+    }
+  }
+  if (!isImage && isHomeTextFile(file) && file.size <= 5 * 1024 * 1024) {
+    const text = await readFileAsText(file);
+    if (text) part.text = text;
+  }
+  return part;
 }
 
 export interface ChainPendingHandoff {
@@ -105,12 +149,24 @@ export interface HomeChainView {
   createdAt: number;
 }
 
+export interface HomeAttachmentPart {
+  type: 'file' | 'image';
+  name: string;
+  size: number;
+  mime?: string;
+  path?: string;
+  fileId?: string;
+  text?: string;
+}
+
 export interface HomeCompanionMessage {
   id: string;
   role: 'user' | 'bot';
   text: string;
   at: number;
   suggestions?: string[];
+  /** 用户消息随附的文件名 */
+  files?: string[];
 }
 
 export interface HomeSession {
@@ -165,7 +221,7 @@ interface Props {
   onDeleteSession: (id: string) => void;
   onNewSession: () => void;
   onDismissCompanion: () => void;
-  onSubmitPrompt: (text: string) => Promise<void>;
+  onSubmitPrompt: (text: string, parts?: HomeAttachmentPart[]) => Promise<void>;
   onResumeChain?: () => void;
   /** 给步骤选择已有智能体；返回是否指派成功 */
   onAssignChainAgent?: (taskId: string, agentId: string) => Promise<boolean>;
@@ -809,6 +865,9 @@ export default function Home({
 }: Props) {
   const [now, setNow] = useState(() => new Date());
   const [prompt, setPrompt] = useState('');
+  const [homeFiles, setHomeFiles] = useState<HomeAttachmentPart[]>([]);
+  const [homeFilesBusy, setHomeFilesBusy] = useState(false);
+  const [homeDrag, setHomeDrag] = useState(false);
   const [composerFocused, setComposerFocused] = useState(false);
   const [busy, setBusy] = useState(false);
   const [gitlabMessages, setGitlabMessages] = useState<UnifiedMessage[]>([]);
@@ -842,6 +901,7 @@ export default function Home({
   const [newAgent, setNewAgent] = useState({ name: '', role: '', skills: '', description: '', systemPrompt: '' });
 
   const senderRef = useRef<React.ComponentRef<typeof Sender> | null>(null);
+  const homeFileRef = useRef<HTMLInputElement | null>(null);
   const emojiWrapRef = useRef<HTMLDivElement | null>(null);
   const resolvedTheme = useResolvedTheme();
   const antdThemeConfig = useMemo(() => ({
@@ -935,6 +995,9 @@ export default function Home({
 
   useEffect(() => {
     setPrompt('');
+    setHomeFiles([]);
+    setHomeFilesBusy(false);
+    setHomeDrag(false);
     setComposerFocused(false);
     setEmojiOpen(false);
     setBusy(false);
@@ -1155,6 +1218,31 @@ export default function Home({
   const highActiveCount = activeTasks.filter((t) => t.priority === 'high').length;
   const summary = `今天有 ${activeTasks.length} 件待办、${projectCards.length} 个项目推进中、${attentionCount} 条异常需要关注。`;
 
+  async function handleHomeFiles(files: FileList | File[] | null) {
+    if (!files) return;
+    const list = [...files];
+    if (!list.length) return;
+    const room = Math.max(0, 5 - homeFiles.length);
+    if (room === 0) {
+      onToast('最多添加 5 个附件');
+      return;
+    }
+    if (list.length > room) onToast(`最多 5 个附件，已保留前 ${room} 个`);
+    setHomeFilesBusy(true);
+    try {
+      const items = await Promise.all(list.slice(0, room).map(readHomeFile));
+      setHomeFiles((prev) => [...prev, ...items].slice(0, 5));
+    } catch (e) {
+      onToast(String((e as Error)?.message ?? e));
+    } finally {
+      setHomeFilesBusy(false);
+    }
+  }
+
+  function removeHomeFile(index: number) {
+    setHomeFiles((prev) => prev.filter((_, i) => i !== index));
+  }
+
   function fillInput(text: string) {
     setPrompt(text);
     careVisibleRef.current = false;
@@ -1167,19 +1255,25 @@ export default function Home({
 
   async function submitText(textOverride?: string) {
     const value = String(textOverride ?? prompt).trim();
-    if (!value) {
-      onToast('先输入一句话，或点击待办 / 项目卡片自动填入');
+    const files = homeFiles.map((f) => ({ ...f }));
+    if (!value && files.length === 0) {
+      onToast('先输入一句话，或添加要发送的文件');
       senderRef.current?.focus();
+      return;
+    }
+    if (homeFilesBusy) {
+      onToast('文件还在上传，请稍候…');
       return;
     }
     if (busy) return;
     setBusy(true);
+    setPrompt('');
     careVisibleRef.current = false;
     setCareVisible(false);
     setEmojiOpen(false);
     try {
-      if (textOverride === undefined) setPrompt('');
-      await onSubmitPrompt(value);
+      setHomeFiles([]);
+      await onSubmitPrompt(value, files);
     } catch (e) {
       onToast(String((e as Error)?.message ?? e));
     } finally {
@@ -1425,12 +1519,40 @@ export default function Home({
   return (
     <XProvider theme={antdThemeConfig}>
     <div
-      className={`page home-new${typing ? ' typing' : ''}${chain ? ' has-chain' : ''}${companion.length > 0 ? ' has-companion' : ''}${action ? ' has-action' : ''}`}
+      className={`page home-new${typing ? ' typing' : ''}${chain ? ' has-chain' : ''}${companion.length > 0 ? ' has-companion' : ''}${action ? ' has-action' : ''}${homeDrag ? ' hp-x-dragging' : ''}`}
       onPointerDown={bumpActivity}
       onKeyDown={bumpActivity}
       onInput={bumpActivity}
       onWheel={bumpActivity}
+      onDragOver={(e) => {
+        if (!e.dataTransfer.types.includes('Files')) return;
+        e.preventDefault();
+        if (!homeDrag) setHomeDrag(true);
+      }}
+      onDragLeave={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setHomeDrag(false);
+      }}
+      onDrop={(e) => {
+        if (!e.dataTransfer.files?.length) {
+          setHomeDrag(false);
+          return;
+        }
+        e.preventDefault();
+        setHomeDrag(false);
+        void handleHomeFiles(e.dataTransfer.files);
+      }}
     >
+      {homeDrag && <div className="hp-x-drop-hint"><b>松开即可添加文件</b><span>最多 5 个附件，可和文字一起发送</span></div>}
+      <input
+        ref={homeFileRef}
+        type="file"
+        multiple
+        hidden
+        onChange={(e) => {
+          void handleHomeFiles(e.target.files);
+          e.target.value = '';
+        }}
+      />
       {/* 左上角：今日待办 / 进行中的任务，只保留状态灯 + 数字，点击展开 */}
       <div className="hp-home-pills">
         <button
@@ -1722,7 +1844,16 @@ export default function Home({
                       variant="filled"
                       shape="corner"
                       avatar={m.role === 'bot' ? <span className="hp-companion-av">S</span> : undefined}
-                      content={m.role === 'bot' ? <Markdown text={m.text} /> : m.text}
+                      content={m.role === 'bot' ? <Markdown text={m.text} /> : (
+                        <span className="hp-x-bubble-user-content">
+                          <span>{m.text}</span>
+                          {m.files && m.files.length > 0 && (
+                            <span className="hp-x-bubble-files">
+                              {m.files.map((n, i) => <span key={`${n}-${i}`} title={n}>📄 {n}</span>)}
+                            </span>
+                          )}
+                        </span>
+                      )}
                     />
                   ))}
                 </div>
@@ -2295,6 +2426,18 @@ export default function Home({
       {/* 底部通栏输入框：Ant Design X Sender 试点 */}
       <div className="hp-composer-dock">
         <footer className="composer-wrap hp-chat-composer hp-x-composer">
+          {(homeFiles.length > 0 || homeFilesBusy) && (
+            <div className="hp-x-attach-row">
+              {homeFiles.map((f, i) => (
+                <span key={`${f.name}-${i}`} className="hp-x-attach-chip" title={`${f.name}${f.size ? ` · ${f.size} B` : ''}`}>
+                  <span className="ic">{f.type === 'image' ? '🖼' : '📄'}</span>
+                  <span className="name">{f.name}</span>
+                  <button type="button" title="移除附件" onClick={() => removeHomeFile(i)}>×</button>
+                </span>
+              ))}
+              {homeFilesBusy && <span className="hp-x-attach-loading">正在准备附件…</span>}
+            </div>
+          )}
           <div data-tour="home-composer" className="hp-x-sender-wrap">
             <Sender
               ref={senderRef}
@@ -2308,11 +2451,31 @@ export default function Home({
                 setPrompt('');
                 void submitText(value);
               }}
+              onPasteFile={(files) => { void handleHomeFiles(files); }}
               onFocus={() => { setComposerFocused(true); bumpActivity(); }}
               onBlur={() => { if (!prompt.trim()) setComposerFocused(false); }}
-              onKeyDown={(e) => onComposerKeyDown(e as unknown as React.KeyboardEvent)}
-              placeholder={busy ? 'AI 正在思考…' : '一句话告诉 S-BOT 要做什么，或者聊聊今天的心情、天气…'}
+              onKeyDown={(e) => {
+                const ke = e as unknown as React.KeyboardEvent;
+                if (ke.key === 'Enter' && !ke.shiftKey && !ke.nativeEvent.isComposing && !prompt.trim() && homeFiles.length > 0) {
+                  ke.preventDefault();
+                  void submitText();
+                  return false;
+                }
+                onComposerKeyDown(ke);
+              }}
+              placeholder={busy ? 'AI 正在思考…' : '一句话告诉 S-BOT 要做什么，或者添加文件…'}
               autoSize={{ minRows: 1, maxRows: 5 }}
+              suffix={(
+                <button
+                  type="button"
+                  className="hp-x-send-btn"
+                  onClick={() => void submitText()}
+                  disabled={busy || homeFilesBusy || (!prompt.trim() && homeFiles.length === 0)}
+                  title="发送（Enter）"
+                >
+                  {busy ? '…' : '↑'}
+                </button>
+              )}
               prefix={(
                 <div className="hp-x-sender-tools">
                   <div className="emoji-anchor" ref={emojiWrapRef}>
@@ -2329,8 +2492,8 @@ export default function Home({
                   <button
                     type="button"
                     className="tool"
-                    title="附件（首页输入复用聊天框，进入会话后可添加附件）"
-                    onClick={() => onToast('首页输入暂不发送附件；进入智能体会话后可直接拖入文件')}
+                    title="添加附件（最多 5 个，支持拖拽 / 粘贴文件）"
+                    onClick={() => homeFileRef.current?.click()}
                   >
                     📎
                   </button>
@@ -2341,8 +2504,8 @@ export default function Home({
             />
           </div>
           <div className="hints">
-            <span><kbd>Enter</kbd> 发送 · <kbd>Shift</kbd>+<kbd>Enter</kbd> 换行 · Esc 退出输入</span>
-            <span>{busy ? 'AI 正在拆解任务链并指派智能体…' : typing ? '输入中…' : 'Ant Design X Sender 试点'}</span>
+            <span><kbd>Enter</kbd> 发送 · <kbd>Shift</kbd>+<kbd>Enter</kbd> 换行 · 支持拖拽 / 粘贴 / 选择文件</span>
+            <span>{busy ? 'AI 正在拆解任务链并指派智能体…' : homeFilesBusy ? '附件上传中…' : typing ? '输入中…' : homeFiles.length > 0 ? `已添加 ${homeFiles.length}/5 个附件` : 'Ant Design X Sender 试点'}</span>
           </div>
         </footer>
       </div>

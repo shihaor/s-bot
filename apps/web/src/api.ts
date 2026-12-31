@@ -1672,6 +1672,8 @@ export async function createTaskChain(input: {
   creatorName?: string;
   /** 首页当前会话的上文（陪伴对话历史），让 AI 连续理解追问与指代 */
   history?: HomePromptHistoryItem[];
+  /** 首页随消息上传的文件（fileId / 本地路径 / 文本内容） */
+  parts?: unknown[];
 }): Promise<HomePromptResult> {
   const res = await apiFetch('/api/task-chains', {
     method: 'POST',

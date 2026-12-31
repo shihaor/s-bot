@@ -7516,8 +7516,13 @@ app.post('/api/home/actions/:id/cancel', (c) => {
 
 app.post('/api/task-chains', async (c) => {
   const b = await c.req.json().catch(() => ({} as any));
-  const prompt = String(b?.prompt ?? '').trim();
+  const parts = Array.isArray(b?.parts) ? b.parts : [];
+  const rawPrompt = String(b?.prompt ?? '').trim();
+  const prompt = rawPrompt || (parts.length ? '请查看我上传的文件并给出处理建议。' : '');
   if (!prompt) return c.json({ error: 'prompt required' }, 400);
+  const attachmentContext = attachmentText(parts, 12_000);
+  const planningPrompt = [prompt, attachmentContext].filter(Boolean).join('\n\n');
+  const filesBrief = homeAttachmentBrief(parts);
   const creatorName = String(b?.creatorName ?? '未知').trim() || '未知';
 
   // 工作台配置：主题 / RAGFlow / 服务器连接；命中后直接打开交互式配置卡片
@@ -7579,7 +7584,7 @@ app.post('/api/task-chains', async (c) => {
         .replace('{USER}', creatorName)
         .replace('{TIME}', nowText)
         .replace('{TASK_CONTEXT}', buildTaskContextForAI()),
-      [{ role: 'user', content: `${historyBlock}${prompt}` }],
+      [{ role: 'user', content: `${historyBlock}${planningPrompt}` }],
       { temperature: 0.45, maxTokens: 1600 },
     );
     const rawReply = String(reply ?? '');
@@ -7623,10 +7628,11 @@ app.post('/api/task-chains', async (c) => {
   // 明显闲聊，或正在闲聊上下文里说“再来一个/继续”：宁可多聊一轮，也绝不拆成任务链
   const clearlyCasual = isClearlyCasualPrompt(prompt);
   const followUpChat = isChatFollowUp(prompt, historyTurns);
-  const forcedChat = (clearlyCasual || followUpChat) && intentKind !== 'workbench';
+  // 带文件的首页消息优先按任务处理，不因为一句简短寒暄就退化成闲聊
+  const forcedChat = !parts.length && (clearlyCasual || followUpChat) && intentKind !== 'workbench';
   if (forcedChat) {
     if (!chatReply) {
-      const generated = await companionChatReply(prompt, historyTurns, creatorName);
+      const generated = await companionChatReply(planningPrompt, historyTurns, creatorName);
       if (generated) {
         chatReply = generated.reply;
         chatSuggestions = generated.suggestions;
@@ -7647,8 +7653,8 @@ app.post('/api/task-chains', async (c) => {
   }
 
   if (!chatReply && !steps.length && !workbenchActionId) {
-    if (intentKind === 'chat' || !looksLikeTaskRequest(prompt) || casualCompanionFallback(prompt)) {
-      const generated = await companionChatReply(prompt, historyTurns, creatorName);
+    if (!parts.length && (intentKind === 'chat' || !looksLikeTaskRequest(prompt) || casualCompanionFallback(prompt))) {
+      const generated = await companionChatReply(planningPrompt, historyTurns, creatorName);
       if (generated) {
         chatReply = generated.reply;
         chatSuggestions = generated.suggestions;
@@ -7671,7 +7677,7 @@ app.post('/api/task-chains', async (c) => {
       : 'AI 规划暂不可用，已按原始需求生成单步任务';
     steps = [{
       title: title.slice(0, 30),
-      description: prompt,
+      description: [prompt, filesBrief].filter(Boolean).join('\n\n'),
       priority: 'mid',
       need: prompt.slice(0, 40),
       agentId: null,
@@ -7691,9 +7697,10 @@ app.post('/api/task-chains', async (c) => {
 
   const chainId = `chain_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
   const createdSteps = steps.map((s, i) => {
+    const stepDescription = [s.description, filesBrief].filter(Boolean).join('\n\n');
     const task = createTask({
       title: s.title,
-      description: s.description,
+      description: stepDescription,
       creatorName,
       priority: s.priority,
       assigneeId: s.agentId,
@@ -7704,7 +7711,7 @@ app.post('/api/task-chains', async (c) => {
     return {
       index: i + 1,
       title: s.title,
-      description: s.description,
+      description: stepDescription,
       priority: s.priority,
       agentId: s.agentId,
       agentName: s.agentName,
@@ -9872,9 +9879,11 @@ function attachmentText(parts: unknown, totalLimit = 12_000): string {
 
   for (const raw of parts) {
     if (!raw || typeof raw !== 'object') continue;
-    const p = raw as { type?: string; name?: string; size?: number; mime?: string; text?: string; path?: string; start?: number; end?: number };
+    const p = raw as { type?: string; name?: string; size?: number; mime?: string; text?: string; path?: string; start?: number; end?: number; fileId?: string };
     const name = p.name?.trim() || '附件';
     const meta = [p.mime, formatBytes(p.size)].filter(Boolean).join('，');
+    const localPath = p.path
+      || (p.fileId && /^f_[0-9a-f]{8,40}$/.test(p.fileId) && existsSync(fileBlobPath(p.fileId)) ? fileBlobPath(p.fileId) : '');
 
     if (p.type === 'file-lines' && p.path) {
       const start = Number(p.start) || 0;
@@ -9899,10 +9908,10 @@ function attachmentText(parts: unknown, totalLimit = 12_000): string {
       blocks.push(
         `[文件] ${name}${meta ? `（${meta}）` : ''}\n\`\`\`\n${clipped}${content.length > clipped.length ? '\n…（内容已截断）' : ''}\n\`\`\``,
       );
-    } else if (p.path) {
+    } else if (localPath) {
       // 拖进来的文件夹/二进制文件：给出本地绝对路径，让智能体自己用工具读
       blocks.push(
-        `[${p.size ? '文件' : '文件夹'}] ${name}（本地路径：${p.path}）\n请用 read/shell 工具直接读取该路径下的内容再判断，不要只看文件名就说看不到内容。`,
+        `[${p.size ? '文件' : '文件夹'}] ${name}（本地路径：${localPath}）\n请用 read/shell 工具直接读取该路径下的内容再判断，不要只看文件名就说看不到内容。`,
       );
     } else {
       blocks.push(`[文件] ${name}${meta ? `（${meta}）` : ''}：没有可读取的文本内容`);
@@ -9915,6 +9924,25 @@ function attachmentText(parts: unknown, totalLimit = 12_000): string {
 function textWithAttachments(text: string, parts: unknown, limit = 12_000): string {
   const attachment = attachmentText(parts, limit);
   return [text.trim(), attachment].filter(Boolean).join('\n\n');
+}
+
+/** 首页消息随附文件给任务链步骤的精简说明：文件名 + 本地可读路径 + 文本摘要 */
+function homeAttachmentBrief(parts: unknown): string {
+  if (!Array.isArray(parts) || !parts.length) return '';
+  const lines: string[] = [];
+  for (const raw of parts) {
+    if (!raw || typeof raw !== 'object') continue;
+    const p = raw as { type?: string; name?: string; size?: number; mime?: string; text?: string; path?: string; fileId?: string };
+    const name = p.name?.trim() || '文件';
+    const meta = [p.mime, formatBytes(p.size)].filter(Boolean).join(' · ');
+    const localPath = p.path
+      || (p.fileId && /^f_[0-9a-f]{8,40}$/.test(p.fileId) && existsSync(fileBlobPath(p.fileId)) ? fileBlobPath(p.fileId) : '');
+    const text = typeof p.text === 'string' ? p.text.trim() : '';
+    const excerpt = text ? `\n  内容摘要：\n\`\`\`\n${text.slice(0, 1500)}${text.length > 1500 ? '\n……（已截断）' : ''}\n\`\`\`` : '';
+    lines.push(`- ${name}${meta ? `（${meta}）` : ''}${localPath ? ` 本地路径：${localPath}` : ''}${excerpt}`);
+  }
+  if (!lines.length) return '';
+  return `【用户随首页消息上传的文件】\n${lines.join('\n')}\n需要读取完整内容时先用 read/shell 工具查看上述本地路径。`;
 }
 
 /* ---------- 评审 → 实现 → 再评审 ---------- */

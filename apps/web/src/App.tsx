@@ -108,7 +108,7 @@ import {
 } from './api';
 import { droppedPath, hasFileDrag, hasMemberDrag, isDirectoryDrag, readFileDrag, readMemberDrag, setFileDrag, setMemberDrag, type MemberPayload } from './drag';
 import { matchCopied } from './clip';
-import Home, { type ChainAgentDraft, type ChainPendingHandoff, type ChainPendingUserWait, type HomeChainStepView, type HomeChainView, type HomeCompanionMessage, type HomeSession } from './Home';
+import Home, { type ChainAgentDraft, type ChainPendingHandoff, type ChainPendingUserWait, type HomeAttachmentPart, type HomeChainStepView, type HomeChainView, type HomeCompanionMessage, type HomeSession } from './Home';
 import { getThemeMode, onThemeChange, setThemeMode, type ThemeMode } from './theme';
 import Intro from './Intro';
 import AgentsPage from './AgentsPage';
@@ -5843,9 +5843,11 @@ export default function App() {
   }
 
   /** 首页一句话输入：AI 拆解任务链 → 创建任务 → 按步骤顺序派发给智能体，不跳离首页，由用户决定是否进入智能体跟踪 */
-  async function handleHomeChainPrompt(text: string): Promise<void> {
-    const promptText = String(text ?? '').trim();
+  async function handleHomeChainPrompt(text: string, parts: HomeAttachmentPart[] = []): Promise<void> {
+    const rawPrompt = String(text ?? '').trim();
+    const promptText = rawPrompt || (parts.length ? '请查看我上传的文件并给出处理建议。' : '');
     if (!promptText) return;
+    const fileNames = parts.map((p) => String(p.name ?? '').trim()).filter(Boolean);
 
     // 正在配置工作台：输入框里的内容作为配置回复（补全字段、选择主题等）
     if (homeAction && homeAction.status !== 'completed') {
@@ -5883,7 +5885,7 @@ export default function App() {
 
     let plan;
     try {
-      plan = await createTaskChain({ prompt: promptText, creatorName, history: priorHistory });
+      plan = await createTaskChain({ prompt: promptText, creatorName, history: priorHistory, parts });
     } catch (e) {
       setHomeChain(null);
       throw e;
@@ -5908,7 +5910,7 @@ export default function App() {
       setHomeChain(null);
       setHomeCompanion([
         ...base.slice(-11),
-        { id: `cu_${nowAt}`, role: 'user', text: promptText, at: nowAt },
+        { id: `cu_${nowAt}`, role: 'user', text: promptText, at: nowAt, ...(fileNames.length ? { files: fileNames } : {}) },
         { id: `cb_${nowAt}`, role: 'bot', text: plan.reply, at: nowAt + 1, suggestions: plan.suggestions ?? [] },
       ]);
       return;
