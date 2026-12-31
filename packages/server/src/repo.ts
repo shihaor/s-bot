@@ -2,9 +2,26 @@ import { createHash } from 'node:crypto';
 import { db } from './db.js';
 import { broadcast } from './events.js';
 import { decryptSecret, encryptSecret } from './secrets.js';
-import { manifestFromAgent, normalizeAgentManifest, type AgentManifest } from './agentSchema.js';
+import {
+  manifestFromAgent,
+  normalizeAgentActivity,
+  normalizeAgentIntervalSecs,
+  normalizeAgentOwner,
+  normalizeAgentReplyLength,
+  normalizeAgentManifest,
+  normalizeAgentSpeakingStyle,
+  normalizeAgentTone,
+  normalizeAgentVersion,
+  normalizeGreeting,
+  normalizeModelParams,
+  normalizeStarterQuestions,
+  type AgentManifest,
+} from './agentSchema.js';
 import { normalizeTaskCategory } from './taskCategory.js';
-import type { Agent, Conversation, GroupWorkflow, Member, Message, ModelInfo, Task } from '@sbot/shared';
+import type {
+  Agent, AgentActivity, AgentModelParams, AgentReplyLength, AgentSpeakingStyle, AgentTone,
+  Conversation, GroupWorkflow, Member, Message, ModelInfo, Task,
+} from '@sbot/shared';
 
 const mapAgent = (r: any): Agent => ({
   id: r.id,
@@ -17,6 +34,19 @@ const mapAgent = (r: any): Agent => ({
   routeMode: r.route_mode === 'auto' ? 'auto' : 'bound',
   systemPrompt: r.system_prompt ?? '',
   description: r.description ?? '',
+  greeting: normalizeGreeting(r.greeting),
+  starterQuestions: (() => {
+    try { return normalizeStarterQuestions(JSON.parse(r.starter_questions || '[]')); } catch { return []; }
+  })(),
+  speakingStyle: normalizeAgentSpeakingStyle(r.speaking_style),
+  replyLength: normalizeAgentReplyLength(r.reply_length),
+  tone: normalizeAgentTone(r.tone),
+  defaultActivity: normalizeAgentActivity(r.default_activity),
+  defaultIntervalSecs: normalizeAgentIntervalSecs(r.default_interval_secs),
+  subagents: r.subagents !== 0,
+  modelParams: (() => {
+    try { return normalizeModelParams(JSON.parse(r.model_params || '{}')); } catch { return {}; }
+  })(),
   visibility: r.visibility ?? 'team',
   ownerId: r.owner_id ?? null,
   tools: JSON.parse(r.tools || '{}'),
@@ -437,6 +467,15 @@ export function createAgent(input: {
   avatar?: string;
   systemPrompt: string;
   description?: string;
+  greeting?: string;
+  starterQuestions?: string[];
+  speakingStyle?: AgentSpeakingStyle;
+  replyLength?: AgentReplyLength;
+  tone?: AgentTone;
+  defaultActivity?: AgentActivity;
+  defaultIntervalSecs?: number;
+  subagents?: boolean;
+  modelParams?: AgentModelParams;
   visibility?: 'team' | 'private';
   tools?: { read?: boolean; web?: boolean; shell?: boolean };
   modelId?: string | null;
@@ -458,7 +497,7 @@ export function createAgent(input: {
   const id = `ag_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
   const createdAt = Date.now();
   db.prepare(
-    'INSERT INTO agents (id, name, role, color, initial, avatar, model_id, system_prompt, description, visibility, tools, skills, kb_ids, owner_id, agent_group, tags, shared, share_memory, created_at, route_mode, agent_version, owner, manifest, origin_agent_id, origin_instance_id, origin_owner) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+    'INSERT INTO agents (id, name, role, color, initial, avatar, model_id, system_prompt, description, visibility, tools, skills, kb_ids, owner_id, agent_group, tags, shared, share_memory, created_at, route_mode, agent_version, owner, manifest, origin_agent_id, origin_instance_id, origin_owner, greeting, starter_questions, speaking_style, reply_length, tone, default_activity, default_interval_secs, subagents, model_params) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
   ).run(
     id,
     input.name,
@@ -480,12 +519,21 @@ export function createAgent(input: {
     input.shareMemory === false ? 0 : 1,
     createdAt,
     input.manifest ? ((input.manifest as any).capabilities?.model?.mode === 'auto' ? 'auto' : 'bound') : 'bound',
-    input.version ?? '1.0.0',
-    input.owner ?? '',
+    normalizeAgentVersion(input.version),
+    normalizeAgentOwner(input.owner),
     input.manifest ? JSON.stringify(input.manifest) : '',
     input.originAgentId ?? '',
     input.originInstanceId ?? '',
     input.originOwner ?? '',
+    normalizeGreeting(input.greeting),
+    JSON.stringify(normalizeStarterQuestions(input.starterQuestions)),
+    normalizeAgentSpeakingStyle(input.speakingStyle),
+    normalizeAgentReplyLength(input.replyLength),
+    normalizeAgentTone(input.tone),
+    normalizeAgentActivity(input.defaultActivity),
+    normalizeAgentIntervalSecs(input.defaultIntervalSecs),
+    input.subagents === false ? 0 : 1,
+    JSON.stringify(normalizeModelParams(input.modelParams)),
   );
   return getAgent(id)!;
 }
@@ -500,6 +548,15 @@ export function updateAgent(
     avatar?: string;
     systemPrompt?: string;
     description?: string;
+    greeting?: string;
+    starterQuestions?: string[];
+    speakingStyle?: AgentSpeakingStyle;
+    replyLength?: AgentReplyLength;
+    tone?: AgentTone;
+    defaultActivity?: AgentActivity;
+    defaultIntervalSecs?: number;
+    subagents?: boolean;
+    modelParams?: AgentModelParams;
     visibility?: 'team' | 'private';
     tools?: { read?: boolean; web?: boolean; shell?: boolean };
     modelId?: string | null;
@@ -523,12 +580,21 @@ export function updateAgent(
     avatar: patch.avatar,
     system_prompt: patch.systemPrompt,
     description: patch.description,
+    greeting: patch.greeting === undefined ? undefined : normalizeGreeting(patch.greeting),
+    starter_questions: patch.starterQuestions === undefined ? undefined : JSON.stringify(normalizeStarterQuestions(patch.starterQuestions)),
+    speaking_style: patch.speakingStyle === undefined ? undefined : normalizeAgentSpeakingStyle(patch.speakingStyle),
+    reply_length: patch.replyLength === undefined ? undefined : normalizeAgentReplyLength(patch.replyLength),
+    tone: patch.tone === undefined ? undefined : normalizeAgentTone(patch.tone),
+    default_activity: patch.defaultActivity === undefined ? undefined : normalizeAgentActivity(patch.defaultActivity),
+    default_interval_secs: patch.defaultIntervalSecs === undefined ? undefined : normalizeAgentIntervalSecs(patch.defaultIntervalSecs),
+    subagents: patch.subagents === undefined ? undefined : (patch.subagents ? 1 : 0),
+    model_params: patch.modelParams === undefined ? undefined : JSON.stringify(normalizeModelParams(patch.modelParams)),
     visibility: patch.visibility,
     tools: patch.tools === undefined ? undefined : JSON.stringify(patch.tools),
     model_id: patch.modelId,
     route_mode: patch.routeMode,
-    agent_version: patch.version,
-    owner: patch.owner,
+    agent_version: patch.version === undefined ? undefined : normalizeAgentVersion(patch.version),
+    owner: patch.owner === undefined ? undefined : normalizeAgentOwner(patch.owner),
     manifest: patch.manifest === undefined ? undefined : (patch.manifest ? JSON.stringify(patch.manifest) : ''),
     skills: patch.skills === undefined ? undefined : JSON.stringify(patch.skills),
     kb_ids: patch.kbIds === undefined ? undefined : JSON.stringify(patch.kbIds),
@@ -662,6 +728,17 @@ export function buildAgentSnapshot(agent: Agent): { manifest: AgentManifest; con
     skills,
     tools: agent.tools ?? {},
     kbIds: agent.kbIds ?? [],
+    greeting: agent.greeting ?? '',
+    starterQuestions: agent.starterQuestions ?? [],
+    speakingStyle: agent.speakingStyle ?? 'balanced',
+    replyLength: agent.replyLength ?? 'medium',
+    tone: agent.tone ?? 'neutral',
+    defaultActivity: agent.defaultActivity ?? 'realtime',
+    defaultIntervalSecs: agent.defaultIntervalSecs ?? 30,
+    subagents: agent.subagents !== false,
+    modelParams: normalizeModelParams(agent.modelParams),
+    version: agent.version ?? '1.0.0',
+    owner: agent.owner ?? '',
     visibility: agent.visibility,
     group: agent.group ?? '',
     tags: agent.tags ?? [],
@@ -797,6 +874,15 @@ export function applyAgentManifestVersion(agentId: string, versionId: string, op
     kbIds: m.capabilities.kbIds ?? [],
     modelId: m.capabilities.model?.modelId ?? null,
     routeMode: m.capabilities.model?.mode === 'auto' ? 'auto' : 'bound',
+    greeting: m.presentation.greeting,
+    starterQuestions: m.presentation.starterQuestions,
+    speakingStyle: m.behavior.speakingStyle,
+    replyLength: m.behavior.replyLength,
+    tone: m.behavior.tone,
+    defaultActivity: m.behavior.defaultActivity,
+    defaultIntervalSecs: m.behavior.defaultIntervalSecs,
+    subagents: m.behavior.subagents,
+    modelParams: m.behavior.modelParams,
     version: m.basic.version,
     owner: m.basic.owner ?? '',
     manifest: m as unknown as Record<string, unknown>,
@@ -853,6 +939,15 @@ export function createCandidateAgentVersion(agentId: string, candidateManifest: 
     kbIds: candidateManifest.capabilities.kbIds ?? [],
     modelId: candidateManifest.capabilities.model?.modelId ?? null,
     routeMode: candidateManifest.capabilities.model?.mode === 'auto' ? 'auto' : 'bound',
+    greeting: candidateManifest.presentation.greeting,
+    starterQuestions: candidateManifest.presentation.starterQuestions,
+    speakingStyle: candidateManifest.behavior.speakingStyle,
+    replyLength: candidateManifest.behavior.replyLength,
+    tone: candidateManifest.behavior.tone,
+    defaultActivity: candidateManifest.behavior.defaultActivity,
+    defaultIntervalSecs: candidateManifest.behavior.defaultIntervalSecs,
+    subagents: candidateManifest.behavior.subagents,
+    modelParams: candidateManifest.behavior.modelParams,
     version: candidateManifest.basic.version,
     owner: candidateManifest.basic.owner ?? '',
     manifest: candidateManifest as unknown as Record<string, unknown>,
@@ -2618,9 +2713,13 @@ export function deleteConversation(id: string): void {
 }
 
 export function addMember(conversationId: string, agentId: string, memberType: 'agent' | 'human' = 'agent'): void {
+  // 本地智能体加入群聊时套用它的默认活跃度设置；真人与远端影子成员保持原有默认值
+  const agent = memberType === 'agent' ? getAgent(agentId) : null;
+  const activity = agent ? normalizeAgentActivity(agent.defaultActivity) : 'realtime';
+  const intervalSecs = agent ? normalizeAgentIntervalSecs(agent.defaultIntervalSecs) : 30;
   db.prepare(
-    "INSERT OR IGNORE INTO conversation_members (conversation_id, member_type, member_id, muted, talk) VALUES (?, ?, ?, 0, 'normal')",
-  ).run(conversationId, memberType, agentId);
+    "INSERT OR IGNORE INTO conversation_members (conversation_id, member_type, member_id, muted, talk, activity, interval_secs) VALUES (?, ?, ?, 0, 'normal', ?, ?)",
+  ).run(conversationId, memberType, agentId, activity, intervalSecs);
 }
 
 export function removeMember(conversationId: string, agentId: string): void {

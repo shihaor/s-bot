@@ -3026,21 +3026,7 @@ export default function App() {
     }
   }
 
-  async function handleCreateAgent(input: {
-    name: string;
-    role: string;
-    color: string;
-    avatar?: string;
-    description: string;
-    skills: string[];
-    systemPrompt: string;
-    modelId: string | null;
-    visibility: 'team' | 'private';
-    tools: { read?: boolean; web?: boolean; shell?: boolean };
-    kbIds: string[];
-    group?: string;
-    tags?: string[];
-  }, opts?: { openChat?: boolean }) {
+  async function handleCreateAgent(input: Parameters<typeof createAgentApi>[0], opts?: { openChat?: boolean }) {
     try {
       const agent = await createAgentApi(input);
       setAgents((prev) => [...prev, agent]);
@@ -3152,6 +3138,17 @@ export default function App() {
         kbIds: agent.kbIds,
         group: agent.group ?? '',
         tags: agent.tags ?? [],
+        greeting: agent.greeting ?? '',
+        starterQuestions: agent.starterQuestions ?? [],
+        speakingStyle: agent.speakingStyle,
+        replyLength: agent.replyLength,
+        tone: agent.tone,
+        defaultActivity: agent.defaultActivity,
+        defaultIntervalSecs: agent.defaultIntervalSecs,
+        subagents: agent.subagents !== false,
+        modelParams: agent.modelParams ?? {},
+        version: agent.version,
+        owner: agent.owner,
       } as any);
       setAgents((prev) => [...prev, copy]);
       // 复制的智能体也自动开一个单聊，方便直接在消息列表里找到

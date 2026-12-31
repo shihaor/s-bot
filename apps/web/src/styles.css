@@ -638,6 +638,7 @@ textarea { font-family: inherit; color: inherit; background: none; border: 0; ou
 textarea.input { height: auto; padding: 9px 11px; line-height: 1.6; resize: vertical; }
 .input:focus { border-color: #34508f; }
 .two { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.three { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
 .swatches { display: flex; gap: 8px; flex-wrap: wrap; }
 .swatch { width: 24px; height: 24px; border-radius: 50%; border: 2px solid transparent; cursor: pointer; }
 .swatch.on { border-color: #fff; box-shadow: 0 0 0 2px rgba(255,255,255,0.15); }

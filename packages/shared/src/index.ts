@@ -2,6 +2,20 @@ export type ConvType = 'group' | 'dm';
 export type MemberType = 'agent' | 'human';
 export type AuthorType = 'user' | 'agent' | 'human' | 'system';
 
+export type AgentActivity = 'mention' | 'interval' | 'realtime';
+export type AgentSpeakingStyle = 'balanced' | 'direct' | 'analytical' | 'creative' | 'structured';
+export type AgentReplyLength = 'short' | 'medium' | 'long';
+export type AgentTone = 'neutral' | 'friendly' | 'professional' | 'casual' | 'strict';
+
+export interface AgentModelParams {
+  /** 采样温度 0~2，留空使用模型默认 */
+  temperature?: number;
+  /** 核采样 top_p 0~1，留空使用模型默认 */
+  topP?: number;
+  /** 最大输出 token 数，留空使用模型默认 */
+  maxTokens?: number;
+}
+
 export interface Agent {
   id: string;
   name: string;
@@ -15,6 +29,21 @@ export interface Agent {
   routeMode?: 'bound' | 'auto';
   systemPrompt: string;
   description: string;
+  /** 私聊开场白（留空使用系统自动生成） */
+  greeting?: string;
+  /** 推荐问题 / 快捷问题（留空使用系统自动生成） */
+  starterQuestions?: string[];
+  speakingStyle?: AgentSpeakingStyle;
+  replyLength?: AgentReplyLength;
+  tone?: AgentTone;
+  /** 新加入群聊时的默认活跃度 */
+  defaultActivity?: AgentActivity;
+  /** interval 活跃度的默认合并窗口（秒） */
+  defaultIntervalSecs?: number;
+  /** 是否允许使用子代理（subagent）工具 */
+  subagents?: boolean;
+  /** 模型参数（温度 / top_p / 最大输出 token） */
+  modelParams?: AgentModelParams;
   visibility: 'team' | 'private';
   ownerId?: string | null;
   tools: { read?: boolean; web?: boolean; shell?: boolean };

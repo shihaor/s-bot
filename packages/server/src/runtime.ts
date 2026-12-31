@@ -1,4 +1,5 @@
 import { acquireModelSlot, slotMetaFromConfig, withModelSlot } from './modelScheduler.js';
+import type { AgentModelParams } from '@sbot/shared';
 import { TextLoopGuard, loopStopNotice } from './loopGuard.js';
 
 export interface ModelConfig {
@@ -14,6 +15,10 @@ export interface StreamContext {
   agentName: string;
   agentRole: string;
   systemPrompt: string;
+  /** 智能体发言风格 / 长度 / 语气要求 */
+  behaviorPrompt?: string;
+  /** 智能体模型参数（温度 / top_p / 最大输出 token） */
+  modelParams?: AgentModelParams;
   skills: string[];
   history: { role: 'user' | 'assistant'; content: string }[];
   userText: string;
@@ -84,6 +89,7 @@ async function* llmStream(ctx: StreamContext, cfg: ModelConfig): AsyncGenerator<
   const group = ctx.group !== false;
   const system = [
     ctx.systemPrompt,
+    ctx.behaviorPrompt ?? '',
     '',
     group
       ? '你正在一个多人群聊里，成员包括用户和其他智能体。'
@@ -106,7 +112,15 @@ async function* llmStream(ctx: StreamContext, cfg: ModelConfig): AsyncGenerator<
     const res = await fetch(`${cfg.baseUrl.replace(/\/$/, '')}/chat/completions`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', authorization: `Bearer ${cfg.apiKey}` },
-      body: JSON.stringify({ model: cfg.model, messages, stream: true, temperature: 0.7, stream_options: { include_usage: true } }),
+      body: JSON.stringify({
+        model: cfg.model,
+        messages,
+        stream: true,
+        temperature: typeof ctx.modelParams?.temperature === 'number' ? ctx.modelParams.temperature : 0.7,
+        ...(typeof ctx.modelParams?.topP === 'number' ? { top_p: ctx.modelParams.topP } : {}),
+        ...(typeof ctx.modelParams?.maxTokens === 'number' ? { max_tokens: ctx.modelParams.maxTokens } : {}),
+        stream_options: { include_usage: true },
+      }),
       signal: ctx.signal,
     });
 

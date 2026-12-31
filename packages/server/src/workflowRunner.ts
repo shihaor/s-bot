@@ -3,7 +3,7 @@ import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { addAgentRun, addMessage, addWorkflowStep, createWorkflowRun, getAgent, getModel, setWorkflowDone, tasksForConversation, updateWorkflowRun, type AgentRunStep } from './repo.js';
 import { ensureSession, runAgent, workspaceDirFor } from './opencode.js';
-import { normalizeAgentTools } from './agentSchema.js';
+import { agentBehaviorPrompt, normalizeAgentTools, normalizeModelParams } from './agentSchema.js';
 import { loopStopNotice } from './loopGuard.js';
 import { generateReply, type ModelConfig } from './runtime.js';
 import { pickModelFor, markModelFailure, isCooling, recordRouteEvent } from './router.js';
@@ -207,6 +207,7 @@ export async function runWorkflow(input: WorkflowRunInput): Promise<{ produced: 
         const promptText2 = [
           `你是${agent.name}，${agent.role}。`,
           agent.systemPrompt,
+          agentBehaviorPrompt(agent),
           '只代表你自己发言，不要替别人说话，不要在开头加自己的名字。',
           '回答简洁具体。',
           '',
@@ -321,6 +322,8 @@ export async function runWorkflow(input: WorkflowRunInput): Promise<{ produced: 
               agentName: agent.name,
               agentRole: agent.role,
               systemPrompt: agent.systemPrompt,
+              behaviorPrompt: agentBehaviorPrompt(agent),
+              modelParams: normalizeModelParams(agent.modelParams),
               skills: agent.skills,
               history: input.history,
               userText,

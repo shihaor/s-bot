@@ -1,4 +1,7 @@
-﻿import type { Agent, ChatIntro, Conversation, GroupWorkflow, HandoffPackage, Message, ModelInfo, Task } from '@sbot/shared';
+﻿import type {
+  Agent, AgentActivity, AgentModelParams, AgentReplyLength, AgentSpeakingStyle, AgentTone,
+  ChatIntro, Conversation, GroupWorkflow, HandoffPackage, Message, ModelInfo, Task,
+} from '@sbot/shared';
 
 /** 可以指向内网服务器（设置里保存），留空就是本地内置服务 */
 export function apiBase(): string {
@@ -323,6 +326,17 @@ export async function createAgent(input: {
   color: string;
   avatar?: string;
   description: string;
+  greeting?: string;
+  starterQuestions?: string[];
+  speakingStyle?: AgentSpeakingStyle;
+  replyLength?: AgentReplyLength;
+  tone?: AgentTone;
+  defaultActivity?: AgentActivity;
+  defaultIntervalSecs?: number;
+  subagents?: boolean;
+  modelParams?: AgentModelParams;
+  version?: string;
+  owner?: string;
   skills: string[];
   systemPrompt: string;
   modelId: string | null;

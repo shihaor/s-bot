@@ -201,7 +201,13 @@ import {
   diffToPrompt, createMr, extractReviewNote, getMr, getMrDiff, getProject, gitlabConfigured, listBranches, listCommits, listProjectMembers,
   listMrNotes, listMrs, postMrNote, searchProjects, setCommitStatus,
 } from './gitlab.js';
-import { manifestFromAgent, manifestToPrompt, manifestToYaml, normalizeAgentManifest, normalizeAgentTools, parseManifest, type AgentManifest } from './agentSchema.js';
+import {
+  agentBehaviorPrompt, manifestFromAgent, manifestToPrompt, manifestToYaml, normalizeAgentActivity,
+  normalizeAgentIntervalSecs, normalizeAgentManifest, normalizeAgentOwner, normalizeAgentReplyLength,
+  normalizeAgentSpeakingStyle, normalizeAgentTone, normalizeAgentTools, normalizeAgentVersion,
+  normalizeGreeting, normalizeModelParams, normalizeStarterQuestions, parseManifest,
+  type AgentManifest,
+} from './agentSchema.js';
 import { buildAgentUsage } from './agentUsage.js';
 import { parsePenpotInput, penpotStatusSnapshot, testPenpotMcpConnection } from './penpot.js';
 import { listPluginSummaries, pluginGlobalPromptSections, pluginPromptForAgent, samplePluginZip } from './plugins.js';
@@ -3402,6 +3408,8 @@ app.post('/api/p2p/agent-turn', async (c) => {
         agentName: agent.name,
         agentRole: agent.role,
         systemPrompt: agent.systemPrompt,
+        behaviorPrompt: agentBehaviorPrompt(agent),
+        modelParams: normalizeModelParams(agent.modelParams),
         skills: agent.skills,
         history,
         userText: prompt,
@@ -4587,6 +4595,22 @@ app.post('/api/agents/coach', async (c) => {
   }
 });
 
+function agentExperienceFields(raw: any) {
+  return {
+    greeting: normalizeGreeting(raw?.greeting),
+    starterQuestions: normalizeStarterQuestions(raw?.starterQuestions),
+    speakingStyle: normalizeAgentSpeakingStyle(raw?.speakingStyle),
+    replyLength: normalizeAgentReplyLength(raw?.replyLength),
+    tone: normalizeAgentTone(raw?.tone),
+    defaultActivity: normalizeAgentActivity(raw?.defaultActivity),
+    defaultIntervalSecs: normalizeAgentIntervalSecs(raw?.defaultIntervalSecs),
+    subagents: raw?.subagents !== false,
+    modelParams: normalizeModelParams(raw?.modelParams),
+    version: normalizeAgentVersion(raw?.version),
+    owner: normalizeAgentOwner(raw?.owner),
+  };
+}
+
 app.post('/api/agents', async (c) => {
   const b = await c.req.json().catch(() => ({} as any));
   const name = String(b?.name ?? '').trim();
@@ -4601,6 +4625,7 @@ app.post('/api/agents', async (c) => {
     avatar: typeof b?.avatar === 'string' ? b.avatar.slice(0, 400_000) : '',
     systemPrompt: String(b?.systemPrompt ?? ''),
     description: String(b?.description ?? ''),
+    ...agentExperienceFields(b),
     visibility: b?.visibility === 'private' ? 'private' : 'team',
     tools: normalizeAgentTools(b?.tools),
     modelId: b?.modelId ? String(b.modelId) : null,
@@ -4644,6 +4669,19 @@ app.patch('/api/agents/:id', async (c) => {
     avatar: typeof b?.avatar === 'string' ? b.avatar.slice(0, 400_000) : undefined,
     systemPrompt: typeof b?.systemPrompt === 'string' ? b.systemPrompt : undefined,
     description: typeof b?.description === 'string' ? b.description : undefined,
+    greeting: typeof b?.greeting === 'string' ? normalizeGreeting(b.greeting) : undefined,
+    starterQuestions: b?.starterQuestions !== undefined ? normalizeStarterQuestions(b.starterQuestions) : undefined,
+    speakingStyle: typeof b?.speakingStyle === 'string' ? normalizeAgentSpeakingStyle(b.speakingStyle) : undefined,
+    replyLength: typeof b?.replyLength === 'string' ? normalizeAgentReplyLength(b.replyLength) : undefined,
+    tone: typeof b?.tone === 'string' ? normalizeAgentTone(b.tone) : undefined,
+    defaultActivity: typeof b?.defaultActivity === 'string' ? normalizeAgentActivity(b.defaultActivity) : undefined,
+    defaultIntervalSecs: b?.defaultIntervalSecs !== undefined ? normalizeAgentIntervalSecs(b.defaultIntervalSecs) : undefined,
+    subagents: typeof b?.subagents === 'boolean' ? b.subagents : undefined,
+    modelParams: b?.modelParams !== undefined
+      ? (b.modelParams && typeof b.modelParams === 'object' ? normalizeModelParams(b.modelParams) : {})
+      : undefined,
+    version: typeof b?.version === 'string' ? normalizeAgentVersion(b.version) : undefined,
+    owner: typeof b?.owner === 'string' ? normalizeAgentOwner(b.owner) : undefined,
     visibility: b?.visibility === 'private' ? 'private' : b?.visibility === 'team' ? 'team' : undefined,
     tools: typeof b?.tools === 'object' && b.tools ? normalizeAgentTools(b.tools) : undefined,
     modelId: b?.modelId === null ? null : typeof b?.modelId === 'string' ? b.modelId : undefined,
@@ -4691,6 +4729,15 @@ function manifestAgentPatch(m: AgentManifest): Record<string, unknown> {
     color: m.basic.color,
     initial: m.basic.initial ?? m.basic.name.slice(0, 1),
     systemPrompt: m.prompt?.system ?? '',
+    greeting: m.presentation.greeting,
+    starterQuestions: m.presentation.starterQuestions,
+    speakingStyle: m.behavior.speakingStyle,
+    replyLength: m.behavior.replyLength,
+    tone: m.behavior.tone,
+    defaultActivity: m.behavior.defaultActivity,
+    defaultIntervalSecs: m.behavior.defaultIntervalSecs,
+    subagents: m.behavior.subagents,
+    modelParams: m.behavior.modelParams,
     skills: m.capabilities.skills ?? [],
     tools: m.capabilities.tools ?? { read: true, web: false, shell: true },
     kbIds: m.capabilities.kbIds ?? [],
@@ -5121,6 +5168,15 @@ app.post('/api/agents/import', async (c) => {
       initial: m.basic.initial ?? m.basic.name.slice(0, 1),
       systemPrompt: m.prompt.system || String(b?.systemPrompt ?? ''),
       description: m.basic.description ?? '',
+      greeting: m.presentation.greeting,
+      starterQuestions: m.presentation.starterQuestions,
+      speakingStyle: m.behavior.speakingStyle,
+      replyLength: m.behavior.replyLength,
+      tone: m.behavior.tone,
+      defaultActivity: m.behavior.defaultActivity,
+      defaultIntervalSecs: m.behavior.defaultIntervalSecs,
+      subagents: m.behavior.subagents,
+      modelParams: m.behavior.modelParams,
       visibility: 'team',
       tools: m.capabilities.tools ?? { read: true, web: false, shell: true },
       modelId: m.capabilities.model?.modelId ?? null,
@@ -5390,6 +5446,7 @@ function importAgentPackBuffer(buf: Buffer, fallbackOrigin?: { agentId?: string;
     avatar: typeof a.avatar === 'string' ? a.avatar.slice(0, 400_000) : '',
     description: String(a.description ?? ''),
     systemPrompt: String(a.systemPrompt ?? ''),
+    ...agentExperienceFields(a),
     modelId: typeof a.modelId === 'string' && a.modelId ? a.modelId : null,
     visibility: a.visibility === 'private' ? 'private' : 'team',
     tools: a?.tools && typeof a.tools === 'object' ? a.tools : {},
@@ -5478,6 +5535,7 @@ function createAgentFromShared(a: any, origin?: { agentId?: string; instanceId?:
     avatar: typeof a.avatar === 'string' ? a.avatar.slice(0, 400_000) : '',
     description: String(a.description ?? ''),
     systemPrompt: String(a.systemPrompt ?? ''),
+    ...agentExperienceFields({ ...a, owner: originOwner || a?.owner }),
     modelId: null,
     visibility: 'team',
     tools: {},
@@ -8429,7 +8487,21 @@ app.get('/api/search', (c) => {
 
 const introCache = new Map<string, { sig: string; at: number; data: ChatIntro }>();
 
+function customIntroQuestions(conv: Conversation): string[] {
+  if (conv.type === 'dm') {
+    const m = conv.members[0];
+    const a = m ? getAgent(m.memberId) : null;
+    return normalizeStarterQuestions(a?.starterQuestions ?? []);
+  }
+  const all = conv.members
+    .filter((m) => m.memberType === 'agent')
+    .flatMap((m) => getAgent(m.memberId)?.starterQuestions ?? []);
+  return normalizeStarterQuestions(all);
+}
+
 function fallbackQuestions(conv: Conversation): string[] {
+  const custom = customIntroQuestions(conv);
+  if (custom.length) return custom;
   if (conv.type === 'dm') {
     const m = conv.members[0];
     const a = m ? getAgent(m.memberId) : null;
@@ -8453,6 +8525,7 @@ function buildGreeting(conv: Conversation): string {
     if (m && !a) {
       return `这是你和${m.name}${m.role ? `（${m.role}）` : ''}的私聊。直接说事就行。`;
     }
+    if (a?.greeting?.trim()) return a.greeting.trim().slice(0, 1000);
     const name = a?.name ?? m?.name ?? '未知';
     const role = a?.role ?? m?.role ?? '';
     const skills = (a?.skills ?? []).slice(0, 3);
@@ -8523,13 +8596,25 @@ app.get('/api/conversations/:id/intro', async (c) => {
   const conv = getConversation(id);
   if (!conv) return c.json({ error: 'conversation not found' }, 404);
 
-  const sig = `${conv.type}|${conv.title}|${conv.members.map((m) => m.memberId).join(',')}`;
+  const sig = [
+    conv.type,
+    conv.title,
+    ...conv.members.map((m) => {
+      const a = getAgent(m.memberId);
+      return [
+        m.memberId, a?.name ?? '', a?.role ?? '', a?.description ?? '',
+        (a?.skills ?? []).join(','), a?.greeting ?? '',
+        normalizeStarterQuestions(a?.starterQuestions ?? []).join('|'),
+      ].join(':');
+    }),
+  ].join('|');
   const hit = introCache.get(id);
   if (hit && hit.sig === sig && Date.now() - hit.at < 30 * 60 * 1000) {
     return c.json({ data: hit.data });
   }
 
-  const questions = await generateIntroQuestions(conv, getDefaultModel());
+  const customQuestions = customIntroQuestions(conv);
+  const questions = customQuestions.length ? customQuestions : await generateIntroQuestions(conv, getDefaultModel());
   const data: ChatIntro = {
     kind: conv.type === 'dm' ? 'dm' : 'group',
     title: conv.title,
@@ -9466,7 +9551,11 @@ const CONTINUE_NUDGE = [
 /** 把「人设 + 群聊最近发言 + 这次要回的话」拼成给 opencode 的 prompt */
 function buildOpencodePrompt(
   conv: Conversation,
-  agent: { id: string; name: string; role: string; systemPrompt: string; kbIds?: string[]; manifest?: Record<string, unknown> | null; originAgentId?: string },
+  agent: {
+    id: string; name: string; role: string; systemPrompt: string;
+    speakingStyle?: unknown; replyLength?: unknown; tone?: unknown;
+    kbIds?: string[]; manifest?: Record<string, unknown> | null; originAgentId?: string;
+  },
   text: string,
   beforeAt: number,
   citations: Array<{ n: number; doc: string; text: string }> = [],
@@ -9519,6 +9608,7 @@ function buildOpencodePrompt(
   const persona = [
     `你是${agent.name}，${agent.role}。`,
     agent.systemPrompt,
+    agentBehaviorPrompt(agent),
     ...(agent.manifest ? [manifestToPrompt(agent.manifest as unknown as AgentManifest)] : []),
     isGroup
       ? '你在一个多人会话里，成员包括用户和其他智能体。只代表你自己发言，不要替别人说话，不要在开头加自己的名字。'
@@ -12125,6 +12215,8 @@ app.post('/api/conversations/:id/messages', async (c) => {
                 agentName: agent.name,
                 agentRole: agent.role,
                 systemPrompt: agent.systemPrompt,
+                behaviorPrompt: agentBehaviorPrompt(agent),
+                modelParams: normalizeModelParams(agent.modelParams),
                 skills: agent.skills,
                 history,
                 userText: roundText,

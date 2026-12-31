@@ -8,8 +8,8 @@ import AdmZip from 'adm-zip';
 import { dirname, join, resolve } from 'node:path';
 import { OpenCode } from '@opencode/client';
 import type { Agent, ModelInfo, PermissionMode } from '@sbot/shared';
-import { normalizeAgentTools } from './agentSchema.js';
-import { conversationWorkspaceDir, getAgentSession, getDefaultModel, getSettings, listModels, saveAgentSession, saveSettings } from './repo.js';
+import { normalizeAgentTools, normalizeModelParams } from './agentSchema.js';
+import { conversationWorkspaceDir, getAgentSession, getDefaultModel, getSettings, listAgents, listModels, saveAgentSession, saveSettings } from './repo.js';
 import { officePluginDir } from './office.js';
 import { ensureMcpShim, kitChromium } from './browserKit.js';
 import { kbMcpConfig } from './kbMcp.js';
@@ -456,9 +456,13 @@ export function readLocalSkills(): Array<{ id: string; name: string; description
   return out;
 }
 
+function agentModelVariantId(model: ModelInfo, agentId: string): string {
+  return `${model.model}__sbot_${agentId}`;
+}
+
 /** 把 S-BOT 里的模型全部写进 sidecar 的 opencode 配置：同一个 baseUrl 一个 provider（providerID 按 baseUrl 稳定分配） */
-function providerConfigFor(models: ModelInfo[]) {
-  const buckets = new Map<string, { baseUrl: string; apiKey: string; models: Record<string, { name: string }> }>();
+function providerConfigFor(models: ModelInfo[], agents: Agent[] = []) {
+  const buckets = new Map<string, { baseUrl: string; apiKey: string; models: Record<string, any> }>();
   for (const m of models) {
     const baseUrl = m.baseUrl.trim();
     if (!baseUrl || baseUrl === 'opencode://') continue;
@@ -470,6 +474,31 @@ function providerConfigFor(models: ModelInfo[]) {
     }
     if (!bucket.apiKey && m.apiKey) bucket.apiKey = m.apiKey;
     bucket.models[m.model] = { name: m.name };
+  }
+
+  // 为配置了模型参数的智能体生成同源模型的专属条目：同一个真实模型，按智能体注入
+  // temperature / top_p / max_tokens，既不污染模型原始条目，也不会串到别的智能体。
+  for (const m of models) {
+    const baseUrl = m.baseUrl.trim();
+    if (!baseUrl || baseUrl === 'opencode://') continue;
+    const bucket = buckets.get(baseUrl.replace(/\/+$/, ''));
+    if (!bucket) continue;
+    for (const agent of agents) {
+      const params = normalizeModelParams(agent.modelParams);
+      if (!Object.keys(params).length) continue;
+      if (agent.modelId && agent.modelId !== m.id) continue;
+      const body: Record<string, unknown> = {};
+      if (params.temperature !== undefined) body.temperature = params.temperature;
+      if (params.topP !== undefined) body.top_p = params.topP;
+      if (params.maxTokens !== undefined) body.max_tokens = params.maxTokens;
+      bucket.models[agentModelVariantId(m, agent.id)] = {
+        name: `${m.name} · ${agent.name}`,
+        modelID: m.model,
+        ...(params.maxTokens !== undefined ? { compatibility: { maxTokensField: 'max_tokens' } } : {}),
+        ...(params.temperature !== undefined ? { capabilities: { temperature: true } } : {}),
+        body,
+      };
+    }
   }
 
   const entries = [...buckets.entries()].sort((a, b) => a[0].localeCompare(b[0]));
@@ -506,6 +535,19 @@ export function providerRefForModel(model: ModelInfo | null | undefined): { prov
   const { providerIdByUrl } = providerConfigFor(listModels());
   const providerID = providerIdByUrl.get(key);
   return providerID ? { providerID, id: model.model } : null;
+}
+
+/** 选择某个智能体本轮应使用的 opencode 模型引用（带模型参数时使用专属模型条目） */
+export function providerRefForAgent(agent: Pick<Agent, 'id' | 'modelId' | 'modelParams'>, model: ModelInfo | null | undefined): { providerID: string; id: string } | null {
+  if (!model) return null;
+  const params = normalizeModelParams(agent?.modelParams);
+  if (!Object.keys(params).length || model.baseUrl === 'opencode://' || (agent.modelId && agent.modelId !== model.id)) {
+    return providerRefForModel(model);
+  }
+  const key = model.baseUrl.trim().replace(/\/+$/, '');
+  const { providerIdByUrl } = providerConfigFor(listModels());
+  const providerID = providerIdByUrl.get(key);
+  return providerID ? { providerID, id: agentModelVariantId(model, agent.id) } : null;
 }
 
 export function configFilePath(): string {
@@ -628,7 +670,7 @@ function writeConfig(preferred?: ModelInfo | null) {
     ?? getDefaultModel()
     ?? allModels[0]
     ?? null;
-  const { providers, providerIdByUrl } = providerConfigFor(allModels);
+  const { providers, providerIdByUrl } = providerConfigFor(allModels, listAgents());
 
   if (def?.baseUrl === 'opencode://') {
     // 用 opencode 内置模型（如免费 zen）：直接引用 providerID/modelID，opencode 自己管鉴权
@@ -1147,7 +1189,7 @@ export interface AgentPermissionRule {
  * （read 同时覆盖 read/grep/glob/edit+write；shell 覆盖 shell；web 覆盖 webfetch/websearch）。
  * 子会话（subagent）会继承父会话的 permissions，不会绕过限制。
  */
-export function agentPermissionRules(agent: Pick<Agent, 'tools'> | null | undefined): AgentPermissionRule[] {
+export function agentPermissionRules(agent: Pick<Agent, 'tools' | 'subagents'> | null | undefined): AgentPermissionRule[] {
   const tools = normalizeAgentTools(agent?.tools);
   const rules: AgentPermissionRule[] = [
     { action: '*', resource: '*', effect: 'allow' },
@@ -1168,6 +1210,9 @@ export function agentPermissionRules(agent: Pick<Agent, 'tools'> | null | undefi
   }
   if (!tools.shell) {
     rules.push({ action: 'shell', resource: '*', effect: 'deny' });
+  }
+  if (agent?.subagents === false) {
+    rules.push({ action: 'subagent', resource: '*', effect: 'deny' });
   }
   return rules;
 }
@@ -1246,11 +1291,12 @@ export async function ensureSession(conversationId: string, agent: Agent, prefer
   // 路由对齐：opencode 会话支持显式切换模型（session.switchModel）。
   // 每次拿到路由结果后，把当前会话切到该模型（已切过则跳过），避免「界面显示新模型、实际还在用旧模型」。
   if (preferred) {
-    const ref = providerRefForModel(preferred);
-    if (ref && sessionModelIds.get(sessionId) !== preferred.id) {
+    const ref = providerRefForAgent(agent, preferred);
+    const modelKey = `${preferred.id}|${JSON.stringify(normalizeModelParams(agent.modelParams))}`;
+    if (ref && sessionModelIds.get(sessionId) !== modelKey) {
       try {
         await client.session.switchModel({ sessionID: sessionId, model: ref });
-        sessionModelIds.set(sessionId, preferred.id);
+        sessionModelIds.set(sessionId, modelKey);
       } catch (e) {
         const msg = String((e as Error)?.message ?? e);
         if (preferred.baseUrl === 'opencode://') {

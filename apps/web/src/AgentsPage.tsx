@@ -1,5 +1,7 @@
 import { useLayoutEffect, useRef, useState } from 'react';
-import type { Agent, ModelInfo } from '@sbot/shared';
+import type {
+  Agent, AgentActivity, AgentModelParams, AgentReplyLength, AgentSpeakingStyle, AgentTone, ModelInfo,
+} from '@sbot/shared';
 import type { AgentCoachDraft, KbDataset } from './api';
 import AgentAvatar from './AgentAvatar';
 import MultiSelect from './MultiSelect';
@@ -20,6 +22,17 @@ export interface AgentInput {
   /** 自定义头像（data URL），为空时显示首字头像 */
   avatar?: string;
   description: string;
+  greeting?: string;
+  starterQuestions?: string[];
+  speakingStyle?: AgentSpeakingStyle;
+  replyLength?: AgentReplyLength;
+  tone?: AgentTone;
+  defaultActivity?: AgentActivity;
+  defaultIntervalSecs?: number;
+  subagents?: boolean;
+  modelParams?: AgentModelParams;
+  version?: string;
+  owner?: string;
   skills: string[];
   systemPrompt: string;
   modelId: string | null;
@@ -40,6 +53,7 @@ interface FormState extends AgentInput {
   id?: string;
   skillsText: string;
   tagsText: string;
+  starterQuestionsText: string;
 }
 
 const EMPTY: FormState = {
@@ -48,6 +62,18 @@ const EMPTY: FormState = {
   color: COLORS[0]!,
   avatar: '',
   description: '',
+  greeting: '',
+  starterQuestions: [],
+  starterQuestionsText: '',
+  speakingStyle: 'balanced',
+  replyLength: 'medium',
+  tone: 'neutral',
+  defaultActivity: 'realtime',
+  defaultIntervalSecs: 30,
+  subagents: true,
+  modelParams: {},
+  version: '1.0.0',
+  owner: '',
   skills: [],
   skillsText: '',
   tags: [],
@@ -81,6 +107,16 @@ interface Props {
 
 function parseTags(text: string): string[] {
   return Array.from(new Set(text.split(/[,，]/).map((s) => s.trim()).filter(Boolean)));
+}
+
+function parseStarterQuestions(text: string): string[] {
+  return Array.from(new Set(text.split(/\r?\n/).map((s) => s.trim()).filter(Boolean))).slice(0, 6);
+}
+
+function parseOptionalNumber(raw: string): number | undefined {
+  if (raw.trim() === '') return undefined;
+  const n = Number(raw);
+  return Number.isFinite(n) ? n : undefined;
 }
 
 function AgentLibraryCard({
@@ -344,6 +380,18 @@ export default function AgentsPage({ agents, models, kbs, userId, onOpen, onCrea
       color: a.color,
       avatar: a.avatar ?? '',
       description: a.description,
+      greeting: a.greeting ?? '',
+      starterQuestions: a.starterQuestions ?? [],
+      starterQuestionsText: (a.starterQuestions ?? []).join('\n'),
+      speakingStyle: a.speakingStyle ?? 'balanced',
+      replyLength: a.replyLength ?? 'medium',
+      tone: a.tone ?? 'neutral',
+      defaultActivity: a.defaultActivity ?? 'realtime',
+      defaultIntervalSecs: a.defaultIntervalSecs ?? 30,
+      subagents: a.subagents !== false,
+      modelParams: { ...(a.modelParams ?? {}) },
+      version: a.version ?? '1.0.0',
+      owner: a.owner ?? '',
       skills: a.skills,
       skillsText: a.skills.join('，'),
       systemPrompt: a.systemPrompt,
@@ -410,6 +458,17 @@ export default function AgentsPage({ agents, models, kbs, userId, onOpen, onCrea
       color: form.color,
       avatar: form.avatar || '',
       description: form.description.trim(),
+      greeting: (form.greeting ?? '').trim(),
+      starterQuestions: parseStarterQuestions(form.starterQuestionsText),
+      speakingStyle: form.speakingStyle ?? 'balanced',
+      replyLength: form.replyLength ?? 'medium',
+      tone: form.tone ?? 'neutral',
+      defaultActivity: form.defaultActivity ?? 'realtime',
+      defaultIntervalSecs: form.defaultIntervalSecs ?? 30,
+      subagents: form.subagents !== false,
+      modelParams: form.modelParams ?? {},
+      version: (form.version ?? '1.0.0').trim() || '1.0.0',
+      owner: (form.owner ?? '').trim(),
       skills: form.skillsText.split(/[,，]/).map((s) => s.trim()).filter(Boolean),
       systemPrompt: form.systemPrompt.trim(),
       modelId: form.modelId,
@@ -699,6 +758,10 @@ export default function AgentsPage({ agents, models, kbs, userId, onOpen, onCrea
               </div>
               <label className="field"><span>一句话简介</span><input className="input" value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} placeholder="它会怎么参与讨论" /></label>
               <div className="two">
+                <label className="field"><span>开场白（私聊首次进入显示，留空自动生成）</span><textarea className="input" rows={2} value={form.greeting ?? ''} onChange={(e) => setForm({ ...form, greeting: e.target.value })} placeholder="比如：Hi，我是老周，专注需求拆解和优先级判断。有问题直接问我。" /></label>
+                <label className="field"><span>推荐问题（每行一条，最多 6 条，留空自动生成）</span><textarea className="input" rows={2} value={form.starterQuestionsText} onChange={(e) => setForm({ ...form, starterQuestionsText: e.target.value, starterQuestions: parseStarterQuestions(e.target.value) })} placeholder={'帮我梳理这周的需求优先级\n这个方案最大的风险是什么'} /></label>
+              </div>
+              <div className="two">
                 <label className="field"><span>分组</span><input className="input" value={form.group ?? ''} onChange={(e) => setForm({ ...form, group: e.target.value })} placeholder="比如 电商团队（留空=未分组）" /></label>
                 <div className="field"><span>标签（可搜索多选，可新增）</span>
                   <MultiSelect
@@ -715,6 +778,33 @@ export default function AgentsPage({ agents, models, kbs, userId, onOpen, onCrea
               </div>
               <label className="field"><span>擅长（逗号分隔）</span><input className="input" value={form.skillsText} onChange={(e) => setForm({ ...form, skillsText: e.target.value })} placeholder="需求拆解，优先级排序" /></label>
               <label className="field"><span>人设 / system prompt</span><textarea className="input" rows={4} value={form.systemPrompt} onChange={(e) => setForm({ ...form, systemPrompt: e.target.value })} placeholder="你是老周，产品经理。只谈用户价值、场景和优先级。" /></label>
+              <div className="three">
+                <label className="field"><span>发言风格</span>
+                  <select className="input" value={form.speakingStyle ?? 'balanced'} onChange={(e) => setForm({ ...form, speakingStyle: e.target.value as AgentSpeakingStyle })}>
+                    <option value="balanced">均衡自然</option>
+                    <option value="direct">结论先行</option>
+                    <option value="analytical">分析论证</option>
+                    <option value="creative">发散创意</option>
+                    <option value="structured">分点条理</option>
+                  </select>
+                </label>
+                <label className="field"><span>回复长度</span>
+                  <select className="input" value={form.replyLength ?? 'medium'} onChange={(e) => setForm({ ...form, replyLength: e.target.value as AgentReplyLength })}>
+                    <option value="short">简短（约 80 字内）</option>
+                    <option value="medium">适中</option>
+                    <option value="long">详细完整</option>
+                  </select>
+                </label>
+                <label className="field"><span>默认语气</span>
+                  <select className="input" value={form.tone ?? 'neutral'} onChange={(e) => setForm({ ...form, tone: e.target.value as AgentTone })}>
+                    <option value="neutral">中性客观</option>
+                    <option value="friendly">亲切自然</option>
+                    <option value="professional">专业严谨</option>
+                    <option value="casual">口语轻松</option>
+                    <option value="strict">直接犀利</option>
+                  </select>
+                </label>
+              </div>
               <div className="two">
                 <label className="field"><span>模型</span>
                   <select className="input" value={form.modelId ?? ''} onChange={(e) => setForm({ ...form, modelId: e.target.value || null })}>
@@ -747,6 +837,65 @@ export default function AgentsPage({ agents, models, kbs, userId, onOpen, onCrea
                   <span className="sub" style={{ marginTop: 6 }}>可见性与共享已合并：只有选择「共享到技术组件中心」才会出现在服务端供同事查看和下载。</span>
                 </label>
               </div>
+              <div className="three">
+                <label className="field"><span>模型温度（0~2，留空默认）</span>
+                  <input
+                    className="input"
+                    type="number"
+                    min={0}
+                    max={2}
+                    step={0.1}
+                    value={form.modelParams?.temperature ?? ''}
+                    onChange={(e) => setForm({ ...form, modelParams: { ...form.modelParams, temperature: parseOptionalNumber(e.target.value) } })}
+                    placeholder="如 0.7"
+                  />
+                </label>
+                <label className="field"><span>Top P（0~1，留空默认）</span>
+                  <input
+                    className="input"
+                    type="number"
+                    min={0}
+                    max={1}
+                    step={0.05}
+                    value={form.modelParams?.topP ?? ''}
+                    onChange={(e) => setForm({ ...form, modelParams: { ...form.modelParams, topP: parseOptionalNumber(e.target.value) } })}
+                    placeholder="如 0.9"
+                  />
+                </label>
+                <label className="field"><span>最大输出 Token（留空默认）</span>
+                  <input
+                    className="input"
+                    type="number"
+                    min={1}
+                    max={200000}
+                    step={1}
+                    value={form.modelParams?.maxTokens ?? ''}
+                    onChange={(e) => setForm({ ...form, modelParams: { ...form.modelParams, maxTokens: parseOptionalNumber(e.target.value) } })}
+                    placeholder="如 4096"
+                  />
+                </label>
+              </div>
+              <div className="two">
+                <label className="field"><span>默认群聊活跃度（加入新群时生效）</span>
+                  <select className="input" value={form.defaultActivity ?? 'realtime'} onChange={(e) => setForm({ ...form, defaultActivity: e.target.value as AgentActivity })}>
+                    <option value="realtime">实时参与：每条消息都回复</option>
+                    <option value="mention">仅 @ 时回复</option>
+                    <option value="interval">按间隔合并回复</option>
+                  </select>
+                </label>
+                <label className="field"><span>合并间隔（秒，仅间隔模式生效）</span>
+                  <input
+                    className="input"
+                    type="number"
+                    min={5}
+                    max={3600}
+                    step={1}
+                    disabled={(form.defaultActivity ?? 'realtime') !== 'interval'}
+                    value={form.defaultIntervalSecs ?? 30}
+                    onChange={(e) => setForm({ ...form, defaultIntervalSecs: Math.max(5, Math.min(3600, Math.round(Number(e.target.value) || 30))) })}
+                  />
+                </label>
+              </div>
               {form.shared && (
                 <div className="form-row">
                   <div>
@@ -772,10 +921,15 @@ export default function AgentsPage({ agents, models, kbs, userId, onOpen, onCrea
                   emptyText={kbs.length === 0 ? '还没有启用的知识库，去设置里添加' : '没有匹配的知识库'}
                 />
               </div>
+              <div className="two">
+                <label className="field"><span>版本号（形如 1.0.0）</span><input className="input" value={form.version ?? '1.0.0'} onChange={(e) => setForm({ ...form, version: e.target.value })} placeholder="1.0.0" /></label>
+                <label className="field"><span>负责人</span><input className="input" value={form.owner ?? ''} onChange={(e) => setForm({ ...form, owner: e.target.value })} placeholder="比如 张三" /></label>
+              </div>
               <div className="field"><span>权限（保存后对后续回复生效）</span>
                 <div className="form-row"><div><div className="k">文件读写</div><div className="d">允许读取、搜索和修改工作区文件；关闭后执行引擎会拒绝对应的文件类工具调用</div></div><div className={`sw ${form.tools.read ? 'on' : ''}`} onClick={() => setForm({ ...form, tools: { ...form.tools, read: !form.tools.read } })} /></div>
                 <div className="form-row"><div><div className="k">联网</div><div className="d">关闭后拒绝 webfetch / websearch 联网工具</div></div><div className={`sw ${form.tools.web ? 'on' : ''}`} onClick={() => setForm({ ...form, tools: { ...form.tools, web: !form.tools.web } })} /></div>
                 <div className="form-row"><div><div className="k">执行命令</div><div className="d">关闭后拒绝 shell 命令执行工具，慎开</div></div><div className={`sw ${form.tools.shell ? 'on' : ''}`} onClick={() => setForm({ ...form, tools: { ...form.tools, shell: !form.tools.shell } })} /></div>
+                <div className="form-row"><div><div className="k">子代理</div><div className="d">允许使用 subagent 拆分子任务并行执行；关闭后移除子代理工具</div></div><div className={`sw ${form.subagents !== false ? 'on' : ''}`} onClick={() => setForm({ ...form, subagents: form.subagents === false })} /></div>
               </div>
             </div>
             <div className="sheet-foot">

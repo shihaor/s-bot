@@ -201,6 +201,15 @@ function ensureColumn(table: string, column: string, ddl: string) {
 ensureColumn('agents', 'description', "description TEXT NOT NULL DEFAULT ''");
 ensureColumn('agents', 'visibility', "visibility TEXT NOT NULL DEFAULT 'team'");
 ensureColumn('agents', 'tools', "tools TEXT NOT NULL DEFAULT '{}'");
+ensureColumn('agents', 'greeting', "greeting TEXT NOT NULL DEFAULT ''");
+ensureColumn('agents', 'starter_questions', "starter_questions TEXT NOT NULL DEFAULT '[]'");
+ensureColumn('agents', 'speaking_style', "speaking_style TEXT NOT NULL DEFAULT 'balanced'");
+ensureColumn('agents', 'reply_length', "reply_length TEXT NOT NULL DEFAULT 'medium'");
+ensureColumn('agents', 'tone', "tone TEXT NOT NULL DEFAULT 'neutral'");
+ensureColumn('agents', 'default_activity', "default_activity TEXT NOT NULL DEFAULT 'realtime'");
+ensureColumn('agents', 'default_interval_secs', 'default_interval_secs INTEGER NOT NULL DEFAULT 30');
+ensureColumn('agents', 'subagents', 'subagents INTEGER NOT NULL DEFAULT 1');
+ensureColumn('agents', 'model_params', "model_params TEXT NOT NULL DEFAULT '{}'");
 ensureColumn('conversations', 'auto_reply', 'auto_reply INTEGER NOT NULL DEFAULT 1');
 ensureColumn('conversations', 'sup_model', 'sup_model TEXT');
 ensureColumn('conversations', 'max_turns', 'max_turns INTEGER NOT NULL DEFAULT 0');
