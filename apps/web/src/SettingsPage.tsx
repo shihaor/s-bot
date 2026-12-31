@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { ModelInfo } from '@sbot/shared';
+import { Button, Checkbox, Input, Select, Switch } from 'antd';
+import AntdThemeProvider from './AntdThemeProvider';
 import { PluginSettingsCard } from './PluginSettingsCard';
 import { getThemeMode, onThemeChange, setThemeMode, type ThemeMode } from './theme';
 import {
@@ -1273,12 +1275,13 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
   const isRemote = false;
 
   return (
+    <AntdThemeProvider>
     <div className="page settings" ref={settingsPaneRef}>
       <div className="page-head">
         <div><h2>设置</h2><p>本地模式，配置存在本机数据库里。</p></div>
         <label className="settings-search">
           <span aria-hidden="true">🔍</span>
-          <input
+          <Input
             className="input"
             value={settingQuery}
             onChange={(e) => setSettingQuery(e.target.value)}
@@ -1287,7 +1290,7 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
             aria-label="搜索设置项"
           />
           {settingQuery && (
-            <button className="settings-search-clear" onClick={() => setSettingQuery('')} title="清空">✕</button>
+            <Button className="settings-search-clear" onClick={() => setSettingQuery('')} title="清空">✕</Button>
           )}
         </label>
       </div>
@@ -1301,9 +1304,9 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
               {updateInfo?.latest ? ` · 最新 v${updateInfo.latest}${updateInfo.hasUpdate ? '（有新版本）' : ''}` : ''}
             </p>
           </div>
-          <button className="btn primary" disabled={updateBusy} onClick={() => void checkUpdate()}>
+          <Button type="primary" className="btn primary" disabled={updateBusy} onClick={() => void checkUpdate()}>
             {updateBusy ? '检查中…' : '检查更新'}
-          </button>
+          </Button>
         </div>
         {updateInfo?.hasUpdate && (
           <p className="sub" style={{ margin: '8px 0 0' }}>
@@ -1326,7 +1329,7 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
             ['light', '亮色', '浅色界面，适合白天'],
             ['system', '跟随系统', '随操作系统切换'],
           ] as const).map(([key, label, hint]) => (
-            <button
+            <Button
               key={key}
               className={`theme-opt ${theme === key ? 'on' : ''}`}
               onClick={() => {
@@ -1338,7 +1341,7 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
               <span className={`theme-swatch ${key}`} />
               <span className="theme-meta"><b>{label}</b><em>{hint}</em></span>
               {theme === key && <span className="theme-tick">✓</span>}
-            </button>
+            </Button>
           ))}
         </div>
       </div>
@@ -1351,13 +1354,13 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
               默认开启：登录系统后自动启动 S-BOT 并直接显示首页；关闭窗口不会退出程序（最小化到系统托盘）。
             </p>
           </div>
-          <button
+          <Button type="primary"
             className={`btn ${autoLaunch?.enabled ? 'primary' : ''}`}
             disabled={autoLaunchBusy || autoLaunch == null || autoLaunch.supported === false}
             onClick={() => void toggleAutoLaunch()}
           >
             {autoLaunchBusy ? '设置中…' : autoLaunch == null ? '读取中…' : autoLaunch.enabled ? '已开启' : '已关闭'}
-          </button>
+          </Button>
         </div>
         {autoLaunch && autoLaunch.supported === false && (
           <p className="sub" style={{ margin: '8px 0 0' }}>
@@ -1376,7 +1379,7 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
             <p className="sub" style={{ marginBottom: 0 }}>只有这里添加的模型，才会出现在智能体和聊天的选择里。</p>
           </div>
           <div style={{ display: 'flex', gap: 8, flex: '0 0 auto' }}>
-            <button
+            <Button
               className="btn"
               title="把所有模型写进执行引擎配置"
               onClick={async () => {
@@ -1389,8 +1392,8 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
               }}
             >
               同步到执行引擎
-            </button>
-            <button
+            </Button>
+            <Button
               className="btn"
               onClick={async () => {
                 try {
@@ -1405,8 +1408,8 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
               }}
             >
               从执行引擎导入
-            </button>
-            <button
+            </Button>
+            <Button
               className="btn"
               onClick={async () => {
                 setOcModelsOpen(true);
@@ -1416,8 +1419,8 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
               }}
             >
               内置模型
-            </button>
-            <button className="btn primary" data-tour="settings-add-model" onClick={() => { setModelIdOptions(null); setForm({ ...EMPTY_MODEL }); }}>+ 添加模型</button>
+            </Button>
+            <Button type="primary" className="btn primary" data-tour="settings-add-model" onClick={() => { setModelIdOptions(null); setForm({ ...EMPTY_MODEL }); }}>+ 添加模型</Button>
           </div>
         </div>
         <div className="model-list">
@@ -1437,10 +1440,10 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
                 {m.baseUrl !== 'opencode://' && !m.apiKey && <span className="mtag warn">no-key</span>}
               </div>
               <span className="test-inline">{testMsg[m.id] ?? ''}</span>
-              <button className="mini" title="测试" onClick={() => void runTest(m)}>◌</button>
-              <button className={`mini${m.isDefault ? ' star-on' : ''}`} title={m.isDefault ? '当前默认' : '设为默认'} onClick={async () => { if (m.isDefault) return; await setDefaultModel(m.id); await refresh(); onSaved(); onToast('已设为默认'); }}>★</button>
-              <button className="mini" title="编辑" onClick={() => { setModelIdOptions(null); setForm({ ...m, apiKey: '' }); }}>✎</button>
-              <button className="mini danger" title="删除" onClick={() => onConfirm({ title: '删除模型', message: `删除模型「${m.name}」？`, danger: true, onConfirm: () => { void (async () => { await deleteModel(m.id); await refresh(); onSaved(); onToast('模型已删除'); })(); } })}>×</button>
+              <Button size="small" className="mini" title="测试" onClick={() => void runTest(m)}>◌</Button>
+              <Button size="small" className={`mini${m.isDefault ? ' star-on' : ''}`} title={m.isDefault ? '当前默认' : '设为默认'} onClick={async () => { if (m.isDefault) return; await setDefaultModel(m.id); await refresh(); onSaved(); onToast('已设为默认'); }}>★</Button>
+              <Button size="small" className="mini" title="编辑" onClick={() => { setModelIdOptions(null); setForm({ ...m, apiKey: '' }); }}>✎</Button>
+              <Button danger size="small" className="mini danger" title="删除" onClick={() => onConfirm({ title: '删除模型', message: `删除模型「${m.name}」？`, danger: true, onConfirm: () => { void (async () => { await deleteModel(m.id); await refresh(); onSaved(); onToast('模型已删除'); })(); } })}>×</Button>
             </div>
           ))}
         </div>
@@ -1458,7 +1461,7 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
           <div className="model-sched-form">
             <label className="field">
               <span>全局最大并发（1-32）</span>
-              <input
+              <Input
                 className="input"
                 type="number"
                 min={1}
@@ -1469,7 +1472,7 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
             </label>
             <label className="field">
               <span>单模型最大并发（1-16）</span>
-              <input
+              <Input
                 className="input"
                 type="number"
                 min={1}
@@ -1478,10 +1481,10 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
                 onChange={(e) => setModelPerConc(e.target.value)}
               />
             </label>
-            <button className="btn primary" disabled={modelSchedBusy} onClick={() => void saveModelScheduler()}>
+            <Button type="primary" className="btn primary" disabled={modelSchedBusy} onClick={() => void saveModelScheduler()}>
               {modelSchedBusy ? '保存中…' : '保存并发设置'}
-            </button>
-            <button className="btn" onClick={() => void refreshSchedulerStatus(true)}>刷新状态</button>
+            </Button>
+            <Button className="btn" onClick={() => void refreshSchedulerStatus(true)}>刷新状态</Button>
           </div>
           <div className="model-sched-info">
             <div className="model-sched-route">
@@ -1523,14 +1526,14 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
               <span>读自本机执行引擎配置；导入后所有智能体都能复用。</span>
             </div>
             <div className="oc-models-actions">
-              <button className="mini" title="重新读取" onClick={() => void loadImportables(true)}>刷新</button>
-              <button
+              <Button size="small" className="mini" title="重新读取" onClick={() => void loadImportables(true)}>刷新</Button>
+              <Button size="small"
                 className="mini"
                 disabled={!importables.some((m) => m.baseUrl)}
                 onClick={() => void importModels(importables.filter((m) => m.baseUrl))}
               >
                 全部导入
-              </button>
+              </Button>
             </div>
           </div>
           {importables.length === 0 ? (
@@ -1547,9 +1550,9 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
                   {imported
                     ? <span className="oc-model-ok">已在用</span>
                     : (
-                      <button className="mini" disabled={!m.baseUrl} onClick={() => void importModels([m])}>
+                      <Button size="small" className="mini" disabled={!m.baseUrl} onClick={() => void importModels([m])}>
                         导入
-                      </button>
+                      </Button>
                     )}
                 </div>
               );
@@ -1595,29 +1598,29 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
             <code title={ocStatus?.bin}>{ocStatus?.bin ?? '还没找到执行引擎，点下面的「自动扫描」'}</code>
           </div>
           {ocStatus?.bin && (
-            <button className="mini" onClick={() => void copyText(ocStatus.bin)}>复制</button>
+            <Button size="small" className="mini" onClick={() => void copyText(ocStatus.bin)}>复制</Button>
           )}
         </div>
 
         <label className="field" style={{ marginTop: 12 }}>
           <span>安装目录或执行引擎程序路径（填目录会自动找里面的程序）</span>
           <div className="oc-path-row">
-            <input
+            <Input
               className="input"
               value={ocBin}
               onChange={(e) => setOcBin(e.target.value)}
               placeholder="C:\Users\你\AppData\Local\Programs\ai.opencode.desktop"
             />
-            <button
+            <Button
               className="btn"
               disabled={ocScanBusy || !ocBin.trim()}
               onClick={() => void useOpencodePath(ocBin.trim())}
             >
               使用这个位置
-            </button>
-            <button className="btn" disabled={ocScanBusy} onClick={() => void scanOpencode()}>
+            </Button>
+            <Button className="btn" disabled={ocScanBusy} onClick={() => void scanOpencode()}>
               {ocScanBusy ? '检测中…' : '自动扫描'}
-            </button>
+            </Button>
           </div>
         </label>
 
@@ -1625,7 +1628,7 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
           <div className="oc-candidates">
             <div className="oc-candidates-head">找到 {ocCandidates.length} 个执行引擎，点一个直接切换</div>
             {ocCandidates.map((c) => (
-              <button
+              <Button
                 key={c.bin}
                 className={`oc-candidate ${ocStatus?.bin === c.bin ? 'on' : ''} ${c.tooLow ? 'toolow' : ''}`}
                 disabled={c.tooLow}
@@ -1637,7 +1640,7 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
                 </b>
                 <code>{c.bin}</code>
                 <span>{c.tooLow ? `需 ≥ ${ocStatus?.minVersion ?? '2.0.0'}` : ocStatus?.bin === c.bin ? '使用中' : '使用'}</span>
-              </button>
+              </Button>
             ))}
           </div>
         )}
@@ -1646,15 +1649,15 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
           <div className="oc-dir-row">
             <span>数据目录</span>
             <code title={ocStatus?.dataDir}>{ocStatus?.dataDir ?? '检测后显示'}</code>
-            <button className="mini" disabled={!ocStatus?.dataDir} onClick={() => void copyText(ocStatus?.dataDir)}>复制</button>
+            <Button size="small" className="mini" disabled={!ocStatus?.dataDir} onClick={() => void copyText(ocStatus?.dataDir)}>复制</Button>
           </div>
           <div className="oc-dir-row">
             <span>sidecar 目录</span>
             <code title={ocStatus?.sidecarDir}>{ocStatus?.sidecarDir ?? '检测后显示'}</code>
-            <button className="mini" disabled={!ocStatus?.sidecarDir} onClick={() => void copyText(ocStatus?.sidecarDir)}>复制</button>
+            <Button size="small" className="mini" disabled={!ocStatus?.sidecarDir} onClick={() => void copyText(ocStatus?.sidecarDir)}>复制</Button>
           </div>
           <div className="settings-actions" style={{ marginTop: 8 }}>
-            <button
+            <Button
               className="btn"
               onClick={async () => {
                 try {
@@ -1666,8 +1669,8 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
               }}
             >
               打开数据目录
-            </button>
-            <button
+            </Button>
+            <Button
               className="btn"
               onClick={async () => {
                 setOcStatus(await fetchOpencodeStatus());
@@ -1675,7 +1678,7 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
               }}
             >
               仅检测
-            </button>
+            </Button>
           </div>
         </div>
 
@@ -1683,7 +1686,7 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
           <summary>内网离线包 / 覆盖安装</summary>
           <label className="field" style={{ marginTop: 10 }}>
             <span>离线包地址（zip）</span>
-            <input
+            <Input
               className="input"
               value={ocUrl}
               onChange={(e) => setOcUrl(e.target.value)}
@@ -1691,7 +1694,7 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
             />
           </label>
           <div className="settings-actions">
-            <button
+            <Button type="primary"
               className="btn primary"
               disabled={ocBusy}
               onClick={async () => {
@@ -1713,7 +1716,7 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
               }}
             >
               {ocBusy ? '安装中…' : '下载并安装'}
-            </button>
+            </Button>
           </div>
           <p className="sub" style={{ margin: '8px 0 0' }}>
             安装会解压到上面的 sidecar 目录。内网下载不通时，可以点「从官方源下载」拉取执行引擎，或让管理员把离线包放到上面的地址。
@@ -1748,7 +1751,7 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
 
         <div className="two" style={{ marginTop: 12 }}>
           <label className="field"><span>Mattermost 地址</span>
-            <input
+            <Input
               className="input"
               value={mmUrl}
               onChange={(e) => setMmUrl(e.target.value)}
@@ -1756,9 +1759,8 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
             />
           </label>
           <label className="field"><span>Bot / 系统 Token</span>
-            <input
+            <Input.Password
               className="input"
-              type="password"
               value={mmToken}
               onChange={(e) => setMmToken(e.target.value)}
               placeholder="默认留空；需要机器人发消息时填写 Bot Token"
@@ -1768,7 +1770,7 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
 
         <div className="two" style={{ marginTop: 10 }}>
           <label className="field"><span>单点登录 OAuth Client ID</span>
-            <input
+            <Input
               className="input"
               value={mmClientId}
               onChange={(e) => setMmClientId(e.target.value)}
@@ -1776,9 +1778,8 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
             />
           </label>
           <label className="field"><span>单点登录 OAuth Client Secret</span>
-            <input
+            <Input.Password
               className="input"
-              type="password"
               value={mmClientSecret}
               onChange={(e) => setMmClientSecret(e.target.value)}
               placeholder="默认已内置 OAuth Client Secret"
@@ -1796,27 +1797,28 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
         <label className="field" style={{ marginTop: 10 }}>
           <span>默认转发频道</span>
           <div style={{ display: 'flex', gap: 8 }}>
-            <select
+            <Select
               className="input"
+              style={{ flex: 1, minWidth: 200 }}
               value={mmChannelId}
-              onChange={(e) => {
-                const id = e.target.value;
-                const c = mmChannels.find((x) => x.id === id);
-                setMmChannelId(id);
+              options={[
+                { value: '', label: '不指定（每次转发时选）' },
+                ...mmChannels.map((c) => ({
+                  value: c.id,
+                  label: `${c.teamName} / #${c.displayName}${c.type === 'P' ? '（私有）' : ''}`,
+                })),
+              ]}
+              onChange={(id) => {
+                const value = String(id ?? '');
+                const c = mmChannels.find((x) => x.id === value);
+                setMmChannelId(value);
                 setMmChannelName(c ? `${c.teamName} / #${c.displayName}` : '');
               }}
-            >
-              <option value="">不指定（每次转发时选）</option>
-              {mmChannels.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.teamName} / #{c.displayName}{c.type === 'P' ? '（私有）' : ''}
-                </option>
-              ))}
-            </select>
-            <button className="btn" disabled={mmChannelsBusy} onClick={() => void loadMmChannels(true)}>
+            />
+            <Button className="btn" disabled={mmChannelsBusy} onClick={() => void loadMmChannels(true)}>
               {mmChannelsBusy ? '加载中…' : '刷新频道'}
-            </button>
-            <button
+            </Button>
+            <Button
               className="btn"
               disabled={!mmChannelId}
               onClick={async () => {
@@ -1829,7 +1831,7 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
               }}
             >
               保存频道
-            </button>
+            </Button>
           </div>
         </label>
 
@@ -1838,7 +1840,7 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
         )}
 
         <div className="settings-actions">
-          <button
+          <Button type="primary"
             className="btn primary"
             disabled={mmBusy}
             onClick={async () => {
@@ -1875,8 +1877,8 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
             }}
           >
             {mmBusy ? '连接中…' : '保存并测试'}
-          </button>
-          <button
+          </Button>
+          <Button
             className="btn"
             onClick={async () => {
               const st = await fetchMattermostStatus();
@@ -1885,7 +1887,7 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
             }}
           >
             仅检测
-          </button>
+          </Button>
         </div>
         <p className="sub" style={{ margin: '10px 0 0' }}>
           不填地址 / Token 时使用服务端模拟 Mattermost：找同事返回模拟通讯录，转发只记录在服务端、不会真的发出。
@@ -1901,27 +1903,29 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
               </p>
             </div>
             <label className="mm-toggle" title="关闭后不同步 Mattermost 私聊和频道 @我 的消息">
-              <input type="checkbox" checked={mmBridgeEnabled} onChange={(e) => setMmBridgeEnabled(e.target.checked)} />
+              <Checkbox checked={mmBridgeEnabled} onChange={(e) => setMmBridgeEnabled(e.target.checked)} />
               同步私聊 / @我
             </label>
           </div>
 
           <div className="two" style={{ marginTop: 10 }}>
             <label className="field"><span>自动回复策略</span>
-              <select
+              <Select
                 className="input"
+                style={{ width: '100%' }}
                 value={mmReplyPolicy}
-                onChange={(e) => setMmReplyPolicy(e.target.value as 'off' | 'all' | 'allowlist' | 'keywords')}
-              >
-                <option value="off">不自动回复（只展示，我手动回）</option>
-                <option value="all">全部私聊和频道 @我 都自动回复</option>
-                <option value="allowlist">仅白名单联系人自动回复</option>
-                <option value="keywords">仅消息包含关键词时自动回复</option>
-              </select>
+                options={[
+                  { value: 'off', label: '不自动回复（只展示，我手动回）' },
+                  { value: 'all', label: '全部私聊和频道 @我 都自动回复' },
+                  { value: 'allowlist', label: '仅白名单联系人自动回复' },
+                  { value: 'keywords', label: '仅消息包含关键词时自动回复' },
+                ]}
+                onChange={(value) => setMmReplyPolicy(value as 'off' | 'all' | 'allowlist' | 'keywords')}
+              />
             </label>
             {mmReplyPolicy === 'allowlist' && (
               <label className="field"><span>白名单 Mattermost 用户名（逗号/换行分隔）</span>
-                <textarea
+                <Input.TextArea
                   className="input"
                   rows={2}
                   value={mmReplyAllow}
@@ -1932,7 +1936,7 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
             )}
             {mmReplyPolicy === 'keywords' && (
               <label className="field"><span>触发关键词（逗号/换行分隔）</span>
-                <textarea
+                <Input.TextArea
                   className="input"
                   rows={2}
                   value={mmReplyKeywords}
@@ -1946,7 +1950,7 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
           {mmReplyPolicy !== 'off' && (
             <label className="field" style={{ marginTop: 10 }}>
               <span>我的语气 / 自动回复要求（S-BOT 会按这个风格替你回复）</span>
-              <textarea
+              <Input.TextArea
                 className="input"
                 rows={3}
                 value={mmReplyPersona}
@@ -1957,7 +1961,7 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
           )}
 
           <div className="settings-actions" style={{ marginTop: 10 }}>
-            <button
+            <Button
               className="btn"
               disabled={mmBusy}
               onClick={async () => {
@@ -1979,7 +1983,7 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
               }}
             >
               保存回复策略
-            </button>
+            </Button>
             <span className="sub" style={{ margin: 0 }}>
               自动回复需已单点登录 Mattermost；使用默认模型按你的语气生成，并以你的身份发出。图片消息会同步显示，默认模型支持视觉时可识别图片。
             </span>
@@ -2001,15 +2005,15 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
 
         <div className="two" style={{ marginTop: 12 }}>
           <label className="field"><span>RAGFlow 地址</span>
-            <input className="input" value={rfUrl} onChange={(e) => setRfUrl(e.target.value)} placeholder="http://10.200.25.16:8080" />
+            <Input className="input" value={rfUrl} onChange={(e) => setRfUrl(e.target.value)} placeholder="http://10.200.25.16:8080" />
           </label>
           <label className="field"><span>API Key</span>
-            <input className="input" type="password" value={rfKey} onChange={(e) => setRfKey(e.target.value)} placeholder="在 RAGFlow 里生成" />
+            <Input.Password className="input" value={rfKey} onChange={(e) => setRfKey(e.target.value)} placeholder="在 RAGFlow 里生成" />
           </label>
         </div>
 
         <div className="settings-actions">
-          <button
+          <Button type="primary"
             className="btn primary"
             disabled={kbBusy}
             onClick={async () => {
@@ -2024,8 +2028,8 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
             }}
           >
             保存并连接
-          </button>
-          <button className="btn" disabled={kbBusy} onClick={() => void loadKb(true)}>测试连接</button>
+          </Button>
+          <Button className="btn" disabled={kbBusy} onClick={() => void loadKb(true)}>测试连接</Button>
         </div>
 
         {kbStatus?.error && (
@@ -2033,7 +2037,7 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
         )}
 
         <div className="settings-actions" style={{ marginTop: 12 }}>
-          <button className="btn" onClick={() => setKbManageOpen(true)}>管理知识库</button>
+          <Button className="btn" onClick={() => setKbManageOpen(true)}>管理知识库</Button>
           <span className="sub" style={{ margin: 0 }}>
             已启用 {kbs.filter((k) => k.enabled).length} 个 · 共 {kbs.length} 个
           </span>
@@ -2055,21 +2059,21 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
 
         <div className="two" style={{ marginTop: 12 }}>
           <label className="field"><span>Seafile 地址</span>
-            <input className="input" value={sfUrl} onChange={(e) => setSfUrl(e.target.value)} placeholder="http://10.201.2.46:8000" />
+            <Input className="input" value={sfUrl} onChange={(e) => setSfUrl(e.target.value)} placeholder="http://10.201.2.46:8000" />
           </label>
           <label className="field"><span>同步账号</span>
-            <input className="input" value={sfUser} onChange={(e) => setSfUser(e.target.value)} placeholder="只读专用账号" />
+            <Input className="input" value={sfUser} onChange={(e) => setSfUser(e.target.value)} placeholder="只读专用账号" />
           </label>
           <label className="field"><span>密码</span>
-            <input className="input" type="password" value={sfPass} onChange={(e) => setSfPass(e.target.value)} placeholder="Seafile 密码" />
+            <Input.Password className="input" value={sfPass} onChange={(e) => setSfPass(e.target.value)} placeholder="Seafile 密码" />
           </label>
           <label className="field"><span>同步周期（分钟）</span>
-            <input className="input" type="number" min={1} max={1440} value={sfMinutes} onChange={(e) => setSfMinutes(Number(e.target.value) || 30)} />
+            <Input className="input" type="number" min={1} max={1440} value={sfMinutes} onChange={(e) => setSfMinutes(Number(e.target.value) || 30)} />
           </label>
         </div>
 
         <div className="settings-actions sf-top-actions">
-          <button
+          <Button type="primary"
             className="btn primary sf-test-btn"
             disabled={sfBusy || sfReposBusy}
             onClick={async () => {
@@ -2092,14 +2096,14 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
             }}
           >
             {sfBusy ? '测试中…' : '保存并测试连接'}
-          </button>
-          <button
+          </Button>
+          <Button
             className="btn"
             disabled={sfReposBusy || !sfUrl.trim() || !sfUser.trim() || !sfPass}
             onClick={() => void loadSfRepos(true)}
           >
             {sfReposBusy ? '加载中…' : '加载资料库'}
-          </button>
+          </Button>
           {sfRepos.length > 0 && <span className="sub" style={{ margin: 0 }}>可见 {sfRepos.length} 个资料库</span>}
         </div>
         {sfStatus && !sfStatus.configured && sfStatus.missing?.length > 0 && (
@@ -2112,7 +2116,7 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 6 }}>
             <b style={{ fontSize: 12 }}>同步映射</b>
             <span className="sub" style={{ margin: 0 }}>资料库/目录 → RAGFlow 数据集（数据集不存在会自动创建）</span>
-            <button
+            <Button
               className="btn"
               style={{ marginLeft: 'auto' }}
               onClick={() => setSfMappings((prev) => [...prev, {
@@ -2123,38 +2127,38 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
               }])}
             >
               添加映射
-            </button>
+            </Button>
           </div>
           {sfMappings.length === 0 && <div className="sub">还没有映射，点「添加映射」配置一条。</div>}
           {sfMappings.map((m, idx) => (
             <div key={m.id || idx} className="sf-mapping-row">
-              <input
+              <Input
                 className="input"
                 list="seafile-repo-list"
                 value={m.repo}
                 placeholder="Seafile 资料库（名称或 repo_id）"
                 onChange={(e) => setSfMappings((prev) => prev.map((x) => (x.id === m.id ? { ...x, repo: e.target.value } : x)))}
               />
-              <input
+              <Input
                 className="input"
                 value={m.path}
                 placeholder="目录路径，如 /项目资料（/ 表示全库）"
                 onChange={(e) => setSfMappings((prev) => prev.map((x) => (x.id === m.id ? { ...x, path: e.target.value } : x)))}
               />
-              <input
+              <Input
                 className="input"
                 list="seafile-dataset-list"
                 value={m.dataset}
                 placeholder="RAGFlow 数据集名称"
                 onChange={(e) => setSfMappings((prev) => prev.map((x) => (x.id === m.id ? { ...x, dataset: e.target.value } : x)))}
               />
-              <button
+              <Button danger
                 className="btn danger"
                 style={{ width: 'auto' }}
                 onClick={() => setSfMappings((prev) => prev.filter((x) => x.id !== m.id))}
               >
                 删除
-              </button>
+              </Button>
             </div>
           ))}
           <datalist id="seafile-repo-list">
@@ -2169,26 +2173,26 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
 
         <div className="two" style={{ marginTop: 10 }}>
           <label className="field"><span>文件类型白名单（逗号分隔）</span>
-            <input className="input" value={sfExts} onChange={(e) => setSfExts(e.target.value)} />
+            <Input className="input" value={sfExts} onChange={(e) => setSfExts(e.target.value)} />
           </label>
           <label className="field"><span>单文件大小上限（MB）</span>
-            <input className="input" type="number" min={1} max={10240} value={sfMaxMb} onChange={(e) => setSfMaxMb(Number(e.target.value) || 100)} />
+            <Input className="input" type="number" min={1} max={10240} value={sfMaxMb} onChange={(e) => setSfMaxMb(Number(e.target.value) || 100)} />
           </label>
         </div>
 
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 14, alignItems: 'center', marginTop: 10 }}>
           <label className="mm-toggle">
-            <input type="checkbox" checked={sfEnabled} onChange={(e) => setSfEnabled(e.target.checked)} />
+            <Checkbox checked={sfEnabled} onChange={(e) => setSfEnabled(e.target.checked)} />
             启用定时同步（S-BOT 运行时生效）
           </label>
           <label className="mm-toggle">
-            <input type="checkbox" checked={sfDedup} onChange={(e) => setSfDedup(e.target.checked)} />
+            <Checkbox checked={sfDedup} onChange={(e) => setSfDedup(e.target.checked)} />
             内容哈希去重（同内容多路径只存一份）
           </label>
         </div>
 
         <div className="settings-actions" style={{ marginTop: 12 }}>
-          <button
+          <Button type="primary"
             className="btn primary"
             disabled={sfBusy}
             onClick={async () => {
@@ -2205,8 +2209,8 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
             }}
           >
             保存同步设置
-          </button>
-          <button
+          </Button>
+          <Button
             className="btn"
             disabled={sfBusy || sfStatus?.running}
             onClick={async () => {
@@ -2223,8 +2227,8 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
             }}
           >
             {sfStatus?.running ? '同步中…' : '立即同步'}
-          </button>
-          <button
+          </Button>
+          <Button
             className="btn"
             onClick={() => {
               setSfLogOpen(true);
@@ -2232,7 +2236,7 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
             }}
           >
             查看同步日志
-          </button>
+          </Button>
           {sfStatus?.lastRun && (
             <span className="sub" style={{ margin: 0 }}>
               上次同步 {new Date(sfStatus.lastRun.finishedAt).toLocaleString()}：新增 {sfStatus.lastRun.added} / 更新 {sfStatus.lastRun.updated} / 删除 {sfStatus.lastRun.deleted} / 去重 {sfStatus.lastRun.deduped} / 待密码 {sfStatus.lastRun.locked ?? 0} / 失败 {sfStatus.lastRun.failed}
@@ -2254,13 +2258,13 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
               <span className="sub" style={{ margin: 0 }}>
                 这些文件带打开密码，RAGFlow 无法解析。输入密码后 S-BOT 会解密副本并上传（不修改 Seafile 原文件，密码不保存）；不想上传的文件可点「删除」从列表移除，不会解密上传。
               </span>
-              <button
+              <Button type="primary"
                 className="btn primary"
                 style={{ marginLeft: 'auto' }}
                 onClick={() => openSfUnlock(sfStatus.lockedFiles!.map((f) => f.key))}
               >
                 输入密码批量解除
-              </button>
+              </Button>
             </div>
             <div className="sf-locked-list">
               {sfStatus.lockedFiles!.map((f) => (
@@ -2273,15 +2277,15 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
                     </span>
                   </div>
                   <div className="sf-locked-actions">
-                    <button className="btn" disabled={sfDismissBusy} onClick={() => openSfUnlock([f.key])}>解除密码</button>
-                    <button
+                    <Button className="btn" disabled={sfDismissBusy} onClick={() => openSfUnlock([f.key])}>解除密码</Button>
+                    <Button danger
                       className="btn danger"
                       disabled={sfDismissBusy}
                       title="从待解除密码列表删除，不解除密码也不上传该文件"
                       onClick={() => requestDismissSfLocked([f.key], `${f.repoName}${f.path}`)}
                     >
                       删除
-                    </button>
+                    </Button>
                   </div>
                 </div>
               ))}
@@ -2318,13 +2322,13 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
               <pre className="sf-log-preview sf-log-full">{sfStatus?.logs?.length ? sfStatus.logs.slice(-200).join('\n') : '暂无同步日志（触发一次同步后会在这里显示每轮摘要和错误）'}</pre>
             </div>
             <div className="sheet-foot">
-              <button
+              <Button
                 className="btn"
                 onClick={() => { void loadSfStatus(); onToast('已刷新同步日志'); }}
               >
                 刷新
-              </button>
-              <button
+              </Button>
+              <Button
                 className="btn"
                 disabled={!sfStatus?.logs?.length}
                 onClick={() => {
@@ -2335,8 +2339,8 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
                 }}
               >
                 复制日志
-              </button>
-              <button className="btn primary" onClick={() => setSfLogOpen(false)}>关闭</button>
+              </Button>
+              <Button type="primary" className="btn primary" onClick={() => setSfLogOpen(false)}>关闭</Button>
             </div>
           </div>
         </div>
@@ -2352,9 +2356,8 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
             <div className="sheet-body">
               <div className="sf-unlock-field">
                 <span>文件打开密码</span>
-                <input
+                <Input.Password
                   className="input"
-                  type="password"
                   autoComplete="new-password"
                   value={sfUnlockPassword}
                   disabled={sfUnlockBusy}
@@ -2366,18 +2369,17 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
               <div className="sf-unlock-files">
                 <div className="sf-unlock-files-head">
                   <b>要解除的文件（已选 {sfUnlockKeys.length} / 待解锁 {sfStatus?.lockedFiles?.length ?? 0}）</b>
-                  <button
+                  <Button
                     className="btn"
                     disabled={sfUnlockBusy || !(sfStatus?.lockedFiles?.length)}
                     onClick={() => setSfUnlockKeys((sfStatus?.lockedFiles ?? []).map((f) => f.key))}
                   >
                     全选
-                  </button>
+                  </Button>
                 </div>
                 {(sfStatus?.lockedFiles ?? []).map((f) => (
                   <label key={f.key} className="sf-unlock-file">
-                    <input
-                      type="checkbox"
+                    <Checkbox
                       checked={sfUnlockKeys.includes(f.key)}
                       disabled={sfUnlockBusy}
                       onChange={(e) => setSfUnlockKeys((prev) => (e.target.checked ? [...new Set([...prev, f.key])] : prev.filter((k) => k !== f.key)))}
@@ -2404,10 +2406,10 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
               )}
             </div>
             <div className="sheet-foot">
-              <button className="btn" disabled={sfUnlockBusy} onClick={closeSfUnlock}>{sfUnlockResults.some((r) => r.ok) ? '关闭' : '取消'}</button>
-              <button className="btn primary" disabled={sfUnlockBusy || !sfUnlockPassword || !sfUnlockKeys.length} onClick={() => void submitSfUnlock()}>
+              <Button className="btn" disabled={sfUnlockBusy} onClick={closeSfUnlock}>{sfUnlockResults.some((r) => r.ok) ? '关闭' : '取消'}</Button>
+              <Button type="primary" className="btn primary" disabled={sfUnlockBusy || !sfUnlockPassword || !sfUnlockKeys.length} onClick={() => void submitSfUnlock()}>
                 {sfUnlockBusy ? '解密并上传中…' : '解密并同步到 RAGFlow'}
-              </button>
+              </Button>
             </div>
           </div>
         </div>
@@ -2416,8 +2418,8 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
       <div className="set-card">
         <h3>高级</h3>
         <div className="two">
-          <label className="field"><span>请求超时（秒）</span><input className="input" defaultValue="120" /></label>
-          <label className="field"><span>HTTP 代理</span><input className="input" placeholder="留空则不使用" /></label>
+          <label className="field"><span>请求超时（秒）</span><Input className="input" defaultValue="120" /></label>
+          <label className="field"><span>HTTP 代理</span><Input className="input" placeholder="留空则不使用" /></label>
         </div>
       </div>
 
@@ -2425,7 +2427,7 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
         <h3>数据</h3>
         <p className="sub">本地版的数据库在 <code>userData/sbot.db</code>。</p>
         <div className="settings-actions">
-          <button className="btn" onClick={() => onToast('数据目录：userData/sbot.db')}>查看数据位置</button>
+          <Button className="btn" onClick={() => onToast('数据目录：userData/sbot.db')}>查看数据位置</Button>
         </div>
       </div>
 
@@ -2440,14 +2442,14 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
         </div>
         <label className="field">
           <span>GitLab 地址</span>
-          <input className="input" value={glUrl} onChange={(e) => setGlUrl(e.target.value)} placeholder="http://gitlab.example.com" />
+          <Input className="input" value={glUrl} onChange={(e) => setGlUrl(e.target.value)} placeholder="http://gitlab.example.com" />
         </label>
         <label className="field">
           <span>Access Token（需要 api 权限）</span>
-          <input className="input" type="password" value={glToken} onChange={(e) => setGlToken(e.target.value)} placeholder="glpat-..." />
+          <Input.Password className="input" value={glToken} onChange={(e) => setGlToken(e.target.value)} placeholder="glpat-..." />
         </label>
         <div className="settings-actions">
-          <button
+          <Button type="primary"
             className="btn primary"
             disabled={glBusy}
             onClick={async () => {
@@ -2466,7 +2468,7 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
             }}
           >
             {glBusy ? '保存中…' : '保存并测试连接'}
-          </button>
+          </Button>
           {glStatus && <span className="sub" style={{ margin: 0 }}>{glStatus}</span>}
         </div>
       </div>
@@ -2483,7 +2485,7 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
         </div>
         <div className="two" style={{ marginTop: 12 }}>
           <label className="field"><span>用户名</span>
-            <input
+            <Input
               className="input"
               value={gitUser}
               onChange={(e) => setGitUser(e.target.value)}
@@ -2491,9 +2493,8 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
             />
           </label>
           <label className="field"><span>Token / 密码</span>
-            <input
+            <Input.Password
               className="input"
-              type="password"
               value={gitToken}
               onChange={(e) => setGitToken(e.target.value)}
               placeholder="留空则不用应用内凭据"
@@ -2501,7 +2502,7 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
           </label>
         </div>
         <div className="settings-actions">
-          <button
+          <Button type="primary"
             className="btn primary"
             disabled={gitCredBusy}
             onClick={async () => {
@@ -2517,7 +2518,7 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
             }}
           >
             {gitCredBusy ? '保存中…' : '保存 Git 凭据'}
-          </button>
+          </Button>
         </div>
         <p className="sub" style={{ margin: '10px 0 0' }}>
           凭据保存在本机数据库；GitLab 用户名一般填 <code>oauth2</code>，Token 用有 write_repository 权限的 Personal/Project Access Token 即可。
@@ -2538,7 +2539,7 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
         </div>
         <label className="field" style={{ marginTop: 12 }}>
           <span>服务端地址（留空使用默认，不带 /sbot）</span>
-          <input
+          <Input
             className="input"
             value={sbotUrl}
             onChange={(e) => setSbotUrl(e.target.value)}
@@ -2546,7 +2547,7 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
           />
         </label>
         <div className="settings-actions">
-          <button
+          <Button type="primary"
             className="btn primary"
             disabled={sbotBusy}
             onClick={async () => {
@@ -2564,8 +2565,8 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
             }}
           >
             {sbotBusy ? '上报中…' : '保存并上报'}
-          </button>
-          <button
+          </Button>
+          <Button
             className="btn"
             disabled={sbotBusy}
             onClick={async () => {
@@ -2582,7 +2583,7 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
             }}
           >
             立即上报
-          </button>
+          </Button>
           {sbotStatus?.lastReportAt ? (
             <span className="sub" style={{ margin: 0 }}>
               上次上报：{new Date(sbotStatus.lastReportAt).toLocaleString()}
@@ -2619,16 +2620,16 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
                   <b>{item.origin}</b>
                   <span className={`tls-mode-tag ${item.mode}`}>{item.mode === 'ca' ? '自定义 CA 证书' : '忽略证书校验（内网自签）'}</span>
                 </div>
-                <button className="btn" disabled={tlsBusy} onClick={() => void removeTlsException(item.id)} style={{ whiteSpace: 'nowrap' }}>
+                <Button className="btn" disabled={tlsBusy} onClick={() => void removeTlsException(item.id)} style={{ whiteSpace: 'nowrap' }}>
                   移除
-                </button>
+                </Button>
               </div>
             ))}
           </div>
         )}
         <div className="field" style={{ marginTop: 12 }}>
           <span>站点地址（HTTPS 服务源地址，例如 https://10.200.26.183:9443）</span>
-          <input
+          <Input
             className="input"
             value={tlsOriginInput}
             onChange={(e) => setTlsOriginInput(e.target.value)}
@@ -2637,15 +2638,21 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
         </div>
         <div className="field">
           <span>信任方式</span>
-          <select className="input" value={tlsModeInput} onChange={(e) => setTlsModeInput(e.target.value === 'ca' ? 'ca' : 'insecure')}>
-            <option value="insecure">忽略 HTTPS 证书校验（仅内网自签）</option>
-            <option value="ca">信任自定义 CA 证书（PEM）</option>
-          </select>
+          <Select
+            className="input"
+            style={{ width: '100%' }}
+            value={tlsModeInput}
+            options={[
+              { value: 'insecure', label: '忽略 HTTPS 证书校验（仅内网自签）' },
+              { value: 'ca', label: '信任自定义 CA 证书（PEM）' },
+            ]}
+            onChange={(value) => setTlsModeInput(value === 'ca' ? 'ca' : 'insecure')}
+          />
         </div>
         {tlsModeInput === 'ca' && (
           <div className="field">
             <span>CA 证书（PEM，以 -----BEGIN CERTIFICATE----- 开头）</span>
-            <textarea
+            <Input.TextArea
               className="input"
               rows={4}
               value={tlsCaInput}
@@ -2656,9 +2663,9 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
           </div>
         )}
         <div className="settings-actions" style={{ marginTop: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-          <button className="btn primary" disabled={tlsBusy} onClick={() => void addTlsException()} style={{ whiteSpace: 'nowrap' }}>
+          <Button type="primary" className="btn primary" disabled={tlsBusy} onClick={() => void addTlsException()} style={{ whiteSpace: 'nowrap' }}>
             {tlsBusy ? '处理中…' : '添加站点'}
-          </button>
+          </Button>
           <span className="sub" style={{ margin: 0 }}>
             添加/移除后执行引擎会自动重启以应用新的证书信任配置。Penpot 使用 https://10.200.26.183:9443 时，把该地址添加到上方列表即可。
           </span>
@@ -2679,7 +2686,7 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
         </div>
         <div className="field" style={{ marginTop: 12 }}>
           <span>JMeter 地址（jmeter.bat 完整路径或 JMETER_HOME 目录）</span>
-          <input
+          <Input
             className="input"
             value={jmeterPath}
             onChange={(e) => setJmeterPath(e.target.value)}
@@ -2688,7 +2695,7 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
         </div>
         <div className="field">
           <span>Java 路径（可选，JAVA_HOME；不填使用系统 Java）</span>
-          <input
+          <Input
             className="input"
             value={jmeterJavaHome}
             onChange={(e) => setJmeterJavaHome(e.target.value)}
@@ -2697,15 +2704,15 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
         </div>
         <div className="settings-actions" style={{ marginTop: 8, alignItems: 'center' }}>
           <label style={{ display: 'inline-flex', alignItems: 'center', gap: 8, fontSize: 12, color: 'var(--text-dim)', marginRight: 'auto', cursor: 'pointer' }}>
-            <span className={`sw ${jmeterEnabled ? 'on' : ''}`} onClick={() => setJmeterEnabled((v) => !v)} />
+            <Switch size="small" checked={jmeterEnabled} onChange={(checked) => setJmeterEnabled(checked)} />
             启用 JMeter MCP 工具
           </label>
-          <button className="btn" disabled={jmeterBusy} onClick={() => void checkJmeterNow()}>
+          <Button className="btn" disabled={jmeterBusy} onClick={() => void checkJmeterNow()}>
             {jmeterBusy ? '处理中…' : '检测 JMeter'}
-          </button>
-          <button className="btn primary" disabled={jmeterBusy} onClick={() => void saveJmeter()}>
+          </Button>
+          <Button type="primary" className="btn primary" disabled={jmeterBusy} onClick={() => void saveJmeter()}>
             保存
-          </button>
+          </Button>
         </div>
         {jmeterCheck && (
           <p className="sub" style={{ margin: '8px 0 0', color: jmeterCheck.ok ? 'var(--success, #3ddc97)' : 'var(--warn)' }}>
@@ -2727,10 +2734,7 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
               安装包已内置浏览器离线包（node + Playwright MCP + Chromium）。点「加载浏览器插件」解压到本机后，执行引擎会多出浏览器工具，智能体可以打开网页、点击、填表和截图；浏览器窗口会显示在执行引擎所在的电脑上。
             </p>
           </div>
-          <div
-            className={`sw ${browserEnabled ? 'on' : ''}`}
-            onClick={() => setBrowserEnabled((v) => !v)}
-          />
+          <Switch checked={browserEnabled} onChange={(checked) => setBrowserEnabled(checked)} />
         </div>
 
         <div className="browser-kit-row">
@@ -2738,13 +2742,13 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
             离线包：{browserKit?.kitReady ? '已解压' : browserKit?.zipReady ? '已内置，待加载' : '缺失'}
             {browserKit?.dir ? ` · ${browserKit.dir}` : ''}
           </span>
-          <button
+          <Button type="primary"
             className="btn primary"
             disabled={kitBusy || !!browserKitInstall?.running}
             onClick={() => void installKit()}
           >
             {kitBusy || browserKitInstall?.running ? '加载中…' : browserKit?.kitReady ? '重新解压' : '加载浏览器插件'}
-          </button>
+          </Button>
         </div>
         {browserKitInstall && (
           <div className="office-install">
@@ -2763,7 +2767,7 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
         )}
         <label className="field" style={{ marginTop: 12 }}>
           <span>浏览器插件目录（默认用内置解压目录，一般不用改）</span>
-          <input
+          <Input
             className="input"
             value={browserDir}
             onChange={(e) => setBrowserDir(e.target.value)}
@@ -2771,7 +2775,7 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
           />
         </label>
         <div className="settings-actions" style={{ marginTop: 8 }}>
-          <button
+          <Button
             className="btn"
             disabled={browserDetecting}
             onClick={async () => {
@@ -2787,8 +2791,8 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
             }}
           >
             {browserDetecting ? '检测中…' : '自动检测'}
-          </button>
-          <button
+          </Button>
+          <Button
             className="btn"
             onClick={async () => {
               const ok = await openBrowserDir();
@@ -2796,7 +2800,7 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
             }}
           >
             打开插件目录
-          </button>
+          </Button>
           {browserInfo && (
             <span className="sub" style={{ margin: 0 }}>
               {browserInfo.kitReady ? '离线包已就绪' : '未找到 node / MCP CLI'}
@@ -2810,7 +2814,7 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
         )}
         <label className="field">
           <span>浏览器位置（留空用离线包自带浏览器或系统 Edge）</span>
-          <input
+          <Input
             className="input"
             list="sbot-browser-paths"
             value={browserPath}
@@ -2825,7 +2829,7 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
         </label>
         <label className="field">
           <span>启动命令（留空自动使用离线包里的 node + MCP CLI）</span>
-          <input
+          <Input
             className="input"
             value={browserCmd}
             onChange={(e) => setBrowserCmd(e.target.value)}
@@ -2836,7 +2840,7 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
           安装包内置了浏览器离线包。点「加载浏览器插件」会解压到本机并执行 import.ps1（把 Playwright MCP 配置合并进本机 OpenCode 配置，不覆盖已有内容），然后自动打开上面的开关。目录里有 `node\node.exe` 和 `mcp\...\cli.js` 时优先用它们；浏览器位置留空时用离线包自带的 Chromium，填了就用指定的 Edge/Chrome。
         </p>
         <div className="settings-actions">
-          <button
+          <Button type="primary"
             className="btn primary"
             disabled={browserBusy}
             onClick={async () => {
@@ -2857,7 +2861,7 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
             }}
           >
             {browserBusy ? '保存中…' : '保存并重启引擎'}
-          </button>
+          </Button>
           <span className="sub" style={{ margin: 0 }}>保存会重启执行引擎，正在跑的任务会中断。</span>
         </div>
       </div>
@@ -2896,7 +2900,7 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
           </div>
         )}
         <div className="settings-actions">
-          <button
+          <Button type="primary"
             className="btn primary"
             disabled={officeBusy || !!officeInstall?.running}
             onClick={async () => {
@@ -2917,8 +2921,8 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
             }}
           >
             {officeBusy || officeInstall?.running ? '安装中…' : office?.enabled ? '重新安装' : '加载并安装'}
-          </button>
-          <button
+          </Button>
+          <Button
             className="btn"
             disabled={officeBusy || !office?.enabled}
             onClick={async () => {
@@ -2935,7 +2939,7 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
             }}
           >
             停用
-          </button>
+          </Button>
           <span className="sub" style={{ margin: 0 }}>首次安装会释放内置 Python 并建 venv，约 1–2 分钟；不做渲染。</span>
         </div>
       </div>
@@ -2966,7 +2970,7 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
                   const key = `${m.providerID}/${m.modelID}`;
                   const on = ocPicked.has(key);
                   return (
-                    <button
+                    <Button
                       key={key}
                       className={`kb-item ${on ? 'sel' : ''}`}
                       onClick={() => {
@@ -2985,15 +2989,15 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
                         <span className="kb-sub">{m.providerID} / {m.modelID}{m.limit ? ` · ${Math.round(m.limit / 1000)}k ctx` : ''}</span>
                       </span>
                       <span className="tick">{on ? '✓' : ''}</span>
-                    </button>
+                    </Button>
                   );
                 })}
               </div>
             </div>
             <div className="sheet-foot">
               <span className="foot-note">只显示目录里的模型；实际能否免费以执行引擎为准。</span>
-              <button className="btn" onClick={() => setOcModelsOpen(false)}>取消</button>
-              <button
+              <Button className="btn" onClick={() => setOcModelsOpen(false)}>取消</Button>
+              <Button type="primary"
                 className="btn primary"
                 disabled={ocPicked.size === 0}
                 onClick={async () => {
@@ -3004,7 +3008,7 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
                 }}
               >
                 添加 {ocPicked.size} 个
-              </button>
+              </Button>
             </div>
           </div>
         </div>
@@ -3024,7 +3028,7 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
                   const key = `${m.provider}/${m.model}`;
                   const on = importPicked.has(key);
                   return (
-                    <button
+                    <Button
                       key={key}
                       className={`kb-item ${on ? 'sel' : ''}`}
                       onClick={() => {
@@ -3040,14 +3044,14 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
                         <span className="kb-sub">{m.providerName} · {m.model} · {m.baseUrl || '未填 Base URL'}</span>
                       </span>
                       <span className="tick">{on ? '✓' : ''}</span>
-                    </button>
+                    </Button>
                   );
                 })}
               </div>
             </div>
             <div className="sheet-foot">
-              <button className="btn" onClick={() => setImportOpen(false)}>取消</button>
-              <button
+              <Button className="btn" onClick={() => setImportOpen(false)}>取消</Button>
+              <Button type="primary"
                 className="btn primary"
                 disabled={importPicked.size === 0}
                 onClick={async () => {
@@ -3057,7 +3061,7 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
                 }}
               >
                 导入 {importPicked.size} 个
-              </button>
+              </Button>
             </div>
           </div>
         </div>
@@ -3070,11 +3074,16 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
             <div className="sheet-body">
               <label className="field">
                 <span>大模型厂商</span>
-                <select
+                <Select
                   className="input"
+                  style={{ width: '100%' }}
                   value={form.provider ?? 'custom'}
-                  onChange={(e) => {
-                    const preset = PROVIDER_PRESETS.find((p) => p.id === e.target.value);
+                  options={[
+                    ...PROVIDER_PRESETS.map((p) => ({ value: p.id, label: p.name })),
+                    { value: 'custom', label: '自定义' },
+                  ]}
+                  onChange={(provider) => {
+                    const preset = PROVIDER_PRESETS.find((p) => p.id === provider);
                     setForm((f) => {
                       if (!f) return f;
                       if (!preset) {
@@ -3094,38 +3103,41 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
                       };
                     });
                   }}
-                >
-                  {PROVIDER_PRESETS.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
-                  <option value="custom">自定义</option>
-                </select>
+                />
               </label>
               <div className="two">
-                <label className="field"><span>显示名称 *</span><input className="input" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder="DeepSeek Chat" /></label>
+                <label className="field"><span>显示名称 *</span><Input className="input" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder="DeepSeek Chat" /></label>
                 <div className="field">
                   <span>模型 ID *</span>
                   <div className="model-id-picker">
                     {modelIdOptions ? (
-                      <select className="input" value={form.model} onChange={(e) => setForm({ ...form, model: e.target.value })}>
-                        <option value="">请选择模型（{modelIdOptions.length} 个）</option>
-                        {modelIdOptions.map((id) => <option key={id} value={id}>{id}</option>)}
-                      </select>
+                      <Select
+                        className="input"
+                        style={{ flex: 1, minWidth: 0 }}
+                        value={form.model}
+                        options={[
+                          { value: '', label: `请选择模型（${modelIdOptions.length} 个）` },
+                          ...modelIdOptions.map((id) => ({ value: id, label: id })),
+                        ]}
+                        onChange={(id) => setForm({ ...form, model: String(id ?? '') })}
+                      />
                     ) : (
-                      <input className="input" value={form.model} onChange={(e) => setForm({ ...form, model: e.target.value })} placeholder="deepseek-chat" />
+                      <Input className="input" value={form.model} onChange={(e) => setForm({ ...form, model: e.target.value })} placeholder="deepseek-chat" />
                     )}
-                    <button className="btn" type="button" disabled={modelIdBusy} onClick={() => void fetchModelIdList()} title="用 Key 拉取该厂商的模型列表">
+                    <Button className="btn" disabled={modelIdBusy} onClick={() => void fetchModelIdList()} title="用 Key 拉取该厂商的模型列表">
                       {modelIdBusy ? '获取中' : '获取'}
-                    </button>
+                    </Button>
                   </div>
                 </div>
               </div>
-              <label className="field"><span>Base URL *</span><input className="input" value={form.baseUrl} onChange={(e) => setForm({ ...form, baseUrl: e.target.value })} placeholder="https://api.deepseek.com/v1" /></label>
-              <label className="field"><span>API Key {form.id && <em className="hint">留空不修改</em>}</span><input className="input" type="password" value={form.apiKey} onChange={(e) => setForm({ ...form, apiKey: e.target.value })} placeholder="sk-..." /></label>
-              <div className="form-row"><div><div className="k">支持 function calling{form.canTools === false ? <em className="hint">该厂商不支持</em> : null}</div></div><div className={`sw ${form.tools ? 'on' : ''} ${form.canTools === false ? 'locked' : ''}`} onClick={() => { if (form.canTools !== false) setForm({ ...form, tools: !form.tools }); }} /></div>
-              <div className="form-row"><div><div className="k">支持流式输出{form.canStream === false ? <em className="hint">该厂商不支持</em> : null}</div></div><div className={`sw ${form.stream ? 'on' : ''} ${form.canStream === false ? 'locked' : ''}`} onClick={() => { if (form.canStream !== false) setForm({ ...form, stream: !form.stream }); }} /></div>
+              <label className="field"><span>Base URL *</span><Input className="input" value={form.baseUrl} onChange={(e) => setForm({ ...form, baseUrl: e.target.value })} placeholder="https://api.deepseek.com/v1" /></label>
+              <label className="field"><span>API Key {form.id && <em className="hint">留空不修改</em>}</span><Input.Password className="input" value={form.apiKey} onChange={(e) => setForm({ ...form, apiKey: e.target.value })} placeholder="sk-..." /></label>
+              <div className="form-row"><div><div className="k">支持 function calling{form.canTools === false ? <em className="hint">该厂商不支持</em> : null}</div></div><Switch size="small" checked={form.tools} disabled={form.canTools === false} onChange={(checked) => setForm({ ...form, tools: checked })} /></div>
+              <div className="form-row"><div><div className="k">支持流式输出{form.canStream === false ? <em className="hint">该厂商不支持</em> : null}</div></div><Switch size="small" checked={form.stream} disabled={form.canStream === false} onChange={(checked) => setForm({ ...form, stream: checked })} /></div>
             </div>
             <div className="sheet-foot">
-              <button className="btn" onClick={() => setForm(null)}>取消</button>
-              <button className="btn primary" disabled={busy} onClick={() => void saveModel()}>保存</button>
+              <Button className="btn" onClick={() => setForm(null)}>取消</Button>
+              <Button type="primary" className="btn primary" disabled={busy} onClick={() => void saveModel()}>保存</Button>
             </div>
           </div>
         </div>
@@ -3140,16 +3152,16 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
             </div>
             <div className="sheet-body">
               <div className="kb-create-row">
-                <input
+                <Input
                   className="input"
                   value={newKbName}
                   onChange={(e) => setNewKbName(e.target.value)}
                   onKeyDown={(e) => { if (e.key === 'Enter') void createKb(); }}
                   placeholder="新建知识库名称"
                 />
-                <button className="btn primary" disabled={!newKbName.trim() || kbCreateBusy} onClick={() => void createKb()}>
+                <Button type="primary" className="btn primary" disabled={!newKbName.trim() || kbCreateBusy} onClick={() => void createKb()}>
                   {kbCreateBusy ? '新建中…' : '新建'}
-                </button>
+                </Button>
               </div>
 
               <div className="kb-list" style={{ marginTop: 12 }}>
@@ -3182,27 +3194,27 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
                       <span className="kb-name">{k.name}</span>
                       <span className="kb-sub">{k.description || '—'} · {k.documentCount} 文档 · {k.chunkCount} chunks</span>
                     </span>
-                    <button
+                    <Button
                       className="btn"
                       style={{ padding: '2px 8px', marginRight: 8 }}
                       onClick={(e) => { e.stopPropagation(); void openDocs(k); }}
                     >
                       文件
-                    </button>
-                    <button
+                    </Button>
+                    <Button danger
                       className="btn danger"
                       style={{ padding: '2px 8px', marginRight: 8 }}
                       onClick={(e) => { e.stopPropagation(); confirmDeleteKb(k); }}
                     >
                       删除
-                    </button>
+                    </Button>
                     <span className="tick">{k.enabled ? '✓' : ''}</span>
                   </div>
                 ))}
               </div>
             </div>
             <div className="sheet-foot">
-              <button className="btn primary" onClick={() => setKbManageOpen(false)}>完成</button>
+              <Button type="primary" className="btn primary" onClick={() => setKbManageOpen(false)}>完成</Button>
             </div>
           </div>
         </div>
@@ -3224,12 +3236,12 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
                   style={{ display: 'none' }}
                   onChange={(e) => void uploadDocs(e.target.files)}
                 />
-                <button className="btn primary" disabled={docBusy} onClick={() => docFileRef.current?.click()}>
+                <Button type="primary" className="btn primary" disabled={docBusy} onClick={() => docFileRef.current?.click()}>
                   {docBusy ? '处理中…' : '上传文件'}
-                </button>
-                <button className="btn" disabled={docsBusy} onClick={() => void refreshDocs(docKb.id)}>
+                </Button>
+                <Button className="btn" disabled={docsBusy} onClick={() => void refreshDocs(docKb.id)}>
                   {docsBusy ? '读取中…' : '刷新'}
-                </button>
+                </Button>
                 <span className="sub" style={{ margin: 0 }}>{docs.length} 个文件</span>
               </div>
 
@@ -3271,7 +3283,7 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
                             {d.status === 3 ? ' · 点击查看分块' : ''}
                           </div>
                         </div>
-                        <button
+                        <Button
                           className="btn"
                           disabled={docBusy}
                           onClick={(e) => {
@@ -3280,7 +3292,7 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
                           }}
                         >
                           删除
-                        </button>
+                        </Button>
                       </div>
                     );
                   })}
@@ -3288,7 +3300,7 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
               )}
             </div>
             <div className="sheet-foot">
-              <button className="btn" onClick={() => setDocKb(null)}>关闭</button>
+              <Button className="btn" onClick={() => setDocKb(null)}>关闭</Button>
             </div>
           </div>
         </div>
@@ -3311,9 +3323,9 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
             </div>
             <div className="sheet-body">
               <div className="settings-actions">
-                <button className="btn" disabled={chunksBusy} onClick={() => void refreshChunks(chunkDoc.id)}>
+                <Button className="btn" disabled={chunksBusy} onClick={() => void refreshChunks(chunkDoc.id)}>
                   {chunksBusy ? '读取中…' : '刷新'}
-                </button>
+                </Button>
               </div>
 
               {chunks.length === 0 ? (
@@ -3329,30 +3341,30 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
                           {c.keywords.length ? ` · ${c.keywords.join('，')}` : ''}
                           {c.available ? '' : ' · 已禁用'}
                         </span>
-                        <button className="btn" style={{ marginLeft: 'auto' }} onClick={() => startEditChunk(c)}>
+                        <Button className="btn" style={{ marginLeft: 'auto' }} onClick={() => startEditChunk(c)}>
                           {editingChunk?.id === c.id ? '编辑中' : '编辑'}
-                        </button>
+                        </Button>
                       </div>
                       {editingChunk?.id === c.id ? (
                         <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                          <textarea
+                          <Input.TextArea
                             className="input"
                             rows={8}
                             value={editContent}
                             onChange={(e) => setEditContent(e.target.value)}
                             style={{ resize: 'vertical' }}
                           />
-                          <input
+                          <Input
                             className="input"
                             value={editKeywords}
                             onChange={(e) => setEditKeywords(e.target.value)}
                             placeholder="关键词（逗号分隔，可留空）"
                           />
                           <div className="settings-actions" style={{ marginTop: 0 }}>
-                            <button className="btn primary" disabled={chunkBusy} onClick={() => void saveChunk()}>
+                            <Button type="primary" className="btn primary" disabled={chunkBusy} onClick={() => void saveChunk()}>
                               {chunkBusy ? '保存中…' : '保存'}
-                            </button>
-                            <button className="btn" disabled={chunkBusy} onClick={() => setEditingChunk(null)}>取消</button>
+                            </Button>
+                            <Button className="btn" disabled={chunkBusy} onClick={() => setEditingChunk(null)}>取消</Button>
                           </div>
                         </div>
                       ) : (
@@ -3366,11 +3378,12 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
               )}
             </div>
             <div className="sheet-foot">
-              <button className="btn" onClick={() => { setChunkDoc(null); setEditingChunk(null); }}>返回文件</button>
+              <Button className="btn" onClick={() => { setChunkDoc(null); setEditingChunk(null); }}>返回文件</Button>
             </div>
           </div>
         </div>
       )}
     </div>
+    </AntdThemeProvider>
   );
 }
