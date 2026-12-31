@@ -1,5 +1,6 @@
 import type { Agent, Conversation, ModelInfo } from '@sbot/shared';
 import { getModel, listModels } from './repo.js';
+import { normalizeAgentTools } from './agentSchema.js';
 
 /**
  * 模型路由：
@@ -105,7 +106,8 @@ function pickModelForRaw(agent: Agent, conv: Conversation | null, text: string):
 
   const wantsCode = CODE_HINTS.test(text);
   const longText = text.length > 2500 || /(全文|整篇|整份|长文|文档|规范)/.test(text);
-  const needsTools = agent.tools?.shell === true || agent.tools?.read === true;
+  const agentTools = normalizeAgentTools(agent.tools);
+  const needsTools = agentTools.shell || agentTools.read;
 
   const scored = models
     .filter((m) => !isCooling(m.id))

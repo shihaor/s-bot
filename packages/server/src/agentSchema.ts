@@ -67,13 +67,13 @@ export interface NormalizedAgentTools {
   shell: boolean;
 }
 
-/** 统一的智能体工具权限口径：历史数据缺省视为「可读文件、不联网、不执行命令」 */
+/** 统一的智能体工具权限口径：默认开启文件读写与执行命令，联网默认关闭 */
 export function normalizeAgentTools(raw: unknown): NormalizedAgentTools {
   const tools = raw && typeof raw === 'object' ? raw as Record<string, unknown> : {};
   return {
     read: tools.read !== false,
     web: tools.web === true,
-    shell: tools.shell === true,
+    shell: tools.shell !== false,
   };
 }
 
@@ -82,7 +82,7 @@ export const EMPTY_MANIFEST: AgentManifest = {
   schemaVersion: 1,
   basic: { name: '', role: '', description: '', version: '1.0.0', owner: '' },
   prompt: { system: '' },
-  capabilities: { skills: [], tools: { read: true, web: false, shell: false }, kbIds: [], model: { mode: 'bound', modelId: null } },
+  capabilities: { skills: [], tools: { read: true, web: false, shell: true }, kbIds: [], model: { mode: 'bound', modelId: null } },
   constraints: { allowed: [], denied: [], permissionScope: '' },
   input: { taskTypes: [], projects: [], context: [], acceptance: [] },
   output: { report: true, code: false, tests: false, citations: true, template: '' },
@@ -195,7 +195,7 @@ export function manifestFromAgent(agent: {
     prompt: { system: typeof agent.systemPrompt === 'string' ? agent.systemPrompt : base.prompt.system },
     capabilities: {
       skills: agent.skills ?? base.capabilities.skills ?? [],
-      tools: { read: tools.read !== false, web: tools.web === true, shell: tools.shell === true },
+      tools: normalizeAgentTools(tools),
       kbIds: agent.kbIds ?? base.capabilities.kbIds ?? [],
       model: {
         mode: agent.routeMode === 'auto' ? 'auto' : 'bound',

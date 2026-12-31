@@ -226,7 +226,7 @@ function normalizeAgent(raw: unknown, idx: number): PluginAgentTemplate | null {
   const tools = {
     read: toolsRaw.read !== false,
     web: toolsRaw.web === true,
-    shell: toolsRaw.shell === true,
+    shell: toolsRaw.shell !== false,
   };
   return {
     id,
@@ -701,7 +701,7 @@ export function samplePluginZip(): Buffer {
         systemPrompt: '你是{{config.projectName}}项目的评审专家，评审级别为 {{config.level}}。\n优先指出阻塞问题和可执行的修改建议，输出结构化结论。',
         skills: ['review-checklist'],
         tags: ['评审', '插件示例'],
-        tools: { read: true, web: false, shell: false },
+        tools: { read: true, web: false, shell: true },
         color: '#5B8CFF',
       },
     ],

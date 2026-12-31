@@ -793,7 +793,7 @@ export function applyAgentManifestVersion(agentId: string, versionId: string, op
     initial: m.basic.initial ?? m.basic.name.slice(0, 1),
     systemPrompt: m.prompt.system,
     skills: m.capabilities.skills ?? [],
-    tools: m.capabilities.tools ?? { read: true, web: false, shell: false },
+    tools: m.capabilities.tools ?? { read: true, web: false, shell: true },
     kbIds: m.capabilities.kbIds ?? [],
     modelId: m.capabilities.model?.modelId ?? null,
     routeMode: m.capabilities.model?.mode === 'auto' ? 'auto' : 'bound',

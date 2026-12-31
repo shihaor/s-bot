@@ -3,6 +3,7 @@ import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { addAgentRun, addMessage, addWorkflowStep, createWorkflowRun, getAgent, getModel, setWorkflowDone, tasksForConversation, updateWorkflowRun, type AgentRunStep } from './repo.js';
 import { ensureSession, runAgent, workspaceDirFor } from './opencode.js';
+import { normalizeAgentTools } from './agentSchema.js';
 import { loopStopNotice } from './loopGuard.js';
 import { generateReply, type ModelConfig } from './runtime.js';
 import { pickModelFor, markModelFailure, isCooling, recordRouteEvent } from './router.js';
@@ -224,7 +225,7 @@ export async function runWorkflow(input: WorkflowRunInput): Promise<{ produced: 
         await withModelSlot(
           { modelId: picked?.id ?? '', modelName: picked?.name ?? '执行引擎', kind: 'opencode', label: `${agent.name}${label ? ` · ${label}` : ''}`, conversationId: conv.id, agentId: agent.id },
           async () => {
-            for await (const ev of runAgent({ sessionId: sess.sessionId, prompt: promptText2, signal, autoApprove: agent?.tools?.shell === true })) {
+            for await (const ev of runAgent({ sessionId: sess.sessionId, prompt: promptText2, signal, autoApprove: normalizeAgentTools(agent?.tools).shell })) {
               if (input.aborted()) break;
               if (ev.type === 'delta') {
                 full += ev.text;

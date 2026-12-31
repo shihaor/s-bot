@@ -3365,7 +3365,7 @@ export default function App() {
         systemPrompt: draft.systemPrompt ?? '',
         modelId: null,
         visibility: 'team',
-        tools: { read: true, web: true, shell: false },
+        tools: { read: true, web: false, shell: true },
         kbIds: [],
         group: draft.group,
         tags: draft.tags ?? [],
@@ -5742,7 +5742,7 @@ export default function App() {
       systemPrompt: draft.systemPrompt.trim() || `你是${name}，${role}。${description}`,
       modelId: null,
       visibility: 'team',
-      tools: { read: true, web: false, shell: false },
+      tools: { read: true, web: false, shell: true },
       kbIds: [],
     });
     setAgents((prev) => (prev.some((a) => a.id === agent.id) ? prev : [...prev, agent]));

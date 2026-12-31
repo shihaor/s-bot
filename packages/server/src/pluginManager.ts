@@ -115,7 +115,7 @@ function syncPluginAgents(record: InstalledPluginRecord): void {
     const systemPrompt = renderPluginTemplate(tpl.systemPrompt, record, config);
     const color = tpl.color || '#5B8CFF';
     const initial = tpl.initial || tpl.name.slice(0, 1);
-    const tools = tpl.tools ?? { read: true, web: false, shell: false };
+    const tools = tpl.tools ?? { read: true, web: false, shell: true };
     if (existing) {
       updateAgent(existing.id, {
         name: tpl.name,

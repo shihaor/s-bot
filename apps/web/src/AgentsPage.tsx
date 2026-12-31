@@ -56,7 +56,7 @@ const EMPTY: FormState = {
   modelId: null,
   routeMode: 'bound',
   visibility: 'team',
-  tools: { read: true, web: false, shell: false },
+  tools: { read: true, web: false, shell: true },
   kbIds: [],
   group: '',
   shared: false,
@@ -329,7 +329,7 @@ export default function AgentsPage({ agents, models, kbs, userId, onOpen, onCrea
       modelId: null,
       routeMode: 'bound',
       visibility: 'team' as const,
-      tools: { read: true, web: false, shell: false },
+      tools: { read: true, web: false, shell: true },
       kbIds: [],
       group: d.group ?? '',
       tags: d.tags ?? [],
@@ -350,7 +350,7 @@ export default function AgentsPage({ agents, models, kbs, userId, onOpen, onCrea
       modelId: a.modelId,
       routeMode: a.routeMode ?? 'bound',
       visibility: a.visibility,
-      tools: { read: a.tools?.read !== false, web: a.tools?.web === true, shell: a.tools?.shell === true },
+      tools: { read: a.tools?.read !== false, web: a.tools?.web === true, shell: a.tools?.shell !== false },
       kbIds: a.kbIds ?? [],
       group: a.group ?? '',
       tags: a.tags ?? [],
@@ -451,7 +451,7 @@ export default function AgentsPage({ agents, models, kbs, userId, onOpen, onCrea
       const toolsObj = a.tools && typeof a.tools === 'object' && !Array.isArray(a.tools) ? a.tools as Record<string, unknown> : null;
       const toolRead = toolsObj ? toolsObj.read !== false : toolsArr.length ? toolsArr.includes('read') : true;
       const toolWeb = toolsObj ? toolsObj.web === true : toolsArr.includes('web');
-      const toolShell = toolsObj ? toolsObj.shell === true : toolsArr.includes('shell');
+      const toolShell = toolsObj ? toolsObj.shell !== false : toolsArr.length ? toolsArr.includes('shell') : true;
       const modelId = typeof a.modelId === 'string' && models.some((m) => m.id === a.modelId) ? a.modelId : null;
       const color = typeof a.color === 'string' && COLORS.includes(a.color) ? a.color : COLORS[0]!;
       const ok = await onCreate({
