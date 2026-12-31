@@ -2728,10 +2728,10 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
         </p>
       </div>
 
-      <div className="set-card" data-tour="settings-browser">
+      <div className="set-card settings-browser-card" data-tour="settings-browser">
         <div className="card-head">
           <div>
-            <h3>浏览器操作（实验）</h3>
+            <h3>浏览器操作</h3>
             <p className="sub" style={{ marginBottom: 0 }}>
               安装包已内置浏览器离线包（node + Playwright MCP + Chromium）。点「加载浏览器插件」解压到本机后，执行引擎会多出浏览器工具，智能体可以打开网页、点击、填表和截图；浏览器窗口会显示在执行引擎所在的电脑上。
             </p>
