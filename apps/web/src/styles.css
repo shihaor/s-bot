@@ -5132,6 +5132,8 @@ html { transition: background-color 0.16s ease, color 0.16s ease; }
   display: flex; align-items: center; justify-content: space-between; gap: 12px;
   padding: 10px 12px !important; border: 1px solid var(--border-soft); border-radius: 10px; background: var(--bg-soft);
 }
+.hp-duty-task.clickable { cursor: pointer; transition: border-color 0.15s, background-color 0.15s; }
+.hp-duty-task.clickable:hover { border-color: rgba(91, 140, 255, 0.45); background: var(--bg-hover); }
 .hp-duty-task-main { display: flex; align-items: center; gap: 8px; min-width: 0; flex: 1; }
 .hp-duty-task-main b { font-size: 12px; font-weight: 600; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .hp-duty-task-agent { font-size: 10.5px; color: var(--text-faint); white-space: nowrap; flex: 0 0 auto; }

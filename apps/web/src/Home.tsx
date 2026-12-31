@@ -2673,7 +2673,8 @@ export default function Home({
                     tag: '进行中',
                     color: 'blue',
                     title: t.title,
-                    meta: t.assigneeId ? (agentById.get(t.assigneeId)?.name ?? '智能体') : '智能体',
+                    meta: t.assigneeId ? (agentById.get(t.assigneeId)?.name ?? '智能体') : '未指派',
+                    agentId: t.assigneeId ?? null,
                     cls: '',
                   })),
                   ...awaitingTasks.map((t) => ({
@@ -2681,7 +2682,8 @@ export default function Home({
                     tag: '待确认',
                     color: 'orange',
                     title: t.title,
-                    meta: t.assigneeId ? (agentById.get(t.assigneeId)?.name ?? '智能体') : '智能体',
+                    meta: t.assigneeId ? (agentById.get(t.assigneeId)?.name ?? '智能体') : '未指派',
+                    agentId: t.assigneeId ?? null,
                     cls: '',
                   })),
                   ...(stuckTask ? [{
@@ -2689,13 +2691,31 @@ export default function Home({
                     tag: '卡住',
                     color: 'red',
                     title: stuckTask.title,
-                    meta: '已超过 30 分钟无进展',
+                    meta: stuckTask.assigneeId ? (agentById.get(stuckTask.assigneeId)?.name ?? '智能体') : '已超过 30 分钟无进展',
+                    agentId: stuckTask.assigneeId ?? null,
                     cls: 'stuck',
                   }] : []),
                 ]}
                 locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="当前没有运行中的智能体任务" /> }}
                 renderItem={(item) => (
-                  <List.Item key={item.key} className={`hp-duty-task${item.cls ? ` ${item.cls}` : ''}`}>
+                  <List.Item
+                    key={item.key}
+                    className={`hp-duty-task${item.cls ? ` ${item.cls}` : ''}${item.agentId ? ' clickable' : ''}`}
+                    title={item.agentId ? `点击打开智能体「${item.meta}」` : undefined}
+                    role={item.agentId ? 'button' : undefined}
+                    tabIndex={item.agentId ? 0 : undefined}
+                    onClick={() => {
+                      if (!item.agentId) return;
+                      setDutyOpen(false);
+                      onOpenAgent(item.agentId);
+                    }}
+                    onKeyDown={(e) => {
+                      if (!item.agentId || (e.key !== 'Enter' && e.key !== ' ')) return;
+                      e.preventDefault();
+                      setDutyOpen(false);
+                      onOpenAgent(item.agentId);
+                    }}
+                  >
                     <div className="hp-duty-task-main">
                       <Tag color={item.color}>{item.tag}</Tag>
                       <b title={item.title}>{item.title}</b>
