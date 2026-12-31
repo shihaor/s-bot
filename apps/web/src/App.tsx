@@ -1,5 +1,9 @@
-﻿import { lazy, memo, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+﻿import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { Agent, ChatIntro, Conversation, GroupWorkflow, Member, Message, ModelInfo, Task } from '@sbot/shared';
+import { Alert, Badge, Button, Checkbox, Empty, Flex, Input, List, Menu, Modal, Popover, Segmented, Select, Tag, Tooltip, Typography } from 'antd';
+import { Bubble, CodeHighlighter, FileCard, Folder, Prompts, Sender, ThoughtChain, type FolderTreeData } from '@ant-design/x';
+import { ArrowUpOutlined, AudioMutedOutlined, CheckCircleOutlined, ClockCircleOutlined, CloseCircleOutlined, CodeOutlined, CompressOutlined, ExpandOutlined, ExportOutlined, LoadingOutlined, MenuOutlined, PaperClipOutlined, PlusOutlined, RightOutlined, SearchOutlined, SettingOutlined, SmileOutlined, StopOutlined, SyncOutlined } from '@ant-design/icons';
+import AntdThemeProvider from './AntdThemeProvider';
 import confetti from 'canvas-confetti';
 import {
   addHumanMember,
@@ -28,6 +32,7 @@ import {
   exportConversation as exportConversationApi,
   fetchAgents,
   fetchConversations,
+  createAgentClones,
   fetchHumans,
   fetchMessageStatus,
   fetchGitStatus,
@@ -55,6 +60,7 @@ import {
   pollMattermostSso,
   startMattermostSso,
   fetchLiveRun,
+  stopConversationRun,
   fetchModels,
   fetchKbDatasets,
   fetchGroupWorkflow,
@@ -108,6 +114,7 @@ import {
 } from './api';
 import { droppedPath, hasFileDrag, hasMemberDrag, isDirectoryDrag, readFileDrag, readMemberDrag, setFileDrag, setMemberDrag, type MemberPayload } from './drag';
 import { matchCopied } from './clip';
+import { LogoLoading } from './LogoLoading';
 import Home, { type ChainAgentDraft, type ChainPendingHandoff, type ChainPendingUserWait, type HomeAttachmentPart, type HomeChainStepView, type HomeChainView, type HomeCompanionMessage, type HomeSession } from './Home';
 import { getThemeMode, onThemeChange, setThemeMode, type ThemeMode } from './theme';
 import Intro from './Intro';
@@ -338,6 +345,29 @@ function reorderRail(order: RailItemId[], dragId: RailItemId, targetId: RailItem
   next.splice(after ? idx + 1 : idx, 0, dragId);
   return next;
 }
+
+/** 根据鼠标 Y 坐标计算菜单拖拽的目标位置（排除正在拖动的菜单项） */
+function railDropTargetFromY(container: HTMLElement, dragId: RailItemId | null, clientY: number): { id: RailItemId; after: boolean } | null {
+  const handles = Array.from(container.querySelectorAll<HTMLElement>('.rail-drag-handle[data-rail-id]'))
+    .filter((el) => el.dataset.railId !== dragId);
+  if (!handles.length) return null;
+  let target: HTMLElement | null = null;
+  let after = false;
+  for (const handle of handles) {
+    const item = handle.closest('.ant-menu-item') as HTMLElement | null;
+    if (!item) continue;
+    const box = item.getBoundingClientRect();
+    if (clientY < box.top + box.height / 2) {
+      target = handle;
+      after = false;
+      break;
+    }
+    target = handle;
+    after = true;
+  }
+  if (!target) return null;
+  return { id: target.dataset.railId as RailItemId, after };
+}
 import SettingsPage from './SettingsPage';
 import PluginMarketPage from './PluginMarketPage';
 import WorkflowEditor from './WorkflowEditor';
@@ -347,7 +377,8 @@ import ServersPage from './ServersPage';
 import NetworkPage from './NetworkPage';
 import CloudPage from './CloudPage';
 import ChatTasksDialog from './ChatTasksDialog';
-import { Markdown } from './markdown';
+import { Markdown, StreamingMarkdown } from './markdown';
+import { StatusPet, type PetState } from './StatusPet';
 import { ColleagueSearchDialog, MattermostInviteDialog } from './Colleagues';
 import { MattermostForwardDialog } from './MattermostForward';
 import { GroupInviteDialog } from './GroupInviteDialog';
@@ -452,6 +483,113 @@ function matchQuery(c: Conversation, q: string) {
   );
 }
 
+/** 消息列表时间：今天显示 HH:mm，昨天显示“昨天”，同年显示 M/D，跨年显示 Y/M/D */
+function fmtSidebarTime(ts: number): string {
+  const d = new Date(ts);
+  const now = new Date();
+  const sameDay = (a: Date, b: Date) => a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
+  if (sameDay(d, now)) return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  const yesterday = new Date(now);
+  yesterday.setDate(now.getDate() - 1);
+  if (sameDay(d, yesterday)) return '昨天';
+  if (d.getFullYear() === now.getFullYear()) return `${d.getMonth() + 1}/${d.getDate()}`;
+  return `${d.getFullYear()}/${d.getMonth() + 1}/${d.getDate()}`;
+}
+
+/** 清洗消息摘要：去掉 Markdown 标记、代码块和换行，避免列表预览脏乱 */
+function cleanSidebarPreview(text: string): string {
+  return String(text ?? '')
+    .replace(/```[\s\S]*?```/g, ' [代码] ')
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, ' [图片] ')
+    .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
+    .replace(/[`*_~>#]+/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function sidebarPreview(c: Conversation, opts: { isGroup?: boolean; running?: boolean; fallback?: string } = {}): string {
+  const body = c.lastMessage ? cleanSidebarPreview(c.lastMessage.text) : '';
+  let text = opts.fallback ?? '';
+  if (c.lastMessage) {
+    if (opts.isGroup) text = body ? `${c.lastMessage.authorName}：${body}` : (opts.fallback ?? '');
+    else text = body || (opts.fallback ?? '');
+  }
+  if (opts.running) return text ? `正在执行 · ${text}` : '正在执行…';
+  return text;
+}
+
+function highlightText(text: string, query: string): ReactNode {
+  const q = query.trim();
+  if (!q || !text) return text;
+  const lower = text.toLowerCase();
+  const needle = q.toLowerCase();
+  const parts: ReactNode[] = [];
+  let pos = 0;
+  let key = 0;
+  while (pos < text.length) {
+    const idx = lower.indexOf(needle, pos);
+    if (idx < 0) {
+      parts.push(text.slice(pos));
+      break;
+    }
+    if (idx > pos) parts.push(text.slice(pos, idx));
+    parts.push(<mark key={`hl-${key++}`}>{text.slice(idx, idx + q.length)}</mark>);
+    pos = idx + q.length;
+  }
+  return parts.length ? <>{parts}</> : text;
+}
+
+function convKeyActivate(e: React.KeyboardEvent, action: () => void) {
+  if (e.key === 'Enter' || e.key === ' ') {
+    e.preventDefault();
+    action();
+  }
+}
+
+function SideSectionHead({
+  label,
+  count,
+  unreadCount,
+  runningCount,
+  open,
+  onToggle,
+  extra,
+}: {
+  label: string;
+  count?: number;
+  unreadCount: number;
+  runningCount: number;
+  open: boolean;
+  onToggle: () => void;
+  extra?: string;
+}) {
+  return (
+    <button
+      type="button"
+      className={`sec sec-toggle ${open ? 'open' : ''}`}
+      aria-expanded={open}
+      title={open ? `收起${label}` : `展开${label}`}
+      onClick={onToggle}
+    >
+      <span className="sec-left">
+        <i className="sec-caret">▸</i>
+        {label}
+        {typeof count === 'number' && <span className="sec-count">{count}</span>}
+        {extra && <span className="sec-extra">{extra}</span>}
+      </span>
+      <span className="sec-right">
+        {runningCount > 0 && (
+          <span className="side-running-count" title={`${runningCount} 个会话正在执行`}>
+            <SyncOutlined spin />
+            {runningCount}
+          </span>
+        )}
+        {unreadCount > 0 && <Badge count={unreadCount} size="small" overflowCount={99} className="side-unread-badge" />}
+      </span>
+    </button>
+  );
+}
+
 const TOOL_LABELS: Record<string, string> = {
   read: '读取',
   write: '写入',
@@ -548,12 +686,121 @@ function FileToolChip({ tool }: { tool: ToolChip }) {
   );
 }
 
+function FileToolActions({ tool }: { tool: ToolChip }) {
+  const [preview, setPreview] = useState<{ name: string; path: string; content?: string; truncated?: boolean; binary?: boolean } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const file = tool.file!;
+
+  async function doPreview() {
+    setBusy(true);
+    setError('');
+    try {
+      setPreview(await previewFile(file));
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function doReveal() {
+    setError('');
+    try {
+      await revealFile(file);
+    } catch (e) {
+      setError(String(e));
+    }
+  }
+
+  return (
+    <>
+      <div className="tool-chain-file-actions">
+        <Button size="small" loading={busy} onClick={() => void doPreview()}>预览</Button>
+        <Button size="small" onClick={() => void doReveal()}>打开目录</Button>
+      </div>
+      {error && <span className="tool-error">{error}</span>}
+      {preview && (
+        <Modal
+          open
+          width={760}
+          title={preview.name}
+          onCancel={() => setPreview(null)}
+          footer={[
+            <Button key="reveal" onClick={() => void doReveal()}>打开所在目录</Button>,
+            <Button key="close" type="primary" onClick={() => setPreview(null)}>关闭</Button>,
+          ]}
+        >
+          <div className="tool-file-preview-path">{preview.path}</div>
+          {preview.binary
+            ? <div className="perm-hint">二进制文件，无法预览内容。</div>
+            : <pre className="file-preview">{preview.content}{preview.truncated ? '\n\n…（内容已截断）' : ''}</pre>}
+        </Modal>
+      )}
+    </>
+  );
+}
+
+const TOOL_CODE_STYLE: Record<string, React.CSSProperties> = {
+  'code[class*="language-"]': {
+    color: 'var(--text)', background: 'transparent', textShadow: 'none',
+    fontFamily: 'ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", monospace',
+    fontSize: '10.5px', lineHeight: '1.55', whiteSpace: 'pre', direction: 'ltr', textAlign: 'left',
+  },
+  'pre[class*="language-"]': {
+    color: 'var(--text)', background: 'transparent', textShadow: 'none',
+    fontFamily: 'ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", monospace',
+    fontSize: '10.5px', lineHeight: '1.55', whiteSpace: 'pre', direction: 'ltr', textAlign: 'left',
+    margin: 0, padding: 0, overflow: 'auto',
+  },
+  comment: { color: 'var(--code-comment)', fontStyle: 'italic' },
+  prolog: { color: 'var(--code-comment)' },
+  doctype: { color: 'var(--code-comment)' },
+  cdata: { color: 'var(--code-comment)' },
+  punctuation: { color: 'var(--code-punct)' },
+  namespace: { opacity: 0.72 },
+  property: { color: 'var(--code-keyword)' },
+  tag: { color: 'var(--code-keyword)' },
+  boolean: { color: 'var(--code-number)' },
+  number: { color: 'var(--code-number)' },
+  constant: { color: 'var(--code-number)' },
+  symbol: { color: 'var(--code-number)' },
+  deleted: { color: 'var(--code-deleted)' },
+  selector: { color: 'var(--code-string)' },
+  'attr-name': { color: 'var(--code-keyword)' },
+  string: { color: 'var(--code-string)' },
+  char: { color: 'var(--code-string)' },
+  builtin: { color: 'var(--code-fn)' },
+  inserted: { color: 'var(--code-string)' },
+  operator: { color: 'var(--code-punct)' },
+  entity: { color: 'var(--code-fn)' },
+  url: { color: 'var(--code-fn)' },
+  variable: { color: 'var(--text)' },
+  atrule: { color: 'var(--code-keyword)' },
+  'attr-value': { color: 'var(--code-string)' },
+  keyword: { color: 'var(--code-keyword)' },
+  'class-name': { color: 'var(--code-fn)' },
+  function: { color: 'var(--code-fn)' },
+  regex: { color: 'var(--code-number)' },
+  important: { color: 'var(--code-number)', fontWeight: 'bold' },
+  bold: { fontWeight: 'bold' },
+  italic: { fontStyle: 'italic' },
+};
+
 function ToolRow({ tools, collapsible = true }: { tools: ToolChip[]; collapsible?: boolean }) {
-  const [openId, setOpenId] = useState<string | null>(null);
-  // 默认收起执行过程，只留一行摘要：否则工具卡片会把智能体正在输出的内容顶下去
-  const [expanded, setExpanded] = useState(false);
+  const [expanded, setExpanded] = useState(!collapsible);
+  const runningIds = tools.filter((t) => t.status === 'running').map((t) => t.toolId);
+  const runningKey = runningIds.join(',');
+  const [openKeys, setOpenKeys] = useState<string[]>(runningIds);
+
+  useEffect(() => {
+    if (!runningIds.length) return;
+    setOpenKeys((prev) => Array.from(new Set([...prev, ...runningIds])).slice(-12));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [runningKey]);
+
   if (!tools.length) return null;
-  const open = expanded && openId ? tools.find((t) => t.toolId === openId) : null;
+
   const failed = tools.some((t) => t.status === 'failed');
   const running = tools.some((t) => t.status === 'running');
   const runningTool = [...tools].reverse().find((t) => t.status === 'running');
@@ -562,99 +809,154 @@ function ToolRow({ tools, collapsible = true }: { tools: ToolChip[]; collapsible
   const toggleHint = shellHint
     ? ` · ${toolLabel(shellHint.name, shellHint.detail).replace(/\s+/g, ' ').slice(0, 68)}`
     : '';
+  const items = tools.map((t) => {
+    const status = (t.status === 'running' ? 'loading' : t.status === 'failed' ? 'error' : 'success') as 'loading' | 'error' | 'success';
+    const file = t.file || '';
+    const fileName = file ? (file.replace(/\\/g, '/').split('/').pop() || file) : '';
+    const arg = t.detail ? t.detail.replace(/\s+/g, ' ').trim() : '';
+    const lang = /^(shell|bash|execute|terminal)$/i.test(t.name) ? 'bash' : 'text';
+    const content = (t.detail || t.output || t.file) ? (
+      <div className="tool-chain-content">
+        {t.detail && (
+          <div className="tool-chain-block">
+            <div className="tool-detail-label">执行命令 / 参数</div>
+            <CodeHighlighter lang={lang} header={false} className="tool-code" highlightProps={{ style: TOOL_CODE_STYLE as any }}>{t.detail}</CodeHighlighter>
+          </div>
+        )}
+        {t.output && (
+          <div className="tool-chain-block">
+            <div className="tool-detail-label">执行输出 / 结果</div>
+            <CodeHighlighter lang="text" header={false} className="tool-code tool-code-output" highlightProps={{ style: TOOL_CODE_STYLE as any }}>{t.output}</CodeHighlighter>
+          </div>
+        )}
+        {t.file && <FileToolActions tool={t} />}
+        {!t.output && !t.file && t.status !== 'running' && (
+          <div className="tool-detail-empty">该工具没有返回文本输出</div>
+        )}
+        <div className="tool-chain-copy-row">
+          <Button
+            size="small"
+            type="text"
+            onClick={() => {
+              const text = [t.detail ? `$ ${t.detail}` : '', t.output ?? ''].filter(Boolean).join('\n\n');
+              void navigator.clipboard?.writeText(text);
+            }}
+          >
+            复制全部
+          </Button>
+        </div>
+      </div>
+    ) : undefined;
+    const desc = [
+      file,
+      t.durationMs ? `用时 ${fmtToolDuration(t.durationMs)}` : '',
+      t.status === 'running' ? '执行中…' : t.status === 'failed' ? '执行失败' : '',
+    ].filter(Boolean).join(' · ');
+    return {
+      key: t.toolId,
+      status,
+      blink: t.status === 'running',
+      title: (
+        <span className="tool-chain-title">
+          <span className="tool-chain-name">{toolLabel(t.name)}</span>
+          {fileName ? <span className="tool-chain-arg">{fileName}</span> : arg ? <span className="tool-chain-arg">{arg.slice(0, 80)}</span> : null}
+        </span>
+      ),
+      description: desc ? <span className="tool-chain-desc">{desc}</span> : undefined,
+      content,
+      collapsible: Boolean(content),
+    };
+  });
+
   return (
-    <>
+    <div className={`tool-chain-card${expanded ? ' open' : ''}`}>
       {collapsible && (
-        <button
-          className={`tool-toggle ${expanded ? 'open' : ''}`}
-          onClick={() => { setExpanded((v) => !v); if (expanded) setOpenId(null); }}
-          title={expanded ? '收起执行过程' : '展开执行过程（点击工具可查看执行命令与输出）'}
+        <Button
+          type="text"
+          className={`tool-chain-summary${expanded ? ' open' : ''}`}
+          onClick={() => setExpanded((v) => !v)}
+          title={expanded ? '收起执行过程' : '展开执行过程（点击步骤查看执行命令与输出）'}
         >
-          <span className="chev">▸</span>
-          <span>执行过程 · {tools.length} 步{toggleHint}</span>
-          <span className="tool-dots">
-            {tools.slice(0, 12).map((t) => (
-              <i key={t.toolId} className={`${t.status === 'failed' ? 'failed' : t.status === 'running' ? 'running' : ''}`} />
-            ))}
+          <span className={`tool-chain-summary-icon ${running ? 'running' : failed ? 'failed' : 'done'}`}>
+            {running ? <LoadingOutlined spin /> : failed ? <CloseCircleOutlined /> : <CheckCircleOutlined />}
           </span>
-          <span className="tool-toggle-state">
+          <span className="tool-chain-summary-title">执行过程 · {tools.length} 步{toggleHint}</span>
+          <Tag
+            className={`tool-chain-state ${running ? 'running' : failed ? 'failed' : 'done'}`}
+            color={running ? 'blue' : failed ? 'red' : 'green'}
+          >
             {running ? '进行中' : failed ? '有失败' : '完成'}
-          </span>
-        </button>
+          </Tag>
+          <span className="tool-chain-chev">{expanded ? '▴' : '▾'}</span>
+        </Button>
       )}
       {expanded && (
-        <div className="tool-row">
-          {tools.map((t) => (
-            <div key={t.toolId} className={`tool-cell${t.file ? ' file' : ''}`}>
-              {t.file ? (
-                <FileToolChip tool={t} />
-              ) : (
-                <span
-                  className={`tool-chip ${t.status}${(t.detail || t.output) ? ' has-detail' : ''}`}
-                  title={[t.name, t.detail].filter(Boolean).join('\n')}
-                  onClick={() => { if (t.detail || t.output) setOpenId((cur) => (cur === t.toolId ? null : t.toolId)); }}
-                >
-                  <span className="dot" />
-                  <span className="tc-name">{toolLabel(t.name, t.detail)}</span>
-                </span>
-              )}
-            </div>
-          ))}
+        <div className="tool-chain-body">
+          <ThoughtChain
+            className="tool-chain"
+            line="dashed"
+            items={items}
+            expandedKeys={openKeys}
+            onExpand={(keys) => setOpenKeys((keys as string[]).map(String))}
+          />
         </div>
       )}
-      {open && (open.detail || open.output) && (
-        <div className="tool-detail-wrap">
-          <div className="tool-detail-head">
-            <span className={`tool-chip ${open.status}`}>
-              <span className="dot" />
-              <span className="tc-name">{toolLabel(open.name)}</span>
-            </span>
-            <span className="tool-detail-meta">
-              {open.status === 'running' ? '执行中…' : open.status === 'failed' ? '执行失败' : '执行完成'}
-              {open.durationMs ? ` · 用时 ${fmtToolDuration(open.durationMs)}` : ''}
-            </span>
-            <button
-              className="btn tool-detail-copy"
-              onClick={() => {
-                const text = [open.detail ? `$ ${open.detail}` : '', open.output ?? ''].filter(Boolean).join('\n\n');
-                void navigator.clipboard?.writeText(text);
-              }}
-            >
-              复制全部
-            </button>
-          </div>
-          {open.detail && (
-            <>
-              <div className="tool-detail-label">执行命令 / 参数</div>
-              <pre className="tool-detail">{open.detail}</pre>
-            </>
-          )}
-          {open.output && (
-            <>
-              <div className="tool-detail-label">执行输出 / 结果</div>
-              <pre className="tool-detail tool-detail-output">{open.output}</pre>
-            </>
-          )}
-          {!open.output && open.status !== 'running' && (
-            <div className="tool-detail-empty">该工具没有返回文本输出</div>
-          )}
-        </div>
-      )}
-    </>
+    </div>
   );
 }
 
-const RichText = memo(function RichText({ text }: { text: string }) {
-  return <Markdown text={text} />;
-});
+/** Bubble 的 contentRender 保持稳定引用，按 Ant Design X 推荐方式把原始 Markdown 字符串交给 XMarkdown 渲染 */
+const renderMarkdownContent = (content: string) => <Markdown text={content} />;
 
-/** 流式输出阶段只渲染纯文本（不做 Markdown 解析），消息结束后再一次性渲染完整 Markdown */
-function StreamingPlainText({ text }: { text: string }) {
-  const LIMIT = 120_000;
-  const shown = text.length > LIMIT
+/** 超长流式文本保护：只保留首尾片段，避免超大回复每 60ms 全量解析拖慢界面；结束后渲染完整消息 */
+const STREAM_TEXT_LIMIT = 120_000;
+function streamDisplayText(text: string): string {
+  return text.length > STREAM_TEXT_LIMIT
     ? `${text.slice(0, 4000)}\n\n…（中间已省略 ${text.length - 24000} 字，结束后显示完整内容）…\n\n${text.slice(-20000)}`
     : text;
-  return <pre className="stream-plain">{shown}</pre>;
+}
+
+/**
+ * 流式气泡：按 Ant Design X 推荐链路实现
+ * Bubble(content=原始字符串, contentRender -> XMarkdown streaming, streaming 状态)；
+ * 不再限制气泡高度，由外层消息列表统一滚动并自动贴底。
+ */
+function StreamingMessageBubble({ text, active, compacting, activeToolLabel }: {
+  text: string;
+  active: boolean;
+  compacting: boolean;
+  activeToolLabel: string;
+}) {
+  const content = useMemo(() => streamDisplayText(text), [text]);
+  const renderContent = useCallback((raw: string) => (
+    <>
+      <StreamingMarkdown text={raw} hasNextChunk={active} />
+      {compacting && (
+        <div className="streaming-step">
+          <span className="step-dot" />
+          <span className="step-text">正在整理记忆…</span>
+        </div>
+      )}
+      {!compacting && activeToolLabel && (
+        <div className="streaming-step">
+          <span className="step-dot" />
+          <span className="step-text">{activeToolLabel}</span>
+        </div>
+      )}
+      {active && <span className="cursor" />}
+    </>
+  ), [active, activeToolLabel, compacting]);
+  return (
+    <Bubble
+      className="bubble chat-x-bubble agent streaming"
+      placement="start"
+      variant="filled"
+      shape="corner"
+      streaming={active}
+      content={content}
+      contentRender={renderContent}
+    />
+  );
 }
 
 function ExecutionCard({ plan }: { plan: ExecutionPlan }) {
@@ -693,13 +995,12 @@ function ExecutionCard({ plan }: { plan: ExecutionPlan }) {
         <span className={`exec-status ${done ? 'done' : ''}`}>{done ? '已开始' : '待确认'}</span>
       </div>
 
-      <label className="exec-check">
-        <input type="checkbox" checked={allow} disabled={busy || done} onChange={(e) => setAllow(e.target.checked)} />
+      <Checkbox className="exec-check" checked={allow} disabled={busy || done} onChange={(e) => setAllow(e.target.checked)}>
         <span>
           <b>本次任务始终允许工具操作</b>
           <em>只对这次实现生效，结束后自动失效；不放心就保持不勾，逐次审批</em>
         </span>
-      </label>
+      </Checkbox>
 
       {error && <div className="exec-error">{error}</div>}
 
@@ -713,43 +1014,70 @@ function ExecutionCard({ plan }: { plan: ExecutionPlan }) {
 }
 
 function FileChangesCard({ files }: { files: Array<{ name: string; path: string; size: number; content?: string; truncated?: boolean }> }) {
-  const [open, setOpen] = useState<{ name: string; path: string; size: number; content?: string; truncated?: boolean } | null>(null);
+  const normalize = (p: string) => String(p ?? '').replace(/\\/g, '/').replace(/^\.?\//, '').replace(/^\/+/, '');
+  const fileMap = useMemo(() => {
+    const map = new Map<string, typeof files[number]>();
+    for (const f of files) map.set(normalize(f.path || f.name), f);
+    return map;
+  }, [files]);
+  const treeData = useMemo<FolderTreeData[]>(() => {
+    const roots: FolderTreeData[] = [];
+    for (const file of files) {
+      const full = normalize(file.path || file.name);
+      const segs = full.split('/').filter(Boolean);
+      if (!segs.length) continue;
+      let level = roots;
+      segs.forEach((seg, idx) => {
+        const isFile = idx === segs.length - 1;
+        let node = level.find((n) => n.path === seg && (isFile ? !n.children : !!n.children));
+        if (!node) {
+          node = isFile ? { title: seg, path: seg } : { title: seg, path: seg, children: [] };
+          level.push(node);
+        }
+        if (!isFile) level = node.children ?? (node.children = []);
+      });
+    }
+    return roots;
+  }, [files]);
+  const fileContentService = useMemo(() => ({
+    loadFileContent: async (filePath: string) => {
+      const f = fileMap.get(normalize(filePath));
+      if (!f) return '// 无法读取文件内容';
+      if (!f.content) return '// 二进制文件，无法预览内容';
+      return `${f.content}${f.truncated ? '\n\n…（内容已截断）' : ''}`;
+    },
+  }), [fileMap]);
   if (!files.length) return null;
+  const first = normalize(files[0].path || files[0].name).split('/').filter(Boolean);
 
   return (
-    <div className="file-changes">
+    <div className="file-changes file-changes-folder-card">
       <div className="fc-head">
         <b>文件改动</b>
-        <span>{files.length} 个文件 · 点击查看内容</span>
+        <span>{files.length} 个文件 · 左侧目录树，右侧代码预览</span>
       </div>
-      {files.map((file, i) => (
-        <button key={`${file.path}-${i}`} className="fc-row" onClick={() => setOpen(file)}>
-          <span className="fc-name">{file.name}</span>
-          <span className="fc-path">{file.path}</span>
-          <span className="fc-size">{fmtSize(file.size)}</span>
-          <span className="fc-view">查看</span>
-        </button>
-      ))}
-
-      {open && (
-        <div className="overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) setOpen(null); }}>
-          <div className="sheet file-preview-sheet">
-            <div className="sheet-head">
-              <h3>{open.name}</h3>
-              <p>{open.path} · {fmtSize(open.size)}</p>
-            </div>
-            <div className="sheet-body">
-              <pre className="file-preview">
-                {open.content ?? '二进制文件，无法预览内容'}
-                {open.truncated ? '\n\n…（内容已截断）' : ''}
-              </pre>
-            </div>
-            <div className="sheet-foot">
-              <button className="btn" onClick={() => setOpen(null)}>关闭</button>
-            </div>
-          </div>
-        </div>
-      )}
+      <div className="file-changes-folder">
+        <Folder
+          treeData={treeData}
+          defaultExpandAll
+          defaultSelectedFile={first}
+          directoryTreeWith={230}
+          fileContentService={fileContentService}
+          previewRender={(file) => {
+            const lang = file.language === 'tsx' || file.language === 'jsx' ? file.language : (file.language || 'text');
+            return (
+              <CodeHighlighter
+                lang={lang}
+                header={false}
+                className="tool-code file-changes-code"
+                highlightProps={{ style: TOOL_CODE_STYLE as any }}
+              >
+                {String(file.content ?? '').replace(/\n$/, '')}
+              </CodeHighlighter>
+            );
+          }}
+        />
+      </div>
     </div>
   );
 }
@@ -860,14 +1188,16 @@ function renderParts(
     } else if (part.type === 'artifact' && part.url) {
       const url = apiUrl(part.url);
       cards.push(
-        <div className="artifact-card" key={`art-${i}`}>
-          <div className="artifact-main">
-            <b>{part.name || '实现产物.html'}</b>
-            <span>HTML · {fmtSize(Number(part.size ?? 0))}</span>
-          </div>
+        <div className="artifact-card msg-file-row" key={`art-${i}`}>
+          <FileCard
+            className="msg-file-card"
+            name={part.name || '实现产物.html'}
+            description={`HTML · ${fmtSize(Number(part.size ?? 0))}`}
+            icon="javascript"
+          />
           <div className="artifact-actions">
-            <button className="btn primary" onClick={() => window.open(url, '_blank', 'noopener')}>预览</button>
-            <a className="btn" href={url} download={part.name || 'artifact.html'}>下载</a>
+            <Button size="small" type="primary" onClick={() => window.open(url, '_blank', 'noopener')}>预览</Button>
+            <Button size="small" href={url} download={part.name || 'artifact.html'}>下载</Button>
           </div>
         </div>,
       );
@@ -877,14 +1207,17 @@ function renderParts(
       const origin = (part as any).origin as { host?: string; port?: number } | null;
       const canSave = !!fileId && (!remote || !!(origin?.host && origin?.port));
       files.push(
-        <div key={i} className="msg-file">
-          <span className="mf-name">📄 {part.name}</span>
-          <span className="mf-size">{fmtSize(Number(part.size ?? 0))}</span>
-          {remote && <span className="mf-tag">远端文件</span>}
+        <div key={i} className="msg-file-row">
+          <FileCard
+            className="msg-file-card"
+            name={part.name || '文件'}
+            byte={Number(part.size ?? 0)}
+            description={remote ? '远端文件' : '文件'}
+          />
           {canSave && (
-            <button className="btn" onClick={() => onSaveFile(part)}>
+            <Button size="small" onClick={() => onSaveFile(part)}>
               {remote ? '接收并保存' : '保存'}
-            </button>
+            </Button>
           )}
         </div>,
       );
@@ -894,15 +1227,17 @@ function renderParts(
   return (
     <>
       {refs.length > 0 && (
-        <div className="msg-refs">
-          {refs.map((r, i) => (
-            <span key={`${r.path}_${i}`} className="msg-ref" title={r.path}>
-              <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
-                <path d="M14 3v5h5M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z" />
-              </svg>
-              {r.name}
-            </span>
-          ))}
+        <div className="msg-refs msg-filecards">
+          <FileCard.List
+            size="small"
+            overflow="wrap"
+            items={refs.map((r, i) => ({
+              key: `${r.path}_${i}`,
+              name: r.name,
+              description: r.path,
+              icon: /\.(tsx?|jsx?)$/i.test(r.name) ? 'javascript' : undefined,
+            })) as any}
+          />
         </div>
       )}
       {files.length > 0 && <div className="msg-files">{files}</div>}
@@ -1280,8 +1615,8 @@ export default function App() {
   const [tasks, setTasks] = useState<Task[]>([]);
   const [taskDialog, setTaskDialog] = useState<{ task: Task | null } | null>(null);
   /** 检测到本次执行过程可以生成任务时的建议弹窗 */
-  const [taskSuggestion, setTaskSuggestion] = useState<{ convId: string; suggestion: TaskSuggestion; rev: number } | null>(null);
-  const taskSuggestionRef = useRef<{ convId: string; suggestion: TaskSuggestion; rev: number } | null>(null);
+  const [taskSuggestions, setTaskSuggestions] = useState<Record<string, { suggestion: TaskSuggestion; rev: number }>>({});
+  const taskSuggestionRef = useRef<Record<string, { suggestion: TaskSuggestion; rev: number }>>({});
   const taskSuggestionSeenRef = useRef<Set<string>>(new Set());
   /** 用户关闭/处理过的任务建议（本会话内不再自动弹出） */
   const taskSuggestionDismissedRef = useRef<Set<string>>(new Set());
@@ -1378,6 +1713,8 @@ export default function App() {
   const [user, setUser] = useState<{ id?: string; name: string; role: string; initial: string } | null>(null);
   const [profile, setProfile] = useState<LocalProfile>(loadLocalProfile);
   const [attachments, setAttachments] = useState<Attachment[]>([]);
+  /** 输入框内的文件卡片弹出文件列表 */
+  const [filesOpen, setFilesOpen] = useState(false);
   /** 从代码面板拖过来的文件引用（绝对路径，发给智能体让它自己读） */
   const [fileRefs, setFileRefs] = useState<Array<{ path: string; name: string; size?: number }>>([]);
   /** 从编辑器复制出来的代码行片段（粘贴到输入框时生成） */
@@ -1541,7 +1878,8 @@ export default function App() {
   }, [canIdleHockey]);
   const [searchQuery, setSearchQuery] = useState('');
   const fileRef = useRef<HTMLInputElement | null>(null);
-  const inputRef = useRef<HTMLTextAreaElement | null>(null);
+  const senderRef = useRef<React.ComponentRef<typeof Sender> | null>(null);
+  const getComposerInput = () => senderRef.current?.inputElement as HTMLTextAreaElement | null | undefined;
 
   /** 文件接收任务的等待者：jobId -> resolve/reject（结果由全局 SSE 事件回来） */
   const pullWaiters = useRef(new Map<string, {
@@ -1636,22 +1974,6 @@ export default function App() {
   const isRunning = !!activeId && runningIds.includes(activeId);
   /** 当前会话的流式内容（别的会话在流不显示） */
   const streaming = activeId ? (streamingMap[activeId] ?? null) : null;
-  /** 流式消息气泡固定高度内部滚动：默认跟随最新输出，用户往上翻看时暂停自动滚动 */
-  const streamBubbleRef = useRef<HTMLDivElement | null>(null);
-  const streamStickRef = useRef(true);
-  const streamingId = streaming?.id ?? null;
-  const streamingText = streaming?.text ?? '';
-  useLayoutEffect(() => {
-    streamStickRef.current = true;
-    const el = streamBubbleRef.current;
-    if (el) el.scrollTop = el.scrollHeight;
-  }, [streamingId, activeId]);
-  // 在绘制前滚到底，避免新输出先在底部露出一帧再跳过去造成闪动
-  useLayoutEffect(() => {
-    const el = streamBubbleRef.current;
-    if (!el || !streamingId) return;
-    if (streamStickRef.current) el.scrollTop = el.scrollHeight;
-  }, [streamingText, streamingId]);
   /** 长会话消息窗口：默认只挂载最近 120 条，向上可分批加载更早消息 */
   const [messageLimit, setMessageLimit] = useState(120);
   const visibleMessages = useMemo(
@@ -1730,9 +2052,6 @@ export default function App() {
       };
     });
   }
-  const activeTaskCount = (conversationId: string) =>
-    tasks.filter((t) => t.conversationId === conversationId && t.status !== 'done').length;
-
   // 已确认过的任务在刷新后仍保持卡片状态（不需要本地记忆）
   const decidedTasks = useMemo(() => {
     const map: Record<string, 'done' | 'todo'> = { ...taskDecisions };
@@ -2376,6 +2695,9 @@ export default function App() {
     if (messages.some((m) => m.id === pendingJump)) {
       pendingJumpFetched.current = null;
       const id = pendingJump;
+      // 等待目标消息渲染期间也保持“不贴底”，否则新消息到达会自动滚到底部
+      stickBottom.current = false;
+      setAtBottom(false);
       const timer = window.setTimeout(() => {
         jumpToMessage(id);
         setPendingJump(null);
@@ -2387,8 +2709,22 @@ export default function App() {
     pendingJumpFetched.current = `${activeId}:${pendingJump}`;
     let cancelled = false;
     void fetchMessages(activeId, 2000)
-      .then((list) => { if (!cancelled) setMessages(list); })
-      .catch(() => { /* ignore */ });
+      .then((list) => {
+        if (cancelled) return;
+        setMessages(list);
+        if (!list.some((m) => m.id === pendingJump)) {
+          // 目标消息已不存在（被删除/回退）：放弃定位并恢复贴底
+          setPendingJump(null);
+          stickBottom.current = true;
+          requestAnimationFrame(() => {
+            const el = scrollRef.current;
+            if (!el) return;
+            el.scrollTop = el.scrollHeight;
+            setAtBottom(true);
+          });
+        }
+      })
+      .catch(() => { if (!cancelled) setPendingJump(null); });
     return () => { cancelled = true; };
   }, [pendingJump, messages, activeId]);
 
@@ -2402,8 +2738,9 @@ export default function App() {
         const lr = await fetchLiveRun(activeId);
         if (cancelled) return;
         if (!lr.running) {
+          const wasLive = liveMarked.current.has(activeId);
           // 已经跑完了：把补回来的临时气泡收掉，并解除“正在运行”标记
-          if (liveMarked.current.has(activeId)) {
+          if (wasLive) {
             liveMarked.current.delete(activeId);
             markRunning(activeId, false);
           }
@@ -2414,6 +2751,15 @@ export default function App() {
             delete next[activeId];
             return next;
           });
+          if (wasLive) {
+            // 后台这一轮结束后，重新拉取已落库的最终消息替换临时快照
+            window.setTimeout(() => {
+              if (cancelled) return;
+              void fetchMessages(activeId).then((list) => {
+                if (!cancelled && activeIdRef.current === activeId) setMessages(list);
+              }).catch(() => { /* ignore */ });
+            }, 600);
+          }
           return;
         }
         // 刷新后本地 running 标记也丢了：按快照补上，停止按钮才能用
@@ -2424,20 +2770,22 @@ export default function App() {
         setStreamingMap((m) => {
           const cur = m[activeId];
           const nextText = String(lr.text ?? '');
-          // 本地已有更新的内容时，不要被稍旧的快照覆盖
-          if (cur && cur.text.length >= nextText.length) return m;
+          const nextTools = (lr.tools ?? []).map((t) => ({ ...t }));
+          const sameTools = !!cur && JSON.stringify(cur.tools) === JSON.stringify(nextTools);
+          // 本地已有更新的内容时，不要被稍旧的快照覆盖文本；工具状态变化时仍要刷新
+          if (cur && cur.text.length >= nextText.length && sameTools && cur.id === `live_${activeId}`) return m;
           return {
             ...m,
             [activeId]: {
               conversationId: activeId,
-              id: `live_${activeId}`,
-              agentId: lr.agentId ?? '',
-              name: lr.agentName ?? '智能体',
-              role: lr.agentRole ?? '',
-              color: lr.agentColor ?? '#5B8CFF',
-              initial: lr.agentInitial ?? 'AI',
-              text: nextText,
-              tools: (lr.tools ?? []).map((t) => ({ ...t })),
+              id: cur?.id.startsWith('live_') ? cur.id : `live_${activeId}`,
+              agentId: lr.agentId ?? cur?.agentId ?? '',
+              name: lr.agentName ?? cur?.name ?? '智能体',
+              role: lr.agentRole ?? cur?.role ?? '',
+              color: lr.agentColor ?? cur?.color ?? '#5B8CFF',
+              initial: lr.agentInitial ?? cur?.initial ?? 'AI',
+              text: cur && cur.text.length > nextText.length ? cur.text : nextText,
+              tools: nextTools,
             },
           };
         });
@@ -2540,6 +2888,7 @@ export default function App() {
     setInput(activeId ? draftsRef.current[activeId] ?? '' : '');
     setMention(null);
     setDismissedQuick(null);
+    setFilesOpen(false);
   }, [activeId]);
 
   // 打开会话时强制回到最新消息（历史加载完后布局会变，补两帧再拉一次）
@@ -2550,6 +2899,13 @@ export default function App() {
     }
     if (!messages.length) return;
     if (positionedConv.current === activeId) return;
+    // 全局搜索定位到某条消息时，不要在打开会话时强制贴底，交给 jumpToMessage 定位目标消息
+    if (pendingJump) {
+      positionedConv.current = activeId;
+      stickBottom.current = false;
+      setAtBottom(false);
+      return;
+    }
     let raf = 0;
     let tries = 0;
     let t1 = 0;
@@ -2574,67 +2930,199 @@ export default function App() {
       window.clearTimeout(t1);
       window.clearTimeout(t2);
     };
-  }, [activeId, messages.length, !!active]);
-
-  const groups = conversations.filter((c) => c.type === 'group' && matchQuery(c, searchQuery));
-  const dms = conversations.filter(
-    (c) => c.type === 'dm' && c.members[0]?.memberType === 'agent' && matchQuery(c, searchQuery),
-  );
-
-  /** 局域网自动发现的同事：按搜索词过滤 */
-  const filteredLanPeers = lanPeers.filter((p) => {
-    const needle = searchQuery.trim().toLowerCase();
-    if (!needle) return true;
-    return (
-      p.name.toLowerCase().includes(needle) ||
-      (p.role || '').toLowerCase().includes(needle) ||
-      p.host.toLowerCase().includes(needle)
-    );
-  });
-
-  /** 已经聊过的 P2P 单聊（远端真人），按搜索词过滤 */
-  const p2pDmConvs = conversations.filter(
-    (c) => c.type === 'dm' && !!c.p2pHostId && matchQuery(c, searchQuery),
-  );
-  /** 在线内网真人：优先显示已聊过的会话（带最后一条消息） */
-  const lanPeerRows = filteredLanPeers
-    .map((p) => ({ peer: p, conv: p2pDmConvs.find((c) => c.p2pHostId === p.id) ?? null }))
-    .filter(({ peer, conv }) => {
-      const q = searchQuery.trim().toLowerCase();
-      return !q || peer.name.toLowerCase().includes(q) || (peer.role || '').toLowerCase().includes(q);
-    });
-  /** 已聊过但当前不在线的 P2P 单聊：默认不显示（有未读的除外），搜索时才放出来 */
-  const offlineP2pDms = searchQuery.trim()
-    ? p2pDmConvs.filter((c) => !filteredLanPeers.some((p) => p.id === c.p2pHostId))
-    : p2pDmConvs.filter(
-        (c) => !filteredLanPeers.some((p) => p.id === c.p2pHostId) && (unread[c.id] ?? 0) > 0,
-      );
+  }, [activeId, messages.length, !!active, pendingJump]);
 
   /** 侧边栏「同事」来源：Mattermost 团队用户，默认折叠 */
   const [mmUsers, setMmUsers] = useState<MattermostDirectoryUser[]>([]);
-  const [colleaguesOpen, setColleaguesOpen] = useState(false);
-  /** 消息列表「智能体 / 真人」分组折叠状态（默认展开，记住选择） */
+  /** 消息列表筛选：全部 / 只看未读 */
+  const [sideFilter, setSideFilter] = useState<'all' | 'unread'>('all');
+  /** 消息列表分组折叠状态（全部记住选择，同事默认折叠） */
+  const [groupsOpen, setGroupsOpen] = useState(() => {
+    try { return localStorage.getItem('sbot.side.groupsOpen') !== '0'; } catch { return true; }
+  });
+  const [colleaguesOpen, setColleaguesOpen] = useState(() => {
+    try { return localStorage.getItem('sbot.side.colleaguesOpen') === '1'; } catch { return false; }
+  });
   const [agentsOpen, setAgentsOpen] = useState(() => {
     try { return localStorage.getItem('sbot.side.agentsOpen') !== '0'; } catch { return true; }
   });
   const [humansOpen, setHumansOpen] = useState(() => {
     try { return localStorage.getItem('sbot.side.humansOpen') !== '0'; } catch { return true; }
   });
-  function toggleSideGroup(group: 'agents' | 'humans') {
-    if (group === 'agents') {
-      setAgentsOpen((v) => {
-        const next = !v;
-        try { localStorage.setItem('sbot.side.agentsOpen', next ? '1' : '0'); } catch { /* ignore */ }
-        return next;
-      });
-    } else {
-      setHumansOpen((v) => {
-        const next = !v;
-        try { localStorage.setItem('sbot.side.humansOpen', next ? '1' : '0'); } catch { /* ignore */ }
-        return next;
-      });
-    }
+  function toggleSideGroup(group: 'groups' | 'agents' | 'colleagues' | 'humans') {
+    const setters: Record<typeof group, [React.Dispatch<React.SetStateAction<boolean>>, string]> = {
+      groups: [setGroupsOpen, 'sbot.side.groupsOpen'],
+      agents: [setAgentsOpen, 'sbot.side.agentsOpen'],
+      colleagues: [setColleaguesOpen, 'sbot.side.colleaguesOpen'],
+      humans: [setHumansOpen, 'sbot.side.humansOpen'],
+    };
+    const [setter, storageKey] = setters[group];
+    setter((v) => {
+      const next = !v;
+      try { localStorage.setItem(storageKey, next ? '1' : '0'); } catch { /* ignore */ }
+      return next;
+    });
   }
+
+  const sideQuery = searchQuery.trim().toLowerCase();
+  const onlyUnread = sideFilter === 'unread';
+  const runningSet = useMemo(() => new Set(runningIds), [runningIds]);
+
+  /** 每个会话的任务状态数量：进行中 / 待审批或回话 / 完成 / 失败 */
+  const taskStatusByConv = useMemo(() => {
+    const map = new Map<string, { running: number; awaiting: number; done: number; failed: number }>();
+    for (const t of tasks) {
+      if (!t.conversationId || t.archivedAt) continue;
+      const cur = map.get(t.conversationId) ?? { running: 0, awaiting: 0, done: 0, failed: 0 };
+      const status = String(t.status);
+      if (status === 'doing' || status === 'todo') cur.running += 1;
+      else if (status === 'awaiting') cur.awaiting += 1;
+      else if (status === 'done') cur.done += 1;
+      else if (status === 'failed' || status === 'error') cur.failed += 1;
+      map.set(t.conversationId, cur);
+    }
+    return map;
+  }, [tasks]);
+
+  const renderTaskBadges = (convId: string) => {
+    const summary = taskStatusByConv.get(convId);
+    if (!summary) return null;
+    return (
+      <>
+        {summary.running > 0 && (
+          <Tooltip title={`${summary.running} 个进行中的任务`}>
+            <Tag color="blue" icon={<LoadingOutlined spin />} className="side-task-tag">{summary.running}</Tag>
+          </Tooltip>
+        )}
+        {summary.awaiting > 0 && (
+          <Tooltip title={`${summary.awaiting} 个待审批 / 待回话任务`}>
+            <Tag color="gold" icon={<ClockCircleOutlined />} className="side-task-tag">{summary.awaiting}</Tag>
+          </Tooltip>
+        )}
+        {summary.failed > 0 && (
+          <Tooltip title={`${summary.failed} 个失败任务`}>
+            <Tag color="red" icon={<CloseCircleOutlined />} className="side-task-tag">{summary.failed}</Tag>
+          </Tooltip>
+        )}
+      </>
+    );
+  };
+
+  /** 消息列表排序：置顶 > 运行中 > 有未读 > 最后消息时间 */
+  function sortSideConversations(list: Conversation[]): Conversation[] {
+    return [...list].sort((a, b) => {
+      const pin = Number(b.pinned) - Number(a.pinned);
+      if (pin) return pin;
+      const run = Number(runningSet.has(b.id)) - Number(runningSet.has(a.id));
+      if (run) return run;
+      const un = Number((unread[b.id] ?? 0) > 0) - Number((unread[a.id] ?? 0) > 0);
+      if (un) return un;
+      return (b.lastMessage?.at ?? b.updatedAt ?? 0) - (a.lastMessage?.at ?? a.updatedAt ?? 0);
+    });
+  }
+
+  const groups = useMemo(
+    () => sortSideConversations(
+      conversations.filter((c) => c.type === 'group' && matchQuery(c, searchQuery) && (!onlyUnread || (unread[c.id] ?? 0) > 0)),
+    ),
+    [conversations, searchQuery, onlyUnread, unread, runningSet],
+  );
+  const dms = useMemo(
+    () => sortSideConversations(
+      conversations.filter((c) => c.type === 'dm' && c.members[0]?.memberType === 'agent' && matchQuery(c, searchQuery) && (!onlyUnread || (unread[c.id] ?? 0) > 0)),
+    ),
+    [conversations, searchQuery, onlyUnread, unread, runningSet],
+  );
+
+  /** 局域网自动发现的同事：按搜索词过滤（支持姓名 / 角色 / IP） */
+  const filteredLanPeers = useMemo(() => lanPeers.filter((p) => {
+    if (!sideQuery) return true;
+    return (
+      p.name.toLowerCase().includes(sideQuery) ||
+      (p.role || '').toLowerCase().includes(sideQuery) ||
+      p.host.toLowerCase().includes(sideQuery)
+    );
+  }), [lanPeers, sideQuery]);
+
+  /** 已经聊过的 P2P 单聊（远端真人），按搜索词过滤并排序 */
+  const p2pDmConvs = useMemo(
+    () => sortSideConversations(
+      conversations.filter((c) => c.type === 'dm' && !!c.p2pHostId && matchQuery(c, searchQuery) && (!onlyUnread || (unread[c.id] ?? 0) > 0)),
+    ),
+    [conversations, searchQuery, onlyUnread, unread, runningSet],
+  );
+  /** 在线内网真人：优先显示已聊过的会话（带最后一条消息） */
+  const lanPeerRows = useMemo(() => {
+    const convByHost = new Map<string, Conversation>();
+    for (const c of p2pDmConvs) {
+      if (c.p2pHostId && !convByHost.has(c.p2pHostId)) convByHost.set(c.p2pHostId, c);
+    }
+    return filteredLanPeers
+      .map((p) => ({ peer: p, conv: convByHost.get(p.id) ?? null }))
+      .filter(({ conv }) => !onlyUnread || (!!conv && (unread[conv.id] ?? 0) > 0))
+      .sort((a, b) => {
+        const run = Number(!!b.conv && runningSet.has(b.conv.id)) - Number(!!a.conv && runningSet.has(a.conv.id));
+        if (run) return run;
+        const un = Number(!!b.conv && (unread[b.conv.id] ?? 0) > 0) - Number(!!a.conv && (unread[a.conv.id] ?? 0) > 0);
+        if (un) return un;
+        return (b.conv?.lastMessage?.at ?? 0) - (a.conv?.lastMessage?.at ?? 0);
+      });
+  }, [filteredLanPeers, p2pDmConvs, onlyUnread, unread, runningSet]);
+  /** 已聊过但当前不在线的 P2P 单聊：默认只显示有未读的，搜索时才放出来 */
+  const offlineP2pDms = useMemo(() => {
+    const onlineHosts = new Set(filteredLanPeers.map((p) => p.id));
+    return p2pDmConvs.filter((c) => {
+      if (c.p2pHostId && onlineHosts.has(c.p2pHostId)) return false;
+      return !!sideQuery || (unread[c.id] ?? 0) > 0;
+    });
+  }, [p2pDmConvs, filteredLanPeers, sideQuery, unread]);
+
+  /** Mattermost 同事：带上次会话、搜索过滤与未读过滤 */
+  const colleagueRows = useMemo(() => {
+    const convByHuman = new Map<string, Conversation>();
+    for (const c of conversations) {
+      if (c.type !== 'dm') continue;
+      for (const m of c.members) {
+        if (m.memberType === 'human' && !convByHuman.has(m.memberId)) convByHuman.set(m.memberId, c);
+      }
+    }
+    return mmUsers
+      .filter((u) => !sideQuery || `${u.name} ${u.username ?? ''} ${u.role ?? ''}`.toLowerCase().includes(sideQuery))
+      .map((u) => ({ user: u, conv: u.humanId ? convByHuman.get(u.humanId) : undefined }))
+      .filter(({ conv }) => !onlyUnread || (!!conv && (unread[conv.id] ?? 0) > 0))
+      .sort((a, b) => {
+        const un = Number(!!b.conv && (unread[b.conv.id] ?? 0) > 0) - Number(!!a.conv && (unread[a.conv.id] ?? 0) > 0);
+        if (un) return un;
+        const run = Number(!!b.conv && runningSet.has(b.conv.id)) - Number(!!a.conv && runningSet.has(a.conv.id));
+        if (run) return run;
+        const online = Number(b.user.online) - Number(a.user.online);
+        if (online) return online;
+        return a.user.name.localeCompare(b.user.name, 'zh-CN');
+      });
+  }, [mmUsers, conversations, sideQuery, onlyUnread, unread, runningSet]);
+
+  const totalUnread = useMemo(
+    () => conversations.reduce((sum, c) => sum + (unread[c.id] ?? 0), 0),
+    [conversations, unread],
+  );
+  const groupUnread = useMemo(() => groups.reduce((n, c) => n + (unread[c.id] ?? 0), 0), [groups, unread]);
+  const dmUnread = useMemo(() => dms.reduce((n, c) => n + (unread[c.id] ?? 0), 0), [dms, unread]);
+  const groupRunning = useMemo(() => groups.filter((c) => runningSet.has(c.id)).length, [groups, runningSet]);
+  const dmRunning = useMemo(() => dms.filter((c) => runningSet.has(c.id)).length, [dms, runningSet]);
+  const colleagueUnread = useMemo(() => colleagueRows.reduce((n, r) => n + (r.conv ? (unread[r.conv.id] ?? 0) : 0), 0), [colleagueRows, unread]);
+  const colleagueOnline = useMemo(() => colleagueRows.filter((r) => r.user.online).length, [colleagueRows]);
+  const colleagueRunning = useMemo(() => colleagueRows.filter((r) => !!r.conv && runningSet.has(r.conv.id)).length, [colleagueRows, runningSet]);
+  const humanUnread = useMemo(
+    () => lanPeerRows.reduce((n, r) => n + (r.conv ? (unread[r.conv.id] ?? 0) : 0), 0)
+      + offlineP2pDms.reduce((n, c) => n + (unread[c.id] ?? 0), 0),
+    [lanPeerRows, offlineP2pDms, unread],
+  );
+  const humanRunning = useMemo(
+    () => lanPeerRows.filter((r) => !!r.conv && runningSet.has(r.conv.id)).length
+      + offlineP2pDms.filter((c) => runningSet.has(c.id)).length,
+    [lanPeerRows, offlineP2pDms, runningSet],
+  );
+  const sideHasNoResults = groups.length === 0 && dms.length === 0 && colleagueRows.length === 0 && lanPeerRows.length === 0 && offlineP2pDms.length === 0;
   useEffect(() => {
     let cancelled = false;
     const load = () => {
@@ -3026,6 +3514,21 @@ export default function App() {
     }
   }
 
+  /** 在智能体库发起分身对话：新建一个独立分身会话，合并进消息列表并直接打开聊天 */
+  async function openAgentClone(agentId: string) {
+    try {
+      const clones = await createAgentClones(agentId, 1);
+      const conv = clones[0];
+      if (!conv) throw new Error('创建分身失败');
+      setConversations((prev) => (prev.some((c) => c.id === conv.id) ? prev : [conv, ...prev]));
+      setActiveId(conv.id);
+      setView('chat');
+      showToast(`已创建${conv.title}`);
+    } catch (e) {
+      showToast(String((e as Error).message ?? e));
+    }
+  }
+
   async function handleCreateAgent(input: Parameters<typeof createAgentApi>[0], opts?: { openChat?: boolean }) {
     try {
       const agent = await createAgentApi(input);
@@ -3264,37 +3767,28 @@ export default function App() {
     }
   }
 
-  /** 一轮执行结束后调用后端识别是否产生了可登记任务；已打开卡片时持续更新摘要 */
+  /** 一轮执行结束后调用后端识别是否产生了可登记任务；同一会话持续更新摘要 */
   async function maybeSuggestTask(convId: string, messageId: string) {
     if (!messageId || taskSuggestionSeenRef.current.has(messageId)) return;
-    if (activeIdRef.current !== convId || runningIdsRef.current.has(convId)) return;
     if (taskSuggestionDismissedRef.current.has(convId)) return;
     taskSuggestionSeenRef.current.add(messageId);
     try {
       const sug = await fetchTaskSuggestion(convId);
       if (!sug?.title) return;
-      if (activeIdRef.current !== convId || runningIdsRef.current.has(convId)) return;
       if (taskSuggestionDismissedRef.current.has(convId)) return;
-      const current = taskSuggestionRef.current;
-      if (current && current.convId === convId) {
-        // 卡片已经打开：更新摘要（卡片内用户没编辑过时会自动刷新字段）
-        const next = { convId, suggestion: sug, rev: current.rev + 1 };
-        taskSuggestionRef.current = next;
-        setTaskSuggestion(next);
-        return;
-      }
-      if (current) return;
-      const next = { convId, suggestion: sug, rev: 1 };
-      taskSuggestionRef.current = next;
-      setTaskSuggestion(next);
+      const current = taskSuggestionRef.current[convId];
+      const next = { suggestion: sug, rev: (current?.rev ?? 0) + 1 };
+      taskSuggestionRef.current = { ...taskSuggestionRef.current, [convId]: next };
+      setTaskSuggestions(taskSuggestionRef.current);
     } catch { /* 识别失败忽略，不影响聊天 */ }
   }
 
-  function closeTaskSuggestion() {
-    const cur = taskSuggestionRef.current;
-    if (cur) taskSuggestionDismissedRef.current.add(cur.convId);
-    taskSuggestionRef.current = null;
-    setTaskSuggestion(null);
+  function closeTaskSuggestion(convId: string) {
+    taskSuggestionDismissedRef.current.add(convId);
+    const rest = { ...taskSuggestionRef.current };
+    delete rest[convId];
+    taskSuggestionRef.current = rest;
+    setTaskSuggestions(rest);
   }
 
   /** 用户确认任务建议：生成本地任务，并按选择登记到技术组件中心 */
@@ -3307,9 +3801,8 @@ export default function App() {
     projectTitle: string;
     registerCenter: boolean;
   }) {
-    const cur = taskSuggestionRef.current;
-    if (!cur) return;
-    const convId = cur.convId;
+    const convId = activeIdRef.current;
+    if (!convId) return;
     const creatorName = (profile.name && profile.name !== '未知') ? profile.name : (user?.name ?? '未知');
     let task = await createTaskApi({
       title: input.title,
@@ -3344,8 +3837,10 @@ export default function App() {
     }
     await refreshTasks();
     taskSuggestionDismissedRef.current.add(convId);
-    taskSuggestionRef.current = null;
-    setTaskSuggestion(null);
+    const rest = { ...taskSuggestionRef.current };
+    delete rest[convId];
+    taskSuggestionRef.current = rest;
+    setTaskSuggestions(rest);
     setLabTaskSignal((n) => n + 1);
     showToast(`已生成任务「${task.title}」${centerNote}`);
   }
@@ -4052,6 +4547,9 @@ export default function App() {
   function jumpToMessage(id: string) {
     const el = document.getElementById(`m-${id}`);
     if (!el) return;
+    // 定位到历史消息时关闭“贴底自动跟随”，避免随后到达的消息/重渲染把视图拉回底部
+    stickBottom.current = false;
+    setAtBottom(false);
     el.scrollIntoView({ block: 'center', behavior: 'smooth' });
     el.classList.add('flash');
     window.setTimeout(() => el.classList.remove('flash'), 1600);
@@ -4385,7 +4883,7 @@ export default function App() {
     setMention(null);
     // 选完 @ 之后光标回到输入框末尾，方便接着打字
     requestAnimationFrame(() => {
-      const el = inputRef.current;
+      const el = getComposerInput();
       if (!el) return;
       el.focus();
       const end = el.value.length;
@@ -4397,7 +4895,7 @@ export default function App() {
 
   /** 在光标位置插入表情 */
   function insertEmoji(emoji: string) {
-    const el = inputRef.current;
+    const el = getComposerInput();
     const start = el?.selectionStart ?? input.length;
     const end = el?.selectionEnd ?? input.length;
     const next = input.slice(0, start) + emoji + input.slice(end);
@@ -4405,7 +4903,7 @@ export default function App() {
     if (activeId) draftsRef.current[activeId] = next;
     setEmojiOpen(false);
     requestAnimationFrame(() => {
-      const node = inputRef.current;
+      const node = getComposerInput();
       if (!node) return;
       node.focus();
       const pos = start + emoji.length;
@@ -4414,7 +4912,7 @@ export default function App() {
   }
 
   function insertAtSign() {
-    const el = inputRef.current;
+    const el = getComposerInput();
     const pos = el?.selectionStart ?? input.length;
     const next = input.slice(0, pos) + '@' + input.slice(pos);
     setInput(next);
@@ -4429,7 +4927,7 @@ export default function App() {
   }
 
   function insertSlash() {
-    const el = inputRef.current;
+    const el = getComposerInput();
     const pos = el?.selectionStart ?? input.length;
     const before = input.slice(0, pos);
     const prefix = before && !/\s$/.test(before) ? ' ' : '';
@@ -4440,7 +4938,7 @@ export default function App() {
     setSlash('');
     setSlashIndex(0);
     requestAnimationFrame(() => {
-      const node = inputRef.current;
+      const node = getComposerInput();
       if (!node) return;
       node.focus();
       const caret = before.length + prefix.length + 1;
@@ -4517,7 +5015,7 @@ export default function App() {
     });
     setMention(null);
     setMentionFiles([]);
-    requestAnimationFrame(() => inputRef.current?.focus());
+    requestAnimationFrame(() => senderRef.current?.focus());
     try {
       if (parsed.start !== null) {
         const end = parsed.end ?? parsed.start;
@@ -4548,7 +5046,7 @@ export default function App() {
   /** 执行 / 命令（先移除输入框里的 /token，再执行动作） */
   function runSlashCommand(name: string) {
     const convId = activeId;
-    const el = inputRef.current;
+    const el = getComposerInput();
     const pos = el?.selectionStart ?? input.length;
     const before = input.slice(0, pos).replace(/(^|\s)\/([^\s/]*)$/, '$1');
     const next = before + input.slice(pos);
@@ -4557,7 +5055,7 @@ export default function App() {
     setSlash(null);
     setSlashIndex(0);
     requestAnimationFrame(() => {
-      const node = inputRef.current;
+      const node = getComposerInput();
       if (!node) return;
       node.focus();
       node.setSelectionRange(before.length, before.length);
@@ -4709,6 +5207,23 @@ export default function App() {
       showToast('已解绑代码目录，回到默认工作区');
     } catch (e) {
       showToast(String((e as Error).message ?? e));
+    }
+  }
+
+  /** 移除输入框里的附件 / 文件引用 / 代码行引用（文件列表弹层与快捷入口共用） */
+  function removeComposerItem(item: { key?: React.Key }) {
+    const key = String(item.key ?? '');
+    if (key.startsWith('att:')) {
+      const idx = Number(key.slice(4));
+      setAttachments((prev) => prev.filter((_, i) => i !== idx));
+    } else if (key.startsWith('ref:')) {
+      const path = key.slice(4);
+      setFileRefs((prev) => prev.filter((x) => x.path !== path));
+    } else if (key.startsWith('line:')) {
+      const target = lineRefs.find((r) => `line:${r.path}:${r.start}:${r.end}` === key);
+      if (target) {
+        setLineRefs((prev) => prev.filter((x) => !(x.path === target.path && x.start === target.start && x.end === target.end)));
+      }
     }
   }
 
@@ -5120,7 +5635,7 @@ export default function App() {
       }
       refreshConversations();
       // 跑完也把光标放回输入框，方便连续对话
-      requestAnimationFrame(() => inputRef.current?.focus());
+      requestAnimationFrame(() => senderRef.current?.focus());
     }
   }
 
@@ -6035,7 +6550,7 @@ export default function App() {
       setInput('');
       delete draftsRef.current[runConv];
       // 发完消息后光标留在输入框，方便接着打字
-      requestAnimationFrame(() => inputRef.current?.focus());
+      requestAnimationFrame(() => senderRef.current?.focus());
     }
     setAttachments([]);
     setFileRefs([]);
@@ -6060,7 +6575,8 @@ export default function App() {
   function handleStop() {
     const convId = activeId;
     if (!convId) return;
-    if (streaming?.conversationId === convId && streaming.text) {
+    const isLiveSnapshot = liveMarked.current.has(convId);
+    if (!isLiveSnapshot && streaming?.conversationId === convId && streaming.text) {
       const s = streaming;
       setMessages((prev) => [
         ...prev,
@@ -6079,8 +6595,14 @@ export default function App() {
       ]);
     }
     clearStreaming(convId);
-    abortMap.current.get(convId)?.abort();
-    // running 标记由 handleSend 的 finally 统一清理
+    const ctl = abortMap.current.get(convId);
+    if (ctl) {
+      ctl.abort();
+    } else {
+      // 刷新/切页面后本地没有 SSE 控制器：调用服务端停止接口，后台把已生成部分落库为 interrupted
+      void stopConversationRun(convId).catch(() => { /* ignore */ });
+    }
+    // running 标记由 handleSend 的 finally 或 live 轮询统一清理
   }
 
   /** 实验室：真实群聊 → 工位块分组（群里的智能体坐一起） */
@@ -6175,14 +6697,75 @@ export default function App() {
     return { pct, total, doing, review, done, agents: agents.length, groups: labGroups.length, seg };
   }, [tasks, agents.length, labGroups.length]);
 
+  // 状态宠物：读取现有运行、审批、队列、未读、服务状态，映射成一个轻量状态快照
+  const petRunningCount = runningIds.length;
+  const petWaitingCount = (permissionReq ? 1 : 0) + (formReq ? 1 : 0) + (humanWait ? 1 : 0) + (workflowApproval ? 1 : 0);
+  const petQueuedCount = Object.values(queuedMap).reduce((n, list) => n + list.length, 0);
+  const petUnreadCount = conversations.reduce((n, c) => n + (unread[c.id] ?? 0), 0);
+  const petActiveStream = activeId ? streamingMap[activeId] : undefined;
+  const petActiveTool = petActiveStream ? [...petActiveStream.tools].reverse().find((t) => t.status === 'running') : undefined;
+  const petState: PetState = centerIssue
+    ? 'offline'
+    : petWaitingCount > 0
+      ? 'waiting'
+      : petRunningCount > 0
+        ? (petActiveStream && !petActiveStream.text && petActiveStream.tools.length === 0 ? 'thinking' : 'working')
+        : petQueuedCount > 0
+          ? 'queued'
+          : petUnreadCount > 0
+            ? 'unread'
+            : 'idle';
+  const petDetail = petState === 'waiting'
+    ? (permissionReq
+      ? '有一个操作等待你确认'
+      : formReq
+        ? '需要你填写确认信息'
+        : humanWait
+          ? `等待 ${humanWait.name} 确认`
+          : workflowApproval
+            ? '工作流走到真人确认步骤'
+            : undefined)
+    : petState === 'working' && petActiveStream
+      ? (petActiveTool ? `正在执行：${toolLabel(petActiveTool.name, petActiveTool.detail)}` : `正在执行：${petActiveStream.name}`)
+      : petState === 'thinking' && petActiveStream
+        ? `${petActiveStream.name} 正在思考…`
+        : undefined;
+
+  // Electron 桌面端：状态同步给独立悬浮宠物窗；普通浏览器模式仍使用页面内宠物
+  useEffect(() => {
+    const sbot = (window as unknown as { sbot?: any }).sbot;
+    if (!sbot?.petUpdate) return;
+    sbot.petUpdate({
+      state: petState,
+      detail: petDetail,
+      runningCount: petRunningCount,
+      waitingCount: petWaitingCount,
+      queuedCount: petQueuedCount,
+      unreadCount: petUnreadCount,
+    });
+  }, [petState, petDetail, petRunningCount, petWaitingCount, petQueuedCount, petUnreadCount]);
+
+  const petActionRef = useRef<(action: string) => void>(() => { /* noop */ });
+  petActionRef.current = (action: string) => {
+    if (action === 'stop') {
+      handleStop();
+      return;
+    }
+    if (action === 'messages' || action === 'waiting') {
+      setView('chat');
+      setDrawerOpen(false);
+      setSearchOpen(false);
+    }
+  };
+  useEffect(() => {
+    const sbot = (window as unknown as { sbot?: any }).sbot;
+    if (!sbot?.onPetAction) return;
+    const off = sbot.onPetAction((action: string) => petActionRef.current(action));
+    return () => { if (typeof off === 'function') off(); };
+  }, []);
+
   if (loading) return (
-    <div className="boot">
-      <div className="boot-logo">
-        <span className="boot-ring" />
-        <span className="boot-mark"><span>S</span></span>
-      </div>
-      <div className="boot-text">正在启动 S-BOT…</div>
-    </div>
+    <LogoLoading size="large" text="正在启动 S-BOT…" className="boot-screen" />
   );
 
   const isElectron = /Electron/.test(navigator.userAgent);
@@ -6280,396 +6863,532 @@ export default function App() {
       )}
 
       <div className="body">
-        <nav className="rail">
-          <div className={`rail-logo${view === 'home' ? ' active' : ''}`} title="首页（点击 LOGO 进入首页）" onClick={() => { setView('home'); setHomeResetKey((k) => k + 1); setHomeCompanion([]); }}><span>S</span></div>
-          {railOrder.map((id) => {
-            const item = RAIL_ITEMS[id];
-            const active = view === id;
-            const dragging = railDragId === id;
-            const drop = railDrop?.id === id && !dragging ? (railDrop.after ? ' rail-drop-after' : ' rail-drop-before') : '';
-            return (
-              <button
-                key={id}
-                draggable
-                className={`rail-btn${active ? ' active' : ''}${dragging ? ' dragging' : ''}${drop}`}
-                title={`${item.title}（可拖动调整顺序）`}
-                onDragStart={(e) => {
-                  setRailDragId(id);
-                  setRailDrop(null);
-                  railDragMovedRef.current = false;
-                  e.dataTransfer.effectAllowed = 'move';
-                  e.dataTransfer.setData('text/plain', id);
-                }}
-                onDragOver={(e) => {
-                  if (!railDragId && !e.dataTransfer.types.includes('text/plain')) return;
-                  e.preventDefault();
-                  e.dataTransfer.dropEffect = 'move';
-                  const rect = e.currentTarget.getBoundingClientRect();
-                  const after = e.clientY > rect.top + rect.height / 2;
-                  setRailDrop((prev) => (prev && prev.id === id && prev.after === after ? prev : { id, after }));
-                }}
-                onDrop={(e) => {
-                  e.preventDefault();
-                  const raw = railDragId ?? e.dataTransfer.getData('text/plain');
-                  const dragId = typeof raw === 'string' && Object.prototype.hasOwnProperty.call(RAIL_ITEMS, raw)
-                    ? (raw as RailItemId)
-                    : null;
-                  const rect = e.currentTarget.getBoundingClientRect();
-                  const after = railDrop?.id === id ? railDrop.after : e.clientY > rect.top + rect.height / 2;
-                  if (dragId && dragId !== id) {
-                    railDragMovedRef.current = true;
-                    setRailOrder((prev) => reorderRail(prev, dragId, id, after));
-                  }
-                  setRailDragId(null);
-                  setRailDrop(null);
-                }}
-                onDragEnd={() => {
-                  setRailDragId(null);
-                  setRailDrop(null);
-                }}
-                onClick={() => {
+        <AntdThemeProvider>
+          <nav className="rail">
+            <div className={`rail-logo${view === 'home' ? ' active' : ''}`} title="首页（点击 LOGO 进入首页）" onClick={() => { setView('home'); setHomeResetKey((k) => k + 1); setHomeCompanion([]); }}><span>S</span></div>
+            <div
+              className="rail-menu-scroll"
+              onDragOver={(e) => {
+                if (!railDragId && !e.dataTransfer.types.includes('text/plain')) return;
+                e.preventDefault();
+                e.dataTransfer.dropEffect = 'move';
+                const target = railDropTargetFromY(e.currentTarget, railDragId, e.clientY);
+                if (!target) return;
+                setRailDrop((prev) => (prev && prev.id === target.id && prev.after === target.after ? prev : target));
+              }}
+              onDragLeave={(e) => {
+                if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setRailDrop(null);
+              }}
+              onDrop={(e) => {
+                if (!railDragId && !e.dataTransfer.types.includes('text/plain')) return;
+                e.preventDefault();
+                e.stopPropagation();
+                const raw = railDragId ?? e.dataTransfer.getData('text/plain');
+                const dragId = typeof raw === 'string' && Object.prototype.hasOwnProperty.call(RAIL_ITEMS, raw)
+                  ? (raw as RailItemId)
+                  : null;
+                const target = railDropTargetFromY(e.currentTarget, dragId, e.clientY) ?? railDrop;
+                if (dragId && target && dragId !== target.id) {
+                  railDragMovedRef.current = true;
+                  setRailOrder((prev) => reorderRail(prev, dragId, target.id, target.after));
+                }
+                setRailDragId(null);
+                setRailDrop(null);
+              }}
+            >
+              <Menu
+                className="rail-menu"
+                mode="inline"
+                inlineCollapsed
+                selectedKeys={[view]}
+                onClick={({ key }) => {
                   if (railDragMovedRef.current) {
                     railDragMovedRef.current = false;
                     return;
                   }
-                  setView(id);
+                  setView(key as RailItemId);
                 }}
+                items={(() => {
+                  const out: any[] = [];
+                  const dropSlot = {
+                    key: '__rail_drop_slot__',
+                    className: 'rail-drop-slot',
+                    disabled: true,
+                    title: '',
+                    label: '',
+                    icon: <span className="rail-drop-slot-inner" />,
+                  };
+                  const targetIdx = railDrop && railDragId ? railOrder.indexOf(railDrop.id) : -1;
+                  const insertAt = targetIdx >= 0 ? targetIdx + (railDrop!.after ? 1 : 0) : -1;
+                  railOrder.forEach((id, index) => {
+                    if (index === insertAt) out.push({ ...dropSlot });
+                    const item = RAIL_ITEMS[id];
+                    const dragging = railDragId === id;
+                    out.push({
+                      key: id,
+                      className: dragging ? 'rail-item-dragging' : undefined,
+                      title: `${item.title}（可拖动调整顺序）`,
+                      label: item.title,
+                      icon: (
+                        <span
+                          className={`rail-drag-handle${dragging ? ' dragging' : ''}`}
+                          data-rail-id={id}
+                          draggable
+                          onDragStart={(e) => {
+                            setRailDragId(id);
+                            railDragMovedRef.current = false;
+                            e.dataTransfer.effectAllowed = 'move';
+                            e.dataTransfer.setData('text/plain', id);
+                            const container = (e.currentTarget as HTMLElement).closest('.rail-menu-scroll') as HTMLElement | null;
+                            setRailDrop(container ? railDropTargetFromY(container, id, e.clientY) : null);
+                          }}
+                          onDragEnd={() => {
+                            setRailDragId(null);
+                            setRailDrop(null);
+                          }}
+                        >
+                          <Badge count={id === 'gitlab' ? messageUnread : 0} size="small" overflowCount={9} offset={[4, -4]}>
+                            {item.icon}
+                          </Badge>
+                        </span>
+                      ),
+                    });
+                  });
+                  if (insertAt === railOrder.length) out.push({ ...dropSlot });
+                  return out;
+                })()}
+              />
+            </div>
+            <div className="rail-bottom">
+              <div className="rail-settings-wrap" data-tour="nav-settings">
+                <Menu
+                  className="rail-menu"
+                  mode="inline"
+                  inlineCollapsed
+                  selectedKeys={view === 'settings' ? ['settings'] : []}
+                  onClick={() => setView('settings')}
+                  items={[{
+                    key: 'settings',
+                    title: !profile.name || profile.name === '未知'
+                      ? '请先修改您的名称'
+                      : updateInfo?.hasUpdate
+                        ? `设置（有新版本 v${updateInfo.latest}）`
+                        : '设置',
+                    label: '设置',
+                    icon: (
+                      <Badge dot={!!updateInfo?.hasUpdate} color="#ff6a1f" offset={[2, -2]}>
+                        <SettingOutlined />
+                      </Badge>
+                    ),
+                  }]}
+                />
+              </div>
+              <Tooltip
+                placement="right"
+                title={profile.sso
+                  ? `${profile.name} · Mattermost 单点登录 @${profile.sso} · 在线`
+                  : `${profile.name} · 个人资料 / 账号`}
               >
-                {item.icon}
-                {id === 'gitlab' && messageUnread > 0 && (
-                  <span className="rail-badge">{messageUnread > 9 ? '9+' : messageUnread}</span>
-                )}
-              </button>
-            );
-          })}
-          <div className="spacer" />
-          <button
-            className={`rail-btn ${view === 'settings' ? 'active' : ''}`}
-            title={!profile.name || profile.name === '未知'
-              ? '请先修改您的名称'
-              : updateInfo?.hasUpdate
-                ? `设置（有新版本 v${updateInfo.latest}）`
-                : '设置'}
-            data-tour="nav-settings"
-            onClick={() => setView('settings')}
-          >
-            <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="3" /><path d="M19.4 15a1.6 1.6 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.6 1.6 0 0 0-1.8-.3 1.6 1.6 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1A1.6 1.6 0 0 0 9 19.4a1.6 1.6 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.6 1.6 0 0 0 .3-1.8 1.6 1.6 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1A1.6 1.6 0 0 0 4.6 9a1.6 1.6 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.6 1.6 0 0 0 1.8.3H9a1.6 1.6 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.6 1.6 0 0 0 1 1.5 1.6 1.6 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.6 1.6 0 0 0-.3 1.8V9a1.6 1.6 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.6 1.6 0 0 0-1.5 1z" /></svg>
-            {updateInfo?.hasUpdate && <span className="rail-badge upd">新</span>}
-          </button>
-          <div className="me" title={profile.sso ? `${profile.name} · Mattermost 单点登录 @${profile.sso} · 在线` : `${profile.name} · 个人资料 / 账号`} onClick={() => setLoginOpen(true)}>
-            {profile.avatar
-              ? <img className="me-avatar-img" src={profile.avatar} alt="" draggable={false} />
-              : (profile.initial || profile.name.slice(0, 1))}
-            {profile.status === 'online'
-              ? <span className="online-dot" />
-              : <span className="badge">{profile.status === 'busy' ? '忙' : '离'}</span>}
-          </div>
-        </nav>
+                <div className="me" onClick={() => setLoginOpen(true)}>
+                  {profile.avatar
+                    ? <img className="me-avatar-img" src={profile.avatar} alt="" draggable={false} />
+                    : (profile.initial || profile.name.slice(0, 1))}
+                  {profile.status === 'online'
+                    ? <span className="online-dot" />
+                    : <span className="badge">{profile.status === 'busy' ? '忙' : '离'}</span>}
+                </div>
+              </Tooltip>
+            </div>
+          </nav>
+        </AntdThemeProvider>
 
-        <aside
-          className="sidebar"
-          style={{ display: view === 'home' || view === 'agents' || view === 'skills' || view === 'models' || view === 'plugins' || view === 'gitlab' || view === 'work' || view === 'tasks' || view === 'efficiency' || view === 'lab' || view === 'servers' || view === 'network' || view === 'cloud' || view === 'settings' ? 'none' : 'flex' }}
-        >
-          <div className="side-head">
-            <h1>消息</h1>
-            <button className="side-add" data-tour="new-group" title="发起群聊" aria-label="发起群聊" onClick={() => setNewGroupOpen(true)}>
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
-                <path d="M12 5v14M5 12h14" />
-              </svg>
-            </button>
-          </div>
-          <div className="search">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5" /></svg>
-            <input
-              placeholder="搜索智能体或群聊"
+        <AntdThemeProvider>
+          <aside
+            className="sidebar"
+            style={{ display: view === 'home' || view === 'agents' || view === 'skills' || view === 'models' || view === 'plugins' || view === 'gitlab' || view === 'work' || view === 'tasks' || view === 'efficiency' || view === 'lab' || view === 'servers' || view === 'network' || view === 'cloud' || view === 'settings' ? 'none' : 'flex' }}
+          >
+            <div className="side-head">
+              <h1>消息</h1>
+              <Tooltip title="发起群聊">
+                <Button
+                  type="text"
+                  size="small"
+                  className="side-add"
+                  data-tour="new-group"
+                  aria-label="发起群聊"
+                  icon={<PlusOutlined />}
+                  onClick={() => setNewGroupOpen(true)}
+                />
+              </Tooltip>
+            </div>
+            <Input
+              className="side-search"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
+              onKeyDown={(e) => { if (e.key === 'Escape') setSearchQuery(''); }}
+              placeholder="搜索会话、联系人或消息摘要"
+              aria-label="搜索消息列表"
+              prefix={<SearchOutlined />}
+              allowClear
             />
-            {searchQuery && <button className="clear" title="清空" onClick={() => setSearchQuery('')}>×</button>}
-          </div>
-          <div className="side-scroll">
-            <div className="sec">群聊 <span>{groups.length}</span></div>
-            {groups.map((c) => (
-              <div
-                key={c.id}
-                className={`conv ${activeId === c.id ? 'active' : ''} ${dropTargetId === c.id ? 'drop-target' : ''} ${c.muted ? 'quiet' : ''}`}
-                onClick={() => { setActiveId(c.id); setView('chat'); setDrawerOpen(false); setSearchOpen(false); }}
-                onContextMenu={(e) => { e.preventDefault(); setCtxMenu({ x: e.clientX, y: e.clientY, conv: c }); }}
-                {...convDirDrop(c.id)}
-                onDragOver={(e) => {
-                  if (!hasMemberDrag(e)) return;
-                  e.preventDefault();
-                  e.dataTransfer.dropEffect = 'copy';
-                  setDropTargetId(c.id);
-                }}
-                onDragLeave={(e) => {
-                  if (!(e.currentTarget as HTMLElement).contains(e.relatedTarget as Node | null)) {
-                    setDropTargetId((prev) => (prev === c.id ? null : prev));
-                  }
-                }}
-                onDrop={(e) => {
-                  if (!hasMemberDrag(e)) return;
-                  e.preventDefault();
-                  const payload = readMemberDrag(e);
-                  setDropTargetId(null);
-                  setDraggingMember(null);
-                  if (payload) void dropMemberIntoGroup(c.id, payload);
-                }}
-              >
-                <div className={`stack ${runningIds.includes(c.id) ? 'running' : ''}`}>
-                  {c.members.slice(0, 3).map((m) => (
-                    <Avatar key={m.memberId} name={m.name} initial={m.initial} color={m.color} avatar={m.avatar} size={22} />
-                  ))}
-                </div>
-                <div className="conv-main">
-                  <div className="conv-top">
-                    <span className="conv-name">{c.title}</span>
-                    <span className="conv-right">
-                      {c.muted && <span className="conv-quiet-tag" title="只显示数量不提醒">不提醒</span>}
-                      <span className="conv-time">{c.lastMessage ? fmtTime(c.lastMessage.at) : ''}</span>
-                      <span className="conv-badges">
-                        {activeTaskCount(c.id) > 0 && <span className="cb-task">{activeTaskCount(c.id)} 任务</span>}
-                        {(unread[c.id] ?? 0) > 0 && <span className="cb-unread">{unread[c.id]}</span>}
-                      </span>
-                    </span>
-                  </div>
-                  <div className="conv-sub">
-                    {c.lastMessage ? `${c.lastMessage.authorName}：${c.lastMessage.text}` : '还没有消息'}
-                  </div>
-                </div>
-              </div>
-            ))}
-
-            <button
-              type="button"
-              className={`sec sec-toggle ${agentsOpen || searchQuery.trim() ? 'open' : ''}`}
-              aria-expanded={agentsOpen || !!searchQuery.trim()}
-              title={agentsOpen || searchQuery.trim() ? '收起智能体' : '展开智能体'}
-              onClick={() => toggleSideGroup('agents')}
-            >
-              <span className="sec-left">
-                <i className="sec-caret">▸</i>智能体
-                <span>{dms.length}</span>
-              </span>
-            </button>
-            <div className={`side-group-body ${agentsOpen || searchQuery.trim() ? 'open' : ''}`}>
-              <div className="side-group-inner">
-                {dms.map((c) => {
-              const m = c.members[0];
-              return (
-                <div
-                  key={c.id}
-                  className={`conv ${activeId === c.id ? 'active' : ''} ${draggingMember?.id === m?.memberId ? 'dragging' : ''} ${c.muted ? 'quiet' : ''}`}
-                  draggable={!!m}
-                  {...convDirDrop(c.id)}
-                  onDragStart={(e) => {
-                    if (!m) return;
-                    const payload: MemberPayload = { kind: 'agent', id: m.memberId, name: m.name };
-                    setMemberDrag(e, payload);
-                    setDraggingMember(payload);
-                  }}
-                  onDragEnd={() => { setDraggingMember(null); setDropTargetId(null); }}
-                  onClick={() => { setActiveId(c.id); setView('chat'); setDrawerOpen(false); setSearchOpen(false); }}
-                  onContextMenu={(e) => { e.preventDefault(); setCtxMenu({ x: e.clientX, y: e.clientY, conv: c }); }}
-                >
-                  {m && (
-                    <span className={`av-wrap ${runningIds.includes(c.id) ? 'running' : ''}`}>
-                      <Avatar name={m.name} initial={m.initial} color={m.color} avatar={m.avatar} />
-                    </span>
-                  )}
-                  <div className="conv-main">
-                    <div className="conv-top">
-                      <span className="conv-name">{c.title}</span>
-                      <span className="conv-right">
-                        {c.muted && <span className="conv-quiet-tag" title="只显示数量不提醒">不提醒</span>}
-                        <span className="conv-time">{c.lastMessage ? fmtTime(c.lastMessage.at) : ''}</span>
-                        <span className="conv-badges">
-                          {activeTaskCount(c.id) > 0 && <span className="cb-task">{activeTaskCount(c.id)} 任务</span>}
-                          {(unread[c.id] ?? 0) > 0 && <span className="cb-unread">{unread[c.id]}</span>}
-                        </span>
-                      </span>
-                    </div>
-                    <div className="conv-sub">{c.lastMessage?.text ?? m?.role ?? ''}</div>
-                  </div>
-                </div>
-              );
-                })}
-              </div>
-            </div>
-
-            {(() => {
-              const q = searchQuery.trim().toLowerCase();
-              const shown = mmUsers.filter((u) => !q || `${u.name} ${u.username} ${u.role}`.toLowerCase().includes(q));
-              if (!shown.length) return null;
-              const expanded = colleaguesOpen || !!q;
-              return (
+            <Segmented
+              className="side-filter"
+              block
+              size="small"
+              value={sideFilter}
+              onChange={(v) => setSideFilter(v as 'all' | 'unread')}
+              options={[
+                { label: '全部', value: 'all' },
+                { label: totalUnread > 0 ? `未读 ${totalUnread > 99 ? '99+' : totalUnread}` : '未读', value: 'unread' },
+              ]}
+            />
+            <div className="side-scroll">
+              {(groups.length > 0 || (!sideQuery && !onlyUnread)) && (
                 <>
-                  <button
-                    type="button"
-                    className={`sec sec-toggle ${expanded ? 'open' : ''}`}
-                    aria-expanded={expanded}
-                    title={expanded ? '收起同事' : '展开 Mattermost 同事'}
-                    onClick={() => setColleaguesOpen((v) => !v)}
-                  >
-                    <span className="sec-left">
-                      <i className="sec-caret">▸</i>同事
-                      <span>{mmUsers.filter((u) => u.online).length} 在线</span>
-                    </span>
-                  </button>
-                  <div className={`side-group-body ${expanded ? 'open' : ''}`}>
+                  <SideSectionHead
+                    label="群聊"
+                    count={groups.length}
+                    unreadCount={groupUnread}
+                    runningCount={groupRunning}
+                    open={groupsOpen || !!sideQuery}
+                    onToggle={() => toggleSideGroup('groups')}
+                  />
+                  <div className={`side-group-body ${groupsOpen || sideQuery ? 'open' : ''}`}>
                     <div className="side-group-inner">
-                      {shown.map((u) => {
-                    const conv = u.humanId
-                      ? conversations.find((c) => c.type === 'dm' && c.members.some((m) => m.memberId === u.humanId))
-                      : undefined;
-                    return (
-                      <div
-                        key={u.id}
-                        className={`conv human ${conv && activeId === conv.id ? 'active' : ''}`}
-                        title={`${u.name}${u.username ? ` (@${u.username})` : ''} · 点击打开 Mattermost 私聊`}
-                        onClick={() => void openMattermostColleague(u)}
-                      >
-                        <span className={`av-online-wrap ${conv && runningIds.includes(conv.id) ? 'running' : ''}`}>
-                          <Avatar name={u.name} initial={u.initial} color="#5B8CFF" avatar={u.humanId ? humans.find((h) => h.id === u.humanId)?.avatar : undefined} />
-                          {u.online && <span className="human-online" />}
-                        </span>
-                        <div className="conv-main">
-                          <div className="conv-top">
-                            <span className="conv-name">{u.name}</span>
-                            <span className="conv-right">
-                              <span className={`conv-time ${u.online ? 'online-text' : ''}`}>{u.online ? '在线' : '离线'}</span>
-                              {conv && (unread[conv.id] ?? 0) > 0 && <span className="cb-unread">{unread[conv.id]}</span>}
-                            </span>
+                      {groups.map((c) => {
+                        const unreadCount = unread[c.id] ?? 0;
+                        const running = runningSet.has(c.id);
+                        const openConv = () => { setActiveId(c.id); setView('chat'); setDrawerOpen(false); setSearchOpen(false); };
+                        const preview = sidebarPreview(c, { isGroup: true, running, fallback: '还没有消息' });
+                        return (
+                          <div
+                            key={c.id}
+                            className={`conv ${activeId === c.id ? 'active' : ''} ${dropTargetId === c.id ? 'drop-target' : ''} ${c.muted ? 'quiet' : ''} ${unreadCount > 0 ? 'unread' : ''}`}
+                            role="button"
+                            tabIndex={0}
+                            onClick={openConv}
+                            onKeyDown={(e) => convKeyActivate(e, openConv)}
+                            onContextMenu={(e) => { e.preventDefault(); setCtxMenu({ x: e.clientX, y: e.clientY, conv: c }); }}
+                            {...convDirDrop(c.id)}
+                            onDragOver={(e) => {
+                              if (!hasMemberDrag(e)) return;
+                              e.preventDefault();
+                              e.dataTransfer.dropEffect = 'copy';
+                              setDropTargetId(c.id);
+                            }}
+                            onDragLeave={(e) => {
+                              if (!(e.currentTarget as HTMLElement).contains(e.relatedTarget as Node | null)) {
+                                setDropTargetId((prev) => (prev === c.id ? null : prev));
+                              }
+                            }}
+                            onDrop={(e) => {
+                              if (!hasMemberDrag(e)) return;
+                              e.preventDefault();
+                              const payload = readMemberDrag(e);
+                              setDropTargetId(null);
+                              setDraggingMember(null);
+                              if (payload) void dropMemberIntoGroup(c.id, payload);
+                            }}
+                          >
+                            <div className={`stack ${running ? 'running' : ''}`}>
+                              {c.members.slice(0, 3).map((m) => (
+                                <Avatar key={m.memberId} name={m.name} initial={m.initial} color={m.color} avatar={m.avatar} size={22} />
+                              ))}
+                              {c.members.length > 3 && <span className="stack-more" title={`共 ${c.members.length} 位成员`}>+{c.members.length - 3}</span>}
+                            </div>
+                            <div className="conv-main">
+                              <div className="conv-top">
+                                <span className="conv-name">{highlightText(c.title, sideQuery)}</span>
+                                <span className="conv-right">
+                                  {c.muted && (
+                                    <Tooltip title="消息免打扰"><AudioMutedOutlined className="side-muted-icon" /></Tooltip>
+                                  )}
+                                  {c.lastMessage && (
+                                    <Tooltip title={new Date(c.lastMessage.at).toLocaleString('zh-CN')}>
+                                      <span className="conv-time">{fmtSidebarTime(c.lastMessage.at)}</span>
+                                    </Tooltip>
+                                  )}
+                                </span>
+                              </div>
+                              <div className="conv-bottom">
+                                <div className="conv-sub" title={preview}>{highlightText(preview, sideQuery)}</div>
+                                <span className="conv-badges">
+                                  {renderTaskBadges(c.id)}
+                                  {unreadCount > 0 && <Badge count={unreadCount} size="small" overflowCount={99} className="side-unread-badge" />}
+                                </span>
+                              </div>
+                            </div>
                           </div>
-                          <div className="conv-sub">
-                            {conv?.lastMessage
-                              ? `${conv.lastMessage.authorName}：${conv.lastMessage.text}`
-                              : `${u.username ? `@${u.username}` : ''}${u.username && u.role ? ' · ' : ''}${u.role || 'Mattermost 同事'}`}
-                          </div>
-                        </div>
-                      </div>
-                    );
+                        );
                       })}
                     </div>
                   </div>
                 </>
-              );
-            })()}
+              )}
 
-            {(lanPeerRows.length > 0 || offlineP2pDms.length > 0) && (
-              <>
-                <button
-                  type="button"
-                  className={`sec sec-toggle ${humansOpen || searchQuery.trim() ? 'open' : ''}`}
-                  aria-expanded={humansOpen || !!searchQuery.trim()}
-                  title={humansOpen || searchQuery.trim() ? '收起真人' : '展开真人'}
-                  onClick={() => toggleSideGroup('humans')}
-                >
-                  <span className="sec-left">
-                    <i className="sec-caret">▸</i>真人
-                    <span>{lanPeerRows.length} 在线</span>
-                  </span>
-                </button>
-                <div className={`side-group-body ${humansOpen || searchQuery.trim() ? 'open' : ''}`}>
-                  <div className="side-group-inner">
-                {lanPeerRows.map(({ peer: p, conv }) => (
-                  <div
-                    key={p.id}
-                    className={`conv human ${conv && activeId === conv.id ? 'active' : ''}`}
-                    title={`${p.host} · 点击聊天，拖到群聊可邀请`}
-                    draggable
-                    onDragStart={(e) => {
-                      const payload: MemberPayload = { kind: 'human', id: p.id, name: p.name };
-                      setMemberDrag(e, payload);
-                      setDraggingMember(payload);
-                    }}
-                    onDragEnd={() => { setDraggingMember(null); setDropTargetId(null); }}
-                    onContextMenu={(e) => openHumanMenu(e, {
-                      id: p.id,
-                      name: p.name,
-                      remark: humans.find((x) => x.id === p.id)?.remark,
-                    })}
-                    onClick={() => (conv ? (setActiveId(conv.id), setView('chat'), setDrawerOpen(false), setSearchOpen(false)) : openLanPeerDm(p))}
-                  >
-                    <span className={`av-online-wrap ${conv && runningIds.includes(conv.id) ? 'running' : ''}`}>
-                      <Avatar name={p.name} initial={p.initial || p.name.slice(0, 1)} color={p.color} avatar={humans.find((h) => h.id === p.id)?.avatar} />
-                      <span className="human-online" />
-                    </span>
-                    <div className="conv-main">
-                      <div className="conv-top">
-                        <span className="conv-name">{humanDisplay(p.id, p.name)}</span>
-                        <span className="conv-right">
-                          <span className="conv-time online-text">在线</span>
-                          {conv && (unread[conv.id] ?? 0) > 0 && <span className="cb-unread">{unread[conv.id]}</span>}
-                        </span>
-                      </div>
-                      <div className="conv-sub">
-                        <span className="peer-ip" title={`真实 IP：${p.host}`}>{p.host}</span>
-                        {conv?.lastMessage ? (
-                          <> · {conv.lastMessage.authorName}：{conv.lastMessage.text}</>
-                        ) : (
-                          p.role ? <> · {p.role}</> : null
-                        )}
-                      </div>
+              {(dms.length > 0 || (!sideQuery && !onlyUnread)) && (
+                <>
+                  <SideSectionHead
+                    label="智能体"
+                    count={dms.length}
+                    unreadCount={dmUnread}
+                    runningCount={dmRunning}
+                    open={agentsOpen || !!sideQuery}
+                    onToggle={() => toggleSideGroup('agents')}
+                  />
+                  <div className={`side-group-body ${agentsOpen || sideQuery ? 'open' : ''}`}>
+                    <div className="side-group-inner">
+                      {dms.map((c) => {
+                        const m = c.members[0];
+                        const unreadCount = unread[c.id] ?? 0;
+                        const running = runningSet.has(c.id);
+                        const openConv = () => { setActiveId(c.id); setView('chat'); setDrawerOpen(false); setSearchOpen(false); };
+                        const preview = sidebarPreview(c, { running, fallback: m?.role ?? '' });
+                        return (
+                          <div
+                            key={c.id}
+                            className={`conv ${activeId === c.id ? 'active' : ''} ${draggingMember?.id === m?.memberId ? 'dragging' : ''} ${c.muted ? 'quiet' : ''} ${unreadCount > 0 ? 'unread' : ''}`}
+                            role="button"
+                            tabIndex={0}
+                            draggable={!!m}
+                            {...convDirDrop(c.id)}
+                            onDragStart={(e) => {
+                              if (!m) return;
+                              const payload: MemberPayload = { kind: 'agent', id: m.memberId, name: m.name };
+                              setMemberDrag(e, payload);
+                              setDraggingMember(payload);
+                            }}
+                            onDragEnd={() => { setDraggingMember(null); setDropTargetId(null); }}
+                            onClick={openConv}
+                            onKeyDown={(e) => convKeyActivate(e, openConv)}
+                            onContextMenu={(e) => { e.preventDefault(); setCtxMenu({ x: e.clientX, y: e.clientY, conv: c }); }}
+                          >
+                            {m && (
+                              <span className={`av-wrap ${running ? 'running' : ''}`}>
+                                <Avatar name={m.name} initial={m.initial} color={m.color} avatar={m.avatar} />
+                              </span>
+                            )}
+                            <div className="conv-main">
+                              <div className="conv-top">
+                                <span className="conv-name">{highlightText(c.title, sideQuery)}</span>
+                                <span className="conv-right">
+                                  {c.muted && (
+                                    <Tooltip title="消息免打扰"><AudioMutedOutlined className="side-muted-icon" /></Tooltip>
+                                  )}
+                                  {c.lastMessage && (
+                                    <Tooltip title={new Date(c.lastMessage.at).toLocaleString('zh-CN')}>
+                                      <span className="conv-time">{fmtSidebarTime(c.lastMessage.at)}</span>
+                                    </Tooltip>
+                                  )}
+                                </span>
+                              </div>
+                              <div className="conv-bottom">
+                                <div className="conv-sub" title={preview}>{highlightText(preview, sideQuery)}</div>
+                                <span className="conv-badges">
+                                  {renderTaskBadges(c.id)}
+                                  {unreadCount > 0 && <Badge count={unreadCount} size="small" overflowCount={99} className="side-unread-badge" />}
+                                </span>
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      })}
                     </div>
                   </div>
-                ))}
-                {offlineP2pDms.map((c) => {
-                  const m = c.members.find((x) => x.memberType === 'human');
-                  return (
-                    <div
-                      key={c.id}
-                      className={`conv human ${activeId === c.id ? 'active' : ''}`}
-                      title={`${m?.name ?? c.title} · 离线，可查看历史`}
-                      onContextMenu={(e) => {
-                        if (!m) return;
-                        openHumanMenu(e, { id: m.memberId, name: m.name, remark: humans.find((x) => x.id === m.memberId)?.remark });
-                      }}
-                      onClick={() => { setActiveId(c.id); setView('chat'); setDrawerOpen(false); setSearchOpen(false); }}
-                    >
-                      <span className={`av-online-wrap ${runningIds.includes(c.id) ? 'running' : ''}`}>
-                        <Avatar name={m?.name ?? c.title} initial={m?.initial ?? ''} color={m?.color ?? '#6B7385'} avatar={m?.avatar || (m ? humans.find((h) => h.id === m.memberId)?.avatar : undefined)} />
-                      </span>
-                      <div className="conv-main">
-                        <div className="conv-top">
-                          <span className="conv-name">{m ? humanDisplay(m.memberId, m.name) : c.title}</span>
-                          <span className="conv-right">
-                            <span className="conv-time">{c.lastMessage ? fmtTime(c.lastMessage.at) : '离线'}</span>
-                            {(unread[c.id] ?? 0) > 0 && <span className="cb-unread">{unread[c.id]}</span>}
-                          </span>
-                        </div>
-                        <div className="conv-sub">
-                          {c.lastMessage ? `${c.lastMessage.authorName}：${c.lastMessage.text}` : (m?.role || '同事')}
-                        </div>
-                      </div>
+                </>
+              )}
+
+              {colleagueRows.length > 0 && (
+                <>
+                  <SideSectionHead
+                    label="同事"
+                    count={colleagueRows.length}
+                    extra={`${colleagueOnline} 在线`}
+                    unreadCount={colleagueUnread}
+                    runningCount={colleagueRunning}
+                    open={colleaguesOpen || !!sideQuery}
+                    onToggle={() => toggleSideGroup('colleagues')}
+                  />
+                  <div className={`side-group-body ${colleaguesOpen || sideQuery ? 'open' : ''}`}>
+                    <div className="side-group-inner">
+                      {colleagueRows.map(({ user: u, conv }) => {
+                        const unreadCount = conv ? (unread[conv.id] ?? 0) : 0;
+                        const running = !!conv && runningSet.has(conv.id);
+                        const fallback = `${u.username ? `@${u.username}` : ''}${u.username && u.role ? ' · ' : ''}${u.role || 'Mattermost 同事'}`;
+                        const preview = conv ? sidebarPreview(conv, { isGroup: true, running, fallback }) : fallback;
+                        const openColleague = () => void openMattermostColleague(u);
+                        return (
+                          <div
+                            key={u.id}
+                            className={`conv human ${conv && activeId === conv.id ? 'active' : ''} ${unreadCount > 0 ? 'unread' : ''}`}
+                            role="button"
+                            tabIndex={0}
+                            title={`${u.name}${u.username ? ` (@${u.username})` : ''} · 点击打开 Mattermost 私聊`}
+                            onClick={openColleague}
+                            onKeyDown={(e) => convKeyActivate(e, openColleague)}
+                          >
+                            <span className={`av-online-wrap ${running ? 'running' : ''}`}>
+                              <Avatar name={u.name} initial={u.initial} color="#5B8CFF" avatar={u.humanId ? humans.find((h) => h.id === u.humanId)?.avatar : undefined} />
+                              {u.online && <span className="human-online" />}
+                            </span>
+                            <div className="conv-main">
+                              <div className="conv-top">
+                                <span className="conv-name">{highlightText(u.name, sideQuery)}</span>
+                                <span className="conv-right">
+                                  <Badge status={u.online ? 'success' : 'default'} text={u.online ? '在线' : '离线'} className="side-presence" />
+                                </span>
+                              </div>
+                              <div className="conv-bottom">
+                                <div className="conv-sub" title={preview}>{highlightText(preview, sideQuery)}</div>
+                                <span className="conv-badges">
+                                  {unreadCount > 0 && <Badge count={unreadCount} size="small" overflowCount={99} className="side-unread-badge" />}
+                                </span>
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      })}
                     </div>
-                  );
-                })}
+                  </div>
+                </>
+              )}
+
+              {(lanPeerRows.length > 0 || offlineP2pDms.length > 0) && (
+                <>
+                  <SideSectionHead
+                    label="真人"
+                    count={lanPeerRows.length + offlineP2pDms.length}
+                    extra={`${lanPeerRows.length} 在线`}
+                    unreadCount={humanUnread}
+                    runningCount={humanRunning}
+                    open={humansOpen || !!sideQuery}
+                    onToggle={() => toggleSideGroup('humans')}
+                  />
+                  <div className={`side-group-body ${humansOpen || sideQuery ? 'open' : ''}`}>
+                    <div className="side-group-inner">
+                      {lanPeerRows.map(({ peer: p, conv }) => {
+                        const unreadCount = conv ? (unread[conv.id] ?? 0) : 0;
+                        const running = !!conv && runningSet.has(conv.id);
+                        const preview = conv ? sidebarPreview(conv, { isGroup: true, running }) : (p.role || '');
+                        const openRow = () => (conv ? (setActiveId(conv.id), setView('chat'), setDrawerOpen(false), setSearchOpen(false)) : openLanPeerDm(p));
+                        return (
+                          <div
+                            key={p.id}
+                            className={`conv human ${conv && activeId === conv.id ? 'active' : ''} ${unreadCount > 0 ? 'unread' : ''}`}
+                            role="button"
+                            tabIndex={0}
+                            title={`${p.host} · 点击聊天，拖到群聊可邀请`}
+                            draggable
+                            onDragStart={(e) => {
+                              const payload: MemberPayload = { kind: 'human', id: p.id, name: p.name };
+                              setMemberDrag(e, payload);
+                              setDraggingMember(payload);
+                            }}
+                            onDragEnd={() => { setDraggingMember(null); setDropTargetId(null); }}
+                            onContextMenu={(e) => openHumanMenu(e, {
+                              id: p.id,
+                              name: p.name,
+                              remark: humans.find((x) => x.id === p.id)?.remark,
+                            })}
+                            onClick={openRow}
+                            onKeyDown={(e) => convKeyActivate(e, openRow)}
+                          >
+                            <span className={`av-online-wrap ${running ? 'running' : ''}`}>
+                              <Avatar name={p.name} initial={p.initial || p.name.slice(0, 1)} color={p.color} avatar={humans.find((h) => h.id === p.id)?.avatar} />
+                              <span className="human-online" />
+                            </span>
+                            <div className="conv-main">
+                              <div className="conv-top">
+                                <span className="conv-name">{highlightText(humanDisplay(p.id, p.name), sideQuery)}</span>
+                                <span className="conv-right">
+                                  <span className="conv-time online-text">在线</span>
+                                </span>
+                              </div>
+                              <div className="conv-bottom">
+                                <div className="conv-sub" title={p.host}>
+                                  <span className="peer-ip" title={`真实 IP：${p.host}`}>{highlightText(p.host, sideQuery)}</span>
+                                  {preview ? <> · {highlightText(preview, sideQuery)}</> : null}
+                                </div>
+                                <span className="conv-badges">
+                                  {unreadCount > 0 && <Badge count={unreadCount} size="small" overflowCount={99} className="side-unread-badge" />}
+                                </span>
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      })}
+                      {offlineP2pDms.map((c) => {
+                        const m = c.members.find((x) => x.memberType === 'human');
+                        const unreadCount = unread[c.id] ?? 0;
+                        const running = runningSet.has(c.id);
+                        const preview = sidebarPreview(c, { isGroup: true, running, fallback: m?.role || '同事' });
+                        const openConv = () => { setActiveId(c.id); setView('chat'); setDrawerOpen(false); setSearchOpen(false); };
+                        return (
+                          <div
+                            key={c.id}
+                            className={`conv human ${activeId === c.id ? 'active' : ''} ${unreadCount > 0 ? 'unread' : ''}`}
+                            role="button"
+                            tabIndex={0}
+                            title={`${m?.name ?? c.title} · 离线，可查看历史`}
+                            onContextMenu={(e) => {
+                              if (!m) return;
+                              openHumanMenu(e, { id: m.memberId, name: m.name, remark: humans.find((x) => x.id === m.memberId)?.remark });
+                            }}
+                            onClick={openConv}
+                            onKeyDown={(e) => convKeyActivate(e, openConv)}
+                          >
+                            <span className={`av-online-wrap ${running ? 'running' : ''}`}>
+                              <Avatar name={m?.name ?? c.title} initial={m?.initial ?? ''} color={m?.color ?? '#6B7385'} avatar={m?.avatar || (m ? humans.find((h) => h.id === m.memberId)?.avatar : undefined)} />
+                            </span>
+                            <div className="conv-main">
+                              <div className="conv-top">
+                                <span className="conv-name">{highlightText(m ? humanDisplay(m.memberId, m.name) : c.title, sideQuery)}</span>
+                                <span className="conv-right">
+                                  <span className="conv-time">{c.lastMessage ? fmtSidebarTime(c.lastMessage.at) : '离线'}</span>
+                                </span>
+                              </div>
+                              <div className="conv-bottom">
+                                <div className="conv-sub" title={preview}>{highlightText(preview, sideQuery)}</div>
+                                <span className="conv-badges">
+                                  {unreadCount > 0 && <Badge count={unreadCount} size="small" overflowCount={99} className="side-unread-badge" />}
+                                </span>
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </>
+              )}
+
+              {sideHasNoResults && (
+                <div className="side-empty-ant">
+                  <Empty
+                    image={Empty.PRESENTED_IMAGE_SIMPLE}
+                    description={sideQuery ? '没有匹配的会话或联系人' : onlyUnread ? '暂无未读消息' : '还没有会话'}
+                  />
+                </div>
+              )}
+
+              {centerIssue && (
+                <div className="locked-row" onClick={() => setView('settings')}>
+                  <div className="lk">
+                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                      <path d="M7 18h10a4 4 0 0 0 .6-7.96A6 6 0 0 0 6 9.5 4.5 4.5 0 0 0 7 18z" />
+                    </svg>
+                  </div>
+                  <div>
+                    <div className="t">请配置服务端体验更多服务</div>
+                    <div className="s">默认 10.201.2.38:8085 连接不上，可在设置 → 服务端里填写内网服务端地址</div>
                   </div>
                 </div>
-              </>
-            )}
+              )}
+            </div>
+          </aside>
+        </AntdThemeProvider>
 
-            {searchQuery && groups.length === 0 && dms.length === 0 && mmUsers.filter((u) => `${u.name} ${u.username} ${u.role}`.toLowerCase().includes(searchQuery.trim().toLowerCase())).length === 0 && lanPeerRows.length === 0 && offlineP2pDms.length === 0 && (
-              <div className="side-empty">没有匹配的会话</div>
-            )}
-
-            {centerIssue && (
-              <div className="locked-row" onClick={() => setView('settings')}>
-                <div className="lk">
-                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-                    <path d="M7 18h10a4 4 0 0 0 .6-7.96A6 6 0 0 0 6 9.5 4.5 4.5 0 0 0 7 18z" />
-                  </svg>
-                </div>
-                <div>
-                  <div className="t">请配置服务端体验更多服务</div>
-                  <div className="s">默认 10.201.2.38:8085 连接不上，可在设置 → 服务端里填写内网服务端地址</div>
-                </div>
-              </div>
-            )}
-          </div>
-        </aside>
-
+        <AntdThemeProvider>
         <main
           className={`main ${chatDrop ? 'drop-member' : ''} ${view === 'chat' && active && outlineOpen ? 'outline-open' : ''} ${view === 'chat' && active && outlineOpen && dockTab === 'code' ? 'dock-code' : ''}`}
           style={{ ['--code-dock-w' as string]: codeDockWidth ? `${codeDockWidth}px` : undefined } as Record<string, string | undefined>}
@@ -6806,6 +7525,7 @@ export default function App() {
               models={models}
               kbs={kbs}
               userId={user?.id}
+              creatorName={(profile.name && profile.name !== '未知') ? profile.name : (user?.name ?? '')}
               onOpen={openAgentDm}
               onCreate={handleCreateAgent}
               onImportPack={handleImportPack}
@@ -6815,6 +7535,7 @@ export default function App() {
               onDuplicate={handleDuplicateAgent}
               onConfirm={(opts) => setConfirmState(opts)}
               onToast={showToast}
+              onClone={(id) => void openAgentClone(id)}
             />
           ) : view === 'skills' ? (
             <SkillsPage />
@@ -6848,7 +7569,7 @@ export default function App() {
           ) : view === 'network' ? (
             <NetworkPage onToast={showToast} />
           ) : view === 'models' ? (
-            <Suspense fallback={<div className="page model-page"><div className="mt-empty">正在加载模型拓扑…</div></div>}>
+            <Suspense fallback={<div className="page model-page"><LogoLoading className="logo-loading-page" text="正在加载模型拓扑…" /></div>}>
               <ModelTopology
                 onToast={showToast}
                 onOpenSettings={() => setView('settings')}
@@ -6866,11 +7587,11 @@ export default function App() {
               />
             </Suspense>
           ) : view === 'efficiency' ? (
-            <Suspense fallback={<div className="page eff-page"><div className="eff-empty">正在加载效能中心…</div></div>}>
+            <Suspense fallback={<div className="page eff-page"><LogoLoading className="logo-loading-page" text="正在加载效能中心…" /></div>}>
               <EfficiencyCenterPage onToast={showToast} />
             </Suspense>
           ) : view === 'gitlab' ? (
-            <Suspense fallback={<div className="page gl-page"><div className="mt-empty">正在加载消息中心…</div></div>}>
+            <Suspense fallback={<div className="page gl-page"><LogoLoading className="logo-loading-page" text="正在加载消息中心…" /></div>}>
               <GitLabPage
                 onToast={showToast}
                 conversation={active ? { id: active.id, title: active.title } : null}
@@ -6899,11 +7620,11 @@ export default function App() {
           ) : view === 'cloud' ? (
             <CloudPage onToast={showToast} onSynced={() => { void fetchAgents().then(setAgents).catch(() => { /* ignore */ }); }} />
           ) : view === 'work' ? (
-            <Suspense fallback={<div className="page work-page"><div className="mt-empty">正在加载工作内容…</div></div>}>
+            <Suspense fallback={<div className="page work-page"><LogoLoading className="logo-loading-page" text="正在加载工作内容…" /></div>}>
               <WorkReportPage onToast={showToast} />
             </Suspense>
           ) : view === 'tasks' ? (
-            <Suspense fallback={<div className="page work-page"><div className="mt-empty">正在加载任务管理…</div></div>}>
+            <Suspense fallback={<div className="page work-page"><LogoLoading className="logo-loading-page" text="正在加载任务管理…" /></div>}>
               <TaskManagementPage
                 agents={agents}
                 conversations={conversations}
@@ -6957,84 +7678,99 @@ export default function App() {
                     />
                   )}
                   <div className="chat-outline-head">
-                    <div className="dock-tabs">
-                      <button
-                        className={dockTab === 'outline' ? 'on' : ''}
-                        onClick={() => { setDockTab('outline'); setCodeMax(false); }}
-                      >
-                        对话目录 <span>{outlineItems.length}</span>
-                      </button>
-                      <button
-                        className={dockTab === 'code' ? 'on' : ''}
-                        onClick={() => { codeManualClosedRef.current = false; setDockTab('code'); }}
-                      >
-                        代码
-                      </button>
+                    <Segmented
+                      size="small"
+                      className="dock-tabs"
+                      value={dockTab}
+                      onChange={(v) => {
+                        if (v === 'outline') { setDockTab('outline'); setCodeMax(false); }
+                        else { codeManualClosedRef.current = false; setDockTab('code'); }
+                      }}
+                      options={[
+                        {
+                          value: 'outline',
+                          label: (
+                            <span className="dock-tab-label">
+                              <MenuOutlined /> 对话目录 <span className="dock-tab-count">{outlineItems.length}</span>
+                            </span>
+                          ),
+                        },
+                        { value: 'code', label: <span className="dock-tab-label"><CodeOutlined /> 代码</span> },
+                      ]}
+                    />
+                    <div className="chat-outline-actions">
+                      {dockTab === 'code' && (
+                        <>
+                          <Tooltip title={codeMax ? '还原面板大小' : '放大，占满 S-BOT 窗口'}>
+                            <Button
+                              size="small"
+                              type="text"
+                              icon={codeMax ? <CompressOutlined /> : <ExpandOutlined />}
+                              onClick={() => setCodeMax((v) => !v)}
+                            />
+                          </Tooltip>
+                          <Tooltip title="脱离 S-BOT，到独立窗口打开代码面板">
+                            <Button size="small" type="text" icon={<ExportOutlined />} onClick={detachCodeWindow} />
+                          </Tooltip>
+                        </>
+                      )}
+                      <Tooltip title="收起面板">
+                        <Button
+                          size="small"
+                          type="text"
+                          icon={<RightOutlined />}
+                          onClick={() => { codeManualClosedRef.current = true; setOutlineOpen(false); setCodeMax(false); }}
+                        />
+                      </Tooltip>
                     </div>
-                    {dockTab === 'code' && (
-                      <>
-                        <button
-                          className="chat-outline-collapse"
-                          title={codeMax ? '还原面板大小' : '放大，占满 S-BOT 窗口'}
-                          onClick={() => setCodeMax((v) => !v)}
-                        >
-                          {codeMax ? '⤡' : '⤢'}
-                        </button>
-                        <button
-                          className="chat-outline-collapse"
-                          title="脱离 S-BOT，到独立窗口打开代码面板"
-                          onClick={detachCodeWindow}
-                        >
-                          ⧉
-                        </button>
-                      </>
-                    )}
-                    <button
-                      className="chat-outline-collapse"
-                      title="收起面板"
-                      onClick={() => { codeManualClosedRef.current = true; setOutlineOpen(false); setCodeMax(false); }}
-                    >
-                      ›
-                    </button>
                   </div>
                   {dockTab === 'outline' && (
                     <>
-                      <label className="chat-outline-search">
-                        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5" /></svg>
-                        <input
+                      <div className="chat-outline-search">
+                        <Input
+                          size="small"
+                          prefix={<SearchOutlined />}
+                          allowClear
                           value={outlineQuery}
                           onChange={(e) => setOutlineQuery(e.target.value)}
                           placeholder="搜索提问"
                           aria-label="搜索对话目录"
                         />
-                        {outlineQuery && (
-                          <button onClick={() => setOutlineQuery('')} title="清空">✕</button>
-                        )}
-                      </label>
-                      <div className="chat-outline-list">
-                        {outlineShown.length === 0 ? (
-                          <div className="chat-outline-empty">{outlineQuery ? '没有匹配的提问' : '还没有你的提问'}</div>
-                        ) : outlineShown.map((item) => (
-                          <button
+                      </div>
+                      <List
+                        className="chat-outline-list"
+                        split={false}
+                        dataSource={outlineShown}
+                        locale={{
+                          emptyText: (
+                            <Empty
+                              image={Empty.PRESENTED_IMAGE_SIMPLE}
+                              description={outlineQuery ? '没有匹配的提问' : '还没有你的提问'}
+                            />
+                          ),
+                        }}
+                        renderItem={(item) => (
+                          <List.Item
                             key={item.id}
                             data-outline-id={item.id}
                             className={`chat-outline-item ${outlineActive === item.id ? 'on' : ''}`}
                             title={item.text}
                             onClick={() => {
                               stickBottom.current = false;
+                              setAtBottom(false);
                               document.getElementById(`m-${item.id}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
                             }}
                           >
                             <span className="n">{outlineItems.findIndex((x) => x.id === item.id) + 1}</span>
                             <span className="t">{item.text}</span>
-                          </button>
-                        ))}
-                      </div>
+                          </List.Item>
+                        )}
+                      />
                     </>
                   )}
                   {codeMounted && (
                     <div style={{ display: dockTab === 'code' ? 'flex' : 'none', flexDirection: 'column', flex: 1, minHeight: 0 }}>
-                      <Suspense fallback={<div className="code-panel"><div className="cp-empty">正在加载编辑器…</div></div>}>
+                      <Suspense fallback={<div className="code-panel"><LogoLoading className="logo-loading-page" text="正在加载编辑器…" /></div>}>
                         <CodePanel
                           key={`${active.id}:${wsVersion}`}
                           conversationId={active.id}
@@ -7056,18 +7792,24 @@ export default function App() {
                 </aside>
               ) : (
                 <div className="chat-outline-tabs">
-                  <button className="chat-outline-tab" title="打开对话目录" onClick={() => { setDockTab('outline'); setOutlineOpen(true); }}>
-                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round">
-                      <path d="M4 6h16M4 12h10M4 18h13" />
-                    </svg>
-                    <span>目录</span>
-                  </button>
-                  <button className="chat-outline-tab" title="打开代码面板" onClick={() => { codeManualClosedRef.current = false; setDockTab('code'); setOutlineOpen(true); }}>
-                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
-                      <path d="m8 6-5 6 5 6M16 6l5 6-5 6" />
-                    </svg>
-                    <span>代码</span>
-                  </button>
+                  <Tooltip title="打开对话目录" placement="left">
+                    <Button
+                      className="chat-outline-tab"
+                      onClick={() => { setDockTab('outline'); setOutlineOpen(true); }}
+                    >
+                      <MenuOutlined />
+                      <span>目录</span>
+                    </Button>
+                  </Tooltip>
+                  <Tooltip title="打开代码面板" placement="left">
+                    <Button
+                      className="chat-outline-tab"
+                      onClick={() => { codeManualClosedRef.current = false; setDockTab('code'); setOutlineOpen(true); }}
+                    >
+                      <CodeOutlined />
+                      <span>代码</span>
+                    </Button>
+                  </Tooltip>
                 </div>
               )}
               <header className="chat-head">
@@ -7081,45 +7823,9 @@ export default function App() {
                           const h = m ? humans.find((x) => x.id === m.memberId) : null;
                           return h ? `${h.online ? '在线' : '离线'} · ${h.role || '同事'}` : m?.role;
                         })()}
-                    {active.workspaceDir ? (
-                      <span className="ws-badge" title={active.workspaceDir}>
-                        <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
-                          <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
-                        </svg>
-                        {active.workspaceDir.split(/[\\/]/).filter(Boolean).pop()}
-                        <button
-                          className="ws-unbind"
-                          title="解绑代码目录，回到默认工作区"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            void unbindWorkspaceDir(active.id);
-                          }}
-                        >
-                          ×
-                        </button>
-                      </span>
-                    ) : (
-                      <button
-                        className="ws-bind"
-                        title="把本地代码文件夹拖进聊天区，或点这里选择"
-                        onClick={() => void pickFolderAndBind(active.id)}
-                      >
-                        绑定代码目录
-                      </button>
-                    )}
                   </p>
                 </div>
                 <div className="spacer" />
-                <select
-                  className={`perm-mode-select ${(active.permissionMode ?? 'supervised') === 'full' ? 'danger' : ''}`}
-                  title="执行权限模式：严格审批 / 自动编辑 / 全自动"
-                  value={active.permissionMode ?? 'supervised'}
-                  onChange={(e) => void patchConv(active, { permissionMode: e.target.value as 'supervised' | 'auto-edit' | 'full' })}
-                >
-                  <option value="supervised">严格审批</option>
-                  <option value="auto-edit">自动编辑</option>
-                  <option value="full">全自动</option>
-                </select>
                 {active.type === 'group' && active.p2pGroupId && (
                   <div className="chip p2p-chip" title="联邦群聊：消息同步到其他客户端，智能体在各自创建者机器执行">
                     <i className="p2p-dot" />
@@ -7196,12 +7902,13 @@ export default function App() {
                 )}
               </header>
 
-              {taskSuggestion && taskSuggestion.convId === active.id && (
+              {taskSuggestions[active.id] && (
                 <TaskSuggestionDialog
-                  suggestion={taskSuggestion.suggestion}
-                  revision={taskSuggestion.rev}
+                  key={active.id}
+                  suggestion={taskSuggestions[active.id]!.suggestion}
+                  revision={taskSuggestions[active.id]!.rev}
                   conversationTitle={active.title}
-                  onClose={closeTaskSuggestion}
+                  onClose={() => closeTaskSuggestion(active.id)}
                   onGenerate={createSuggestedTask}
                 />
               )}
@@ -7279,8 +7986,31 @@ export default function App() {
                             {m.authorId === null && m.authorName && (
                               <div className="meta user-meta"><span className="name">{m.authorName}</span><span className="role">导入</span></div>
                             )}
-                            <div className="bubble">{m.text}</div>
-                            <button className="msg-rewind-user" title="回退到此消息（删除之后的消息）" onClick={() => confirmRewind(m)}>回退到此</button>
+                            <div className="bubble-wrap user">
+                              <Bubble
+                                className="bubble chat-x-bubble user"
+                                placement="end"
+                                variant="filled"
+                                shape="corner"
+                                avatar={(
+                                  <Avatar
+                                    name={profile.name || user?.name || '我'}
+                                    initial={profile.initial || user?.initial || (profile.name || user?.name || '我').slice(0, 1)}
+                                    color={profile.color || '#5B8CFF'}
+                                    size={34}
+                                    avatar={profile.avatar}
+                                  />
+                                )}
+                                content={m.text}
+                              />
+                              <div className="msg-actions user-actions">
+                                <span className="msg-action-btns">
+                                  <Button size="small" type="text" className="msg-action-btn" title="复制消息内容" onClick={() => void copyMessage(m.text)}>复制</Button>
+                                  <Button size="small" type="text" className="msg-action-btn" title="转发到 Mattermost 频道" onClick={() => setMmForward({ text: m.text, source: `会话「${active.title}」` })}>转发</Button>
+                                  <Button size="small" type="text" className="msg-action-btn" title="回退到此消息（删除之后的消息）" onClick={() => confirmRewind(m)}>回退</Button>
+                                </span>
+                              </div>
+                            </div>
                             {renderParts(m, (id, status) => void handleTaskStatus(id, status), decidedTasks, (c) => setSelectedCitation(c), (p) => void saveMessageFile(p), handoffCtl)}
                           </div>
                         </div>
@@ -7325,41 +8055,40 @@ export default function App() {
                             </div>
                           )}
                           <div className="bubble-wrap">
-                            <div className={`bubble ${isSummary ? 'summary' : ''} ${isConclusion ? 'conclusion' : ''}`}><RichText text={m.text} /></div>
-                            <button className="copy-btn" title="复制 Markdown 源码" onClick={() => void copyMessage(m.text)}>复制</button>
-                            <button
-                              className="copy-btn mm-fwd-btn"
-                              title="转发到 Mattermost 频道"
-                              onClick={() => setMmForward({ text: m.text, source: `会话「${active.title}」` })}
-                            >
-                              转发
-                            </button>
-                            <button
-                              className="copy-btn msg-rewind-btn"
-                              title="回退到此消息（删除之后的消息，不改代码）"
-                              onClick={() => confirmRewind(m)}
-                            >
-                              回退
-                            </button>
-                          </div>
-                          {m.authorType === 'agent' && m.authorId && (
-                            <div className="msg-feedback">
-                              <button
-                                className={`fb-btn ${msgFeedback[m.id] === 'adopt' ? 'on adopt' : ''}`}
-                                title="采纳这条回复（计入智能体效能诊断）"
-                                onClick={() => giveMessageFeedback(m, 'adopt')}
-                              >
-                                👍 采纳
-                              </button>
-                              <button
-                                className={`fb-btn ${msgFeedback[m.id] === 'reject' ? 'on reject' : ''}`}
-                                title="未采纳这条回复（计入智能体效能诊断）"
-                                onClick={() => giveMessageFeedback(m, 'reject')}
-                              >
-                                👎 未采纳
-                              </button>
+                            <Bubble
+                              className={`bubble chat-x-bubble agent${m.authorType === 'human' ? ' human' : ''} ${isSummary ? 'summary' : ''} ${isConclusion ? 'conclusion' : ''}`}
+                              placement="start"
+                              variant={isSummary || isConclusion ? 'outlined' : 'filled'}
+                              shape="corner"
+                              content={m.text}
+                              contentRender={renderMarkdownContent}
+                            />
+                            <div className="msg-actions">
+                              {m.authorType === 'agent' && m.authorId && (
+                                <div className="msg-feedback">
+                                  <button
+                                    className={`fb-btn ${msgFeedback[m.id] === 'adopt' ? 'on adopt' : ''}`}
+                                    title="采纳这条回复（计入智能体效能诊断）"
+                                    onClick={() => giveMessageFeedback(m, 'adopt')}
+                                  >
+                                    👍 采纳
+                                  </button>
+                                  <button
+                                    className={`fb-btn ${msgFeedback[m.id] === 'reject' ? 'on reject' : ''}`}
+                                    title="未采纳这条回复（计入智能体效能诊断）"
+                                    onClick={() => giveMessageFeedback(m, 'reject')}
+                                  >
+                                    👎 未采纳
+                                  </button>
+                                </div>
+                              )}
+                              <span className="msg-action-btns">
+                                <Button size="small" type="text" className="msg-action-btn" title="复制 Markdown 源码" onClick={() => void copyMessage(m.text)}>复制</Button>
+                                <Button size="small" type="text" className="msg-action-btn" title="转发到 Mattermost 频道" onClick={() => setMmForward({ text: m.text, source: `会话「${active.title}」` })}>转发</Button>
+                                <Button size="small" type="text" className="msg-action-btn" title="回退到此消息（删除之后的消息，不改代码）" onClick={() => confirmRewind(m)}>回退</Button>
+                              </span>
                             </div>
-                          )}
+                          </div>
                           {renderParts(m, (id, status) => void handleTaskStatus(id, status), decidedTasks, (c) => setSelectedCitation(c), (p) => void saveMessageFile(p), handoffCtl)}
                           {active.type === 'dm' && m.id === lastAgentMsgId && !isRunning && dismissedQuick !== m.id && (
                             <div className="quick-replies">
@@ -7378,7 +8107,7 @@ export default function App() {
                   {isRunning && !(streaming && streaming.conversationId === activeId) && (
                     <div className="msg gap">
                       <div className="typing">
-                        <span className="dots"><i /><i /><i /></span>
+                        <LogoLoading inline size="xs" />
                         {compactingConv === activeId ? '正在整理记忆…' : humanWait ? `等 ${humanWait.name} 回复…` : retrievingAgent ? '正在检索知识库…' : '正在思考…'}
                       </div>
                     </div>
@@ -7394,29 +8123,14 @@ export default function App() {
                             <span className="name" style={{ color: streaming.color }}>{streaming.name}</span>
                             <span className="role">{streaming.role}</span>
                           </div>
-                          <div
-                            className="bubble"
-                            ref={streamBubbleRef}
-                            onScroll={(e) => {
-                              const el = e.currentTarget;
-                              streamStickRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 28;
-                            }}
-                          >
-                            <StreamingPlainText text={streaming.text} />
-                            {compactingConv === activeId && (
-                              <div className="streaming-step">
-                                <span className="step-dot" />
-                                <span className="step-text">正在整理记忆…</span>
-                              </div>
-                            )}
-                            {activeTool && compactingConv !== activeId && (
-                              <div className="streaming-step">
-                                <span className="step-dot" />
-                                <span className="step-text">正在{toolLabel(activeTool.name, activeTool.detail)}</span>
-                              </div>
-                            )}
-                            <span className="cursor" />
-                          </div>
+                          <StreamingMessageBubble
+                            text={streaming.text}
+                            active={isRunning}
+                            compacting={compactingConv === activeId}
+                            activeToolLabel={activeTool && compactingConv !== activeId
+                              ? `正在${toolLabel(activeTool.name, activeTool.detail)}`
+                              : ''}
+                          />
                           <ToolRow tools={streaming.tools} />
                         </div>
                       </div>
@@ -7477,36 +8191,36 @@ export default function App() {
                       </div>
                     </div>
                     <div className="wait-reply">
-                      <input
-                        className="input"
+                      <Input
                         value={waitReply}
                         disabled={waitBusy}
                         placeholder={`以 ${humanWait.name} 的身份回一句…`}
                         onChange={(e) => setWaitReply(e.target.value)}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter') {
-                            e.preventDefault();
-                            void submitHumanWait();
-                          }
-                        }}
+                        onPressEnter={() => { void submitHumanWait(); }}
                       />
-                      <button
-                        className="btn primary"
+                      <Button
+                        type="primary"
                         disabled={waitBusy || !waitReply.trim()}
                         onClick={() => void submitHumanWait()}
                       >
                         回复
-                      </button>
+                      </Button>
                     </div>
                   </div>
                 )}
                 {messages.length > 0 && intro && intro.suggestions.length > 0 && (
                   <div className="suggest-bar">
-                    {intro.suggestions.map((q) => (
-                      <button key={q} className="sugg bar-chip" disabled={isRunning} onClick={() => void handleSend(q)}>
-                        {q}
-                      </button>
-                    ))}
+                    {/* 内容来自 /api/conversations/:id/intro 的 AI 生成推荐问题（intro.suggestions），仅展示改为 Ant Design X Prompts 提示集 */}
+                    <Prompts
+                      className="chat-x-prompts"
+                      items={intro.suggestions.map((q, i) => ({ key: String(i), label: q, disabled: isRunning }))}
+                      wrap
+                      fadeIn
+                      onItemClick={({ data }) => {
+                        const q = intro.suggestions[Number(data.key)];
+                        if (!isRunning && q) void handleSend(q);
+                      }}
+                    />
                   </div>
                 )}
                 {mention !== null && (mentionCandidates.length > 0 || mentionFiles.length > 0 || mentionFilesLoading) && (
@@ -7535,7 +8249,7 @@ export default function App() {
                         </button>
                       );
                     })}
-                    {mentionFilesLoading && <div className="mention-empty">正在搜索工作区文件…</div>}
+                    {mentionFilesLoading && <div className="mention-empty"><LogoLoading inline size="xs" text="正在搜索工作区文件…" /></div>}
                     {mentionCandidates.length === 0 && mentionFiles.length === 0 && !mentionFilesLoading && (
                       <div className="mention-empty">没有匹配的智能体或文件</div>
                     )}
@@ -7593,7 +8307,8 @@ export default function App() {
                         >
                           <span className="idx" title="拖动调整顺序">{i + 1}</span>
                           {editing ? (
-                            <input
+                            <Input
+                              size="small"
                               className="send-queue-input"
                               autoFocus
                               value={queueEdit.text}
@@ -7644,7 +8359,7 @@ export default function App() {
                 )}
 
                 <div
-                  className={`composer-box ${dragOver ? 'drag' : ''}${idlePhase === 'freezing' || idlePhase === 'playing' ? ' idle-icy' : ''}${idlePhase === 'playing' ? ' idle-playing' : ''}`}
+                  className={`composer-box chat-x-composer ${dragOver ? 'drag' : ''}${idlePhase === 'freezing' || idlePhase === 'playing' ? ' idle-icy' : ''}${idlePhase === 'playing' ? ' idle-playing' : ''}`}
                   onDragOver={(e) => {
                     if (hasMemberDrag(e)) return;
                     if (isDirectoryDrag(e)) { setDragOver(false); return; }
@@ -7689,169 +8404,272 @@ export default function App() {
                   }}
                 >
                   {idlePhase !== 'awake' && <IdleHockey phase={idlePhase} />}
-                  {attachments.length > 0 && (
-                    <div className="attach-row">
-                      {attachments.map((f, i) => (
-                        <div key={`${f.name}-${i}`} className="attach">
-                          {f.dataUrl ? <img src={f.dataUrl} alt="" /> : <div className="ico">📄</div>}
-                          <div className="meta"><div className="nm">{f.name}</div><div className="sz">{fmtSize(f.size)}</div></div>
-                          <button className="x" onClick={() => setAttachments((a) => a.filter((_, x) => x !== i))}>×</button>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                  {fileRefs.length > 0 && (
-                    <div className="attach-row refs">
-                      {fileRefs.map((f) => (
-                        <div key={f.path} className="file-ref-chip" title={f.path}>
-                          <span className="ico">{'</>'}</span>
-                          <span className="nm">{f.name}</span>
-                          <button className="x" onClick={() => setFileRefs((a) => a.filter((x) => x.path !== f.path))}>×</button>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                  {lineRefs.length > 0 && (
-                    <div className="attach-row refs">
-                      {lineRefs.map((r) => (
-                        <div key={`${r.path}:${r.start}-${r.end}`} className="file-ref-chip lines" title={`${r.path}\n第 ${r.start}-${r.end} 行`}>
-                          <span className="ico">#</span>
-                          <span className="nm">{r.name} {r.start}{r.end > r.start ? `-${r.end}` : ''}行</span>
-                          <button
-                            className="x"
-                            onClick={() => setLineRefs((a) => a.filter((x) => !(x.path === r.path && x.start === r.start && x.end === r.end)))}
-                          >
-                            ×
-                          </button>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-
-                  <textarea
-                    ref={inputRef}
-                    data-tour="composer-input"
-                    value={input}
-                    onChange={(e) => {
-                      const v = e.target.value;
-                      setInput(v);
-                      if (activeId) draftsRef.current[activeId] = v;
-                      const pos = e.target.selectionStart ?? v.length;
-                      const before = v.slice(0, pos);
-                      const hit = before.match(/@([^\s@]*)$/);
-                      setMention(hit ? hit[1]! : null);
-                      setMentionIndex(0);
-                      const slashHit = hit ? null : before.match(/(?:^|\s)\/([^\s/]*)$/);
-                      setSlash(slashHit ? slashHit[1]! : null);
-                      setSlashIndex(0);
-                    }}
-                    onPaste={(e) => {
-                      const text = e.clipboardData.getData('text/plain');
-                      const hit = matchCopied(text);
-                      if (hit) {
-                        e.preventDefault();
-                        addLineRef({ path: hit.path, name: hit.name, start: hit.start, end: hit.end, text: hit.text });
-                        showToast(`已引用 ${hit.name} 第 ${hit.start}${hit.end > hit.start ? `-${hit.end}` : ''} 行`);
-                      }
-                    }}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Escape') {
-                        if (emojiOpen) {
-                          setEmojiOpen(false);
-                          return;
-                        }
-                        if (mention !== null || slash !== null) {
-                          setMention(null);
-                          setSlash(null);
-                          return;
-                        }
-                      }
-                      // / 命令菜单：上下选择、回车/空格确认
-                      if (slash !== null && slashCandidates.length > 0) {
-                        if (e.key === 'ArrowDown') {
-                          e.preventDefault();
-                          setSlashIndex((i) => (i + 1) % slashCandidates.length);
-                          return;
-                        }
-                        if (e.key === 'ArrowUp') {
-                          e.preventDefault();
-                          setSlashIndex((i) => (i - 1 + slashCandidates.length) % slashCandidates.length);
-                          return;
-                        }
-                        if (e.key === 'Enter' || e.key === 'Tab') {
-                          e.preventDefault();
-                          const picked = slashCandidates[slashIndex] ?? slashCandidates[0];
-                          if (picked) runSlashCommand(picked.name);
-                          return;
-                        }
-                      }
-                      // @ 候选菜单打开时：上下选择、回车/空格确认
-                      if (mention !== null) {
-                        const total = mentionCandidates.length + mentionFiles.length;
-                        if (total > 0) {
-                          if (e.key === 'ArrowDown') {
+                  {(() => {
+                    const items: any[] = [
+                      ...attachments.map((f, i) => ({
+                        key: `att:${i}`,
+                        name: f.name,
+                        icon: f.type === 'image' ? 'image' : undefined,
+                        description: `${f.type === 'image' ? '图片' : '附件'}${f.size ? ` · ${fmtSize(f.size)}` : ''}`,
+                      })),
+                      ...fileRefs.map((f) => ({
+                        key: `ref:${f.path}`,
+                        name: f.name,
+                        byte: f.size,
+                        icon: <span className="chat-x-ref-icon">TSX</span>,
+                        description: '代码引用',
+                      })),
+                      ...lineRefs.map((r) => ({
+                        key: `line:${r.path}:${r.start}:${r.end}`,
+                        name: `${r.name} ${r.start}${r.end > r.start ? `-${r.end}` : ''}行`,
+                        icon: <span className="chat-x-ref-icon">#</span>,
+                        description: `代码引用 · ${r.path}`,
+                      })),
+                    ];
+                    return (
+                      <Sender
+                        ref={senderRef}
+                        className="chat-x-sender"
+                        data-tour="composer-input"
+                        value={input}
+                        autoSize={{ minRows: 1, maxRows: 8 }}
+                        suffix={false}
+                        placeholder={isRunning ? '它正在回复，发送后会进入上方待发送队列，回复结束后自动发出…' : '发消息…  @ 提及或引用文件（如 @app.ts:10-20），/ 命令，文件可直接拖进来'}
+                        onChange={(v, event) => {
+                          setInput(v);
+                          if (activeId) draftsRef.current[activeId] = v;
+                          const el = (((event as any)?.target ?? getComposerInput()) as HTMLTextAreaElement | null);
+                          const pos = el?.selectionStart ?? v.length;
+                          const before = v.slice(0, pos);
+                          const hit = before.match(/@([^\s@]*)$/);
+                          setMention(hit ? hit[1]! : null);
+                          setMentionIndex(0);
+                          const slashHit = hit ? null : before.match(/(?:^|\s)\/([^\s/]*)$/);
+                          setSlash(slashHit ? slashHit[1]! : null);
+                          setSlashIndex(0);
+                        }}
+                        onPaste={(e) => {
+                          const text = e.clipboardData.getData('text/plain');
+                          const hit = matchCopied(text);
+                          if (hit) {
                             e.preventDefault();
-                            setMentionIndex((i) => (i + 1) % total);
-                            return;
+                            addLineRef({ path: hit.path, name: hit.name, start: hit.start, end: hit.end, text: hit.text });
+                            showToast(`已引用 ${hit.name} 第 ${hit.start}${hit.end > hit.start ? `-${hit.end}` : ''} 行`);
                           }
-                          if (e.key === 'ArrowUp') {
-                            e.preventDefault();
-                            setMentionIndex((i) => (i - 1 + total) % total);
-                            return;
-                          }
-                          if (e.key === 'Enter' || e.key === 'Tab') {
-                            e.preventDefault();
-                            const idx = Math.min(mentionIndex, total - 1);
-                            if (idx < mentionCandidates.length) {
-                              const picked = mentionCandidates[idx];
-                              if (picked) insertMention(picked.name);
-                            } else {
-                              const f = mentionFiles[idx - mentionCandidates.length];
-                              if (f) void selectMentionFile(f, mentionParsed);
+                        }}
+                        onPasteFile={(files) => void handleFiles(files)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Escape') {
+                            if (emojiOpen) {
+                              setEmojiOpen(false);
+                              return false;
                             }
-                            return;
+                            if (mention !== null || slash !== null) {
+                              setMention(null);
+                              setSlash(null);
+                              return false;
+                            }
                           }
-                        }
-                      }
-                      if (e.key === 'Enter' && !e.shiftKey) {
-                        e.preventDefault();
-                        void handleSend();
-                      }
-                    }}
-                    placeholder={isRunning ? '它正在回复，发送后会进入上方待发送队列，回复结束后自动发出…' : '发消息…  @ 提及或引用文件（如 @app.ts:10-20），/ 命令，文件可直接拖进来'}
-                    rows={1}
-                  />
-
-                  <div className="composer-bar">
-                    <div className="emoji-anchor" ref={emojiWrapRef}>
-                      <button
-                        className={`tool emoji-btn${emojiOpen ? ' on' : ''}`}
-                        title="表情 / 颜文字"
-                        onClick={() => setEmojiOpen((v) => !v)}
-                      >
-                        😀
-                      </button>
-                      {emojiOpen && <EmojiPicker onPick={insertEmoji} />}
-                    </div>
-                    <button className="tool" title="附件" onClick={() => fileRef.current?.click()}>📎</button>
-                    <button className="tool at" title="提及智能体 / 引用工作区文件" onClick={insertAtSign}>@</button>
-                    <button className="tool at" title="命令（/stop /flush /clear /code /help）" onClick={insertSlash}>/</button>
-                    <input ref={fileRef} type="file" multiple hidden onChange={(e) => { void handleFiles(e.target.files); e.target.value = ''; }} />
-                    <div className="spacer" />
-                    {isRunning && (
-                      <button className="send stop" onClick={handleStop} title="停止">■</button>
-                    )}
-                    <button
-                      className="send"
-                      onClick={() => void handleSend()}
-                      disabled={!input.trim() && attachments.length === 0 && fileRefs.length === 0 && lineRefs.length === 0}
-                      title={isRunning ? '加入待发送队列，当前回复结束后自动发送' : '发送'}
-                    >
-                      ↑
-                    </button>
-                  </div>
+                          // / 命令菜单：上下选择、回车/空格确认
+                          if (slash !== null && slashCandidates.length > 0) {
+                            if (e.key === 'ArrowDown') {
+                              e.preventDefault();
+                              setSlashIndex((i) => (i + 1) % slashCandidates.length);
+                              return false;
+                            }
+                            if (e.key === 'ArrowUp') {
+                              e.preventDefault();
+                              setSlashIndex((i) => (i - 1 + slashCandidates.length) % slashCandidates.length);
+                              return false;
+                            }
+                            if (e.key === 'Enter' || e.key === 'Tab') {
+                              e.preventDefault();
+                              const picked = slashCandidates[slashIndex] ?? slashCandidates[0];
+                              if (picked) runSlashCommand(picked.name);
+                              return false;
+                            }
+                          }
+                          // @ 候选菜单打开时：上下选择、回车/空格确认
+                          if (mention !== null) {
+                            const total = mentionCandidates.length + mentionFiles.length;
+                            if (total > 0) {
+                              if (e.key === 'ArrowDown') {
+                                e.preventDefault();
+                                setMentionIndex((i) => (i + 1) % total);
+                                return false;
+                              }
+                              if (e.key === 'ArrowUp') {
+                                e.preventDefault();
+                                setMentionIndex((i) => (i - 1 + total) % total);
+                                return false;
+                              }
+                              if (e.key === 'Enter' || e.key === 'Tab') {
+                                e.preventDefault();
+                                const idx = Math.min(mentionIndex, total - 1);
+                                if (idx < mentionCandidates.length) {
+                                  const picked = mentionCandidates[idx];
+                                  if (picked) insertMention(picked.name);
+                                } else {
+                                  const f = mentionFiles[idx - mentionCandidates.length];
+                                  if (f) void selectMentionFile(f, mentionParsed);
+                                }
+                                return false;
+                              }
+                            }
+                          }
+                          if (e.key === 'Enter' && !e.shiftKey) {
+                            const native = e.nativeEvent as KeyboardEvent;
+                            if (native?.isComposing || native?.keyCode === 229) return;
+                            e.preventDefault();
+                            void handleSend();
+                            return false;
+                          }
+                        }}
+                        footer={(
+                          <div className="chat-x-sender-foot">
+                            <div className="chat-x-sender-tools">
+                              <div className="emoji-anchor" ref={emojiWrapRef}>
+                                <Button
+                                  type="text"
+                                  size="small"
+                                  className={`chat-x-tool emoji-btn${emojiOpen ? ' on' : ''}`}
+                                  title="表情 / 颜文字"
+                                  icon={<SmileOutlined />}
+                                  onClick={() => setEmojiOpen((v) => !v)}
+                                />
+                                {emojiOpen && <EmojiPicker onPick={insertEmoji} />}
+                              </div>
+                              <Button
+                                type="text"
+                                size="small"
+                                className="chat-x-tool"
+                                title="附件（最多 5 个）"
+                                icon={<PaperClipOutlined />}
+                                onClick={() => fileRef.current?.click()}
+                              />
+                              <Button type="text" size="small" className="chat-x-tool at" title="提及智能体 / 引用工作区文件" onClick={insertAtSign}>@</Button>
+                              <Button type="text" size="small" className="chat-x-tool at" title="命令（/stop /flush /clear /code /help）" onClick={insertSlash}>/</Button>
+                              <input ref={fileRef} type="file" multiple hidden onChange={(e) => { void handleFiles(e.target.files); e.target.value = ''; }} />
+                            </div>
+                            {items.length > 0 && (
+                              <Popover
+                                trigger="click"
+                                placement="topLeft"
+                                open={filesOpen}
+                                onOpenChange={setFilesOpen}
+                                content={(
+                                  <div className="chat-x-files-pop">
+                                    <div className="chat-x-files-pop-head">
+                                      <span>已添加文件</span>
+                                      <em>{items.length} 个</em>
+                                    </div>
+                                    <div className="chat-x-files-list">
+                                      {items.map((item, idx) => (
+                                        <div className="chat-x-file-row" key={String(item.key ?? `${item.name}-${idx}`)}>
+                                          <FileCard
+                                            name={String(item.name ?? '')}
+                                            icon={item.icon}
+                                            byte={item.byte}
+                                            description={item.description}
+                                            size="small"
+                                          />
+                                          <button
+                                            type="button"
+                                            className="chat-x-file-del"
+                                            title="删除该文件"
+                                            onClick={() => removeComposerItem(item)}
+                                          >
+                                            删除
+                                          </button>
+                                        </div>
+                                      ))}
+                                    </div>
+                                  </div>
+                                )}
+                              >
+                                <button
+                                  type="button"
+                                  className="chat-x-file-trigger"
+                                  title={items.map((x) => String(x.name ?? '')).join('\n')}
+                                  aria-label={`查看已添加文件（${items.length} 个）`}
+                                >
+                                  <PaperClipOutlined />
+                                  <span className="chat-x-file-name">{String(items[0]?.name ?? '')}</span>
+                                  {items.length > 1 && <span className="chat-x-file-more">+{items.length - 1}</span>}
+                                </button>
+                              </Popover>
+                            )}
+                            <div className="chat-x-foot-spacer" />
+                            {isRunning && (
+                              <>
+                                <span className="chat-x-running-hint"><i />正在回复，发送后进入队列</span>
+                                <Button
+                                  className="chat-x-stop-btn"
+                                  shape="circle"
+                                  danger
+                                  icon={<StopOutlined />}
+                                  title="停止"
+                                  onClick={handleStop}
+                                />
+                              </>
+                            )}
+                            <Select
+                              size="small"
+                              className={`chat-x-mode-select mode-${active.permissionMode ?? 'supervised'}${(active.permissionMode ?? 'supervised') === 'full' ? ' danger' : ''}`}
+                              title="执行权限模式：严格审批 / 自动编辑 / 全自动"
+                              value={active.permissionMode ?? 'supervised'}
+                              onChange={(v) => void patchConv(active, { permissionMode: v })}
+                              popupMatchSelectWidth={false}
+                              options={[
+                                { value: 'supervised', label: '严格审批' },
+                                { value: 'auto-edit', label: '自动编辑' },
+                                { value: 'full', label: '全自动' },
+                              ]}
+                            />
+                            {active?.workspaceDir ? (
+                              <span className="chat-x-ctx-chip chat-x-ws-chip bound" title={`代码目录：${active.workspaceDir}`}>
+                                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                                  <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
+                                </svg>
+                                <span className="chat-x-ws-name">{active.workspaceDir.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || '工作区'}</span>
+                                <button
+                                  type="button"
+                                  className="chat-x-ws-unbind"
+                                  title="取消关联代码目录"
+                                  aria-label="取消关联代码目录"
+                                  onClick={(e) => { e.stopPropagation(); void unbindWorkspaceDir(active.id); }}
+                                >
+                                  ×
+                                </button>
+                              </span>
+                            ) : (
+                              <button
+                                type="button"
+                                className="chat-x-ctx-chip chat-x-ws-chip unbound"
+                                title="绑定本地代码目录，智能体改文件时自动打开代码面板；也可以把文件夹拖进聊天区"
+                                onClick={() => void pickFolderAndBind(active.id)}
+                              >
+                                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                                  <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
+                                </svg>
+                                绑定代码目录
+                              </button>
+                            )}
+                            <Button
+                              type="primary"
+                              shape="circle"
+                              className="chat-x-send-btn"
+                              icon={<ArrowUpOutlined />}
+                              onClick={() => void handleSend()}
+                              disabled={!input.trim() && attachments.length === 0 && fileRefs.length === 0 && lineRefs.length === 0}
+                              title={isRunning ? '加入待发送队列，当前回复结束后自动发送' : '发送'}
+                            />
+                          </div>
+                        )}
+                      />
+                    );
+                  })()}
                 </div>
-
                 <div className="hints">
                   <span><kbd>Enter</kbd> 发送 · <kbd>Shift</kbd>+<kbd>Enter</kbd> 换行 · <kbd>Esc</kbd> 中断</span>
                   <span>{attachments.length > 0 ? `${attachments.length}/5 附件` : ''}</span>
@@ -7860,6 +8678,20 @@ export default function App() {
             </>
           )}
         </main>
+        {!(window as unknown as { sbot?: { petUpdate?: unknown } }).sbot?.petUpdate && (
+          <StatusPet
+            state={petState}
+            detail={petDetail}
+            runningCount={petRunningCount}
+            waitingCount={petWaitingCount}
+            queuedCount={petQueuedCount}
+            unreadCount={petUnreadCount}
+            onStop={isRunning ? handleStop : undefined}
+            onOpenMessages={() => setView('chat')}
+            onOpenWaiting={() => setView('chat')}
+          />
+        )}
+        </AntdThemeProvider>
       </div>
       {ctxMenu && (
         <ContextMenu
@@ -7932,20 +8764,20 @@ export default function App() {
           models={models}
           tasks={tasks}
           onClose={() => setDrawerOpen(false)}
-          onPatch={(p) => void patchConv(active, p)}
-          onMemberPatch={(id, p) => void patchMember(id, p)}
-          onAdd={(id) => void addMemberToActive(id)}
-          onRemove={(id) => void removeMemberFromActive(id)}
+          onPatch={(p) => patchConv(active, p)}
+          onMemberPatch={(id, p) => patchMember(id, p)}
+          onAdd={(id) => addMemberToActive(id)}
+          onRemove={(id) => removeMemberFromActive(id)}
           onCleanupRemoteAgents={() => void cleanupRemoteAgentsFromActive()}
           onDissolve={() => void removeConversation(active)}
-          onLinkTask={(id) => void linkTaskToActive(id)}
-          onUnassignTask={(id) => void unassignTask(id)}
+          onLinkTask={(id) => linkTaskToActive(id)}
+          onUnassignTask={(id) => unassignTask(id)}
           onExport={() => void exportConversation(active)}
-          onImport={(pkg) => void importIntoActive(pkg)}
+          onImport={(pkg) => importIntoActive(pkg)}
           onToast={showToast}
           user={user}
           lanPeers={lanPeers}
-          onInviteHuman={(name, role) => void inviteHumanToActive(name, role)}
+          onInviteHuman={(name, role) => inviteHumanToActive(name, role)}
           onEditWorkflow={() => void openWorkflowEditor(active.id)}
           onCoachWorkflow={() => setWorkflowCoach({
             conversationId: active.id,
@@ -7955,35 +8787,43 @@ export default function App() {
         </>
       )}
       {p2pInvite && (
-        <div className="overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) setP2pInvite(null); }}>
-          <div className="sheet p2p-invite-sheet">
-            <div className="sheet-head">
-              <h3>群邀请</h3>
-              <p>{p2pInvite.hostName} 邀请你加入「{p2pInvite.title}」，已有 {p2pInvite.memberCount} 位成员。</p>
-            </div>
-            <div className="sheet-body">
-              <div className="p2p-invite-note">
+        <AntdThemeProvider>
+          <Modal
+            open
+            centered
+            width={600}
+            onCancel={() => setP2pInvite(null)}
+            classNames={{ root: 'panel-modal p2p-invite-modal' }}
+            title={(
+              <div className="panel-modal-head">
+                <h3>群邀请</h3>
+                <p>{p2pInvite.hostName} 邀请你加入「{p2pInvite.title}」，已有 {p2pInvite.memberCount} 位成员。</p>
+              </div>
+            )}
+            footer={(
+              <Flex justify="flex-end" gap={8}>
+                <Button onClick={() => void declineP2PInviteNow()}>拒绝</Button>
+                <Button type="primary" loading={p2pInviteBusy} disabled={p2pInviteBusy} onClick={() => void acceptP2PInviteNow()}>
+                  {p2pInviteBusy ? '加入中…' : '接受并加入'}
+                </Button>
+              </Flex>
+            )}
+          >
+            <Flex vertical gap={10}>
+              <Typography.Paragraph type="secondary" style={{ margin: 0, fontSize: 12, lineHeight: 1.6 }}>
                 加入后只同步这份摘要，之前的完整聊天记录不会拉取。
                 {p2pInvite.expiresAt ? ` 邀请链接有效期至 ${new Date(p2pInvite.expiresAt).toLocaleString()}。` : ''}
-              </div>
-              <label className="mm-toggle" style={{ margin: '8px 0', display: 'flex', alignItems: 'center', gap: 6, fontSize: 12 }}>
-                <input
-                  type="checkbox"
-                  checked={p2pIncludeAgents}
-                  onChange={(e) => setP2pIncludeAgents(e.target.checked)}
-                />
+              </Typography.Paragraph>
+              <Checkbox
+                checked={p2pIncludeAgents}
+                onChange={(e) => setP2pIncludeAgents(e.target.checked)}
+              >
                 同时把我本机的公开智能体带入群聊（最多 4 个，默认不带入）
-              </label>
+              </Checkbox>
               <pre className="p2p-invite-summary">{p2pInvite.summary || '📋 群聊上下文摘要\n\n（群主没有附摘要）'}</pre>
-            </div>
-            <div className="sheet-foot">
-              <button className="btn" onClick={() => void declineP2PInviteNow()}>拒绝</button>
-              <button className="btn primary" disabled={p2pInviteBusy} onClick={() => void acceptP2PInviteNow()}>
-                {p2pInviteBusy ? '加入中…' : '接受并加入'}
-              </button>
-            </div>
-          </div>
-        </div>
+            </Flex>
+          </Modal>
+        </AntdThemeProvider>
       )}
       {loginOpen && (
         <LoginDialog
@@ -8131,68 +8971,85 @@ export default function App() {
         />
       )}
       {selectedCitation && (
-        <div className="overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) setSelectedCitation(null); }}>
-          <div className="sheet">
-            <div className="sheet-head">
-              <h3>引用 {selectedCitation.n} · {selectedCitation.kb}</h3>
-              <p>{selectedCitation.doc} · 相似度 {selectedCitation.score.toFixed(3)}</p>
-            </div>
-            <div className="sheet-body">
-              <div className="cite-body">{selectedCitation.text}</div>
-            </div>
-            <div className="sheet-foot">
-              <span className="foot-note">来源：RAGFlow 检索分块</span>
-              <button className="btn" onClick={() => setSelectedCitation(null)}>关闭</button>
-            </div>
-          </div>
-        </div>
+        <AntdThemeProvider>
+          <Modal
+            open
+            centered
+            width={600}
+            onCancel={() => setSelectedCitation(null)}
+            classNames={{ root: 'panel-modal' }}
+            title={(
+              <div className="panel-modal-head">
+                <h3>引用 {selectedCitation.n} · {selectedCitation.kb}</h3>
+                <p>{selectedCitation.doc} · 相似度 {selectedCitation.score.toFixed(3)}</p>
+              </div>
+            )}
+            footer={(
+              <Flex justify="space-between" align="center">
+                <Typography.Text type="secondary" className="panel-modal-note">来源：RAGFlow 检索分块</Typography.Text>
+                <Button onClick={() => setSelectedCitation(null)}>关闭</Button>
+              </Flex>
+            )}
+          >
+            <div className="cite-body">{selectedCitation.text}</div>
+          </Modal>
+        </AntdThemeProvider>
       )}
       {ocSetup && (
-        <div className="overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) setOcSetup(null); }}>
-          <div className="sheet">
-            <div className="sheet-head">
-              <h3>还差一个执行引擎</h3>
-              <p>装上之后智能体才能读写文件、跑命令；不装也能正常聊天。</p>
-            </div>
-            <div className="sheet-body">
-              <label className="field"><span>离线包地址</span>
-                <input
-                  className="input"
+        <AntdThemeProvider>
+          <Modal
+            open
+            centered
+            width={560}
+            onCancel={() => setOcSetup(null)}
+            classNames={{ root: 'panel-modal' }}
+            title={(
+              <div className="panel-modal-head">
+                <h3>还差一个执行引擎</h3>
+                <p>装上之后智能体才能读写文件、跑命令；不装也能正常聊天。</p>
+              </div>
+            )}
+            footer={(
+              <Flex justify="flex-end" gap={8} wrap>
+                <Button onClick={() => { setOcSetup(null); setView('settings'); }}>去设置里指定目录</Button>
+                <Button onClick={() => setOcSetup(null)}>稍后</Button>
+                <Button
+                  type="primary"
+                  loading={ocSetup.busy}
+                  disabled={ocSetup.busy}
+                  onClick={async () => {
+                    setOcSetup({ ...ocSetup, busy: true, error: undefined });
+                    const r = await installOpencodeRuntime(ocSetup.url.trim());
+                    if (r.ok) {
+                      showToast(`执行引擎 ${r.version ?? ''} 安装完成`);
+                      setOcSetup(null);
+                    } else {
+                      setOcSetup({ ...ocSetup, busy: false, error: r.error ?? '安装失败，可以在设置里手动指定安装目录' });
+                    }
+                  }}
+                >
+                  {ocSetup.busy ? '安装中…' : '下载并安装'}
+                </Button>
+              </Flex>
+            )}
+          >
+            <Flex vertical gap={10}>
+              <label className="field" style={{ margin: 0 }}>
+                <span>离线包地址</span>
+                <Input
                   value={ocSetup.url}
                   onChange={(e) => setOcSetup({ ...ocSetup, url: e.target.value, error: undefined })}
                   placeholder="http://10.201.1.19:80/artifactory/installer/opencode/OpenCode.zip"
                 />
               </label>
-              {ocSetup.error && (
-                <p className="sub" style={{ color: 'var(--warn)', margin: '4px 0 0' }}>{ocSetup.error}</p>
-              )}
-              <p className="sub" style={{ margin: '10px 0 0' }}>
+              {ocSetup.error && <Alert type="warning" showIcon message={ocSetup.error} />}
+              <Typography.Paragraph type="secondary" style={{ margin: 0, fontSize: 11.5, lineHeight: 1.6 }}>
                 已经装了执行引擎桌面版？去「设置 → 执行引擎」点自动扫描，或直接填它的安装目录。
                 内网下载不通时，让管理员把离线包放到上面的地址。
-              </p>
-            </div>
-            <div className="sheet-foot">
-              <button className="btn" onClick={() => { setOcSetup(null); setView('settings'); }}>去设置里指定目录</button>
-              <button className="btn" onClick={() => setOcSetup(null)}>稍后</button>
-              <button
-                className="btn primary"
-                disabled={ocSetup.busy}
-                onClick={async () => {
-                  setOcSetup({ ...ocSetup, busy: true, error: undefined });
-                  const r = await installOpencodeRuntime(ocSetup.url.trim());
-                  if (r.ok) {
-                    showToast(`执行引擎 ${r.version ?? ''} 安装完成`);
-                    setOcSetup(null);
-                  } else {
-                    setOcSetup({ ...ocSetup, busy: false, error: r.error ?? '安装失败，可以在设置里手动指定安装目录' });
-                  }
-                }}
-              >
-                {ocSetup.busy ? '安装中…' : '下载并安装'}
-              </button>
-            </div>
-          </div>
-        </div>
+              </Typography.Paragraph>
+            </Flex>
+          </Modal>
+        </AntdThemeProvider>
       )}
       {workflowCoach && (
         <WorkflowCoach

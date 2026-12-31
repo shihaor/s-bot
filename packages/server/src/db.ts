@@ -184,12 +184,41 @@ CREATE TABLE IF NOT EXISTS servers (
   username TEXT NOT NULL DEFAULT '',
   key_path TEXT NOT NULL DEFAULT '',
   key_name TEXT NOT NULL DEFAULT '',
+  key_generated INTEGER NOT NULL DEFAULT 0,
   password_enc TEXT NOT NULL DEFAULT '',
   passphrase_enc TEXT NOT NULL DEFAULT '',
+  agent_id TEXT NOT NULL DEFAULT '',
   note TEXT NOT NULL DEFAULT '',
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS server_connections (
+  id TEXT PRIMARY KEY,
+  server_id TEXT NOT NULL,
+  host TEXT NOT NULL DEFAULT '',
+  port INTEGER NOT NULL DEFAULT 22,
+  username TEXT NOT NULL DEFAULT '',
+  operator TEXT NOT NULL DEFAULT '',
+  source TEXT NOT NULL DEFAULT 'terminal',
+  status TEXT NOT NULL DEFAULT 'connecting',
+  close_reason TEXT NOT NULL DEFAULT '',
+  started_at INTEGER NOT NULL,
+  connected_at INTEGER,
+  ended_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_server_connections_server ON server_connections(server_id, started_at);
+
+CREATE TABLE IF NOT EXISTS server_connection_commands (
+  id TEXT PRIMARY KEY,
+  connection_id TEXT NOT NULL,
+  server_id TEXT NOT NULL,
+  command TEXT NOT NULL,
+  source TEXT NOT NULL DEFAULT 'keyboard',
+  executed_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_server_connection_commands_conn ON server_connection_commands(connection_id, executed_at);
+CREATE INDEX IF NOT EXISTS idx_server_connection_commands_server ON server_connection_commands(server_id, executed_at);
 `);
 
 /* 轻量迁移：给老库补列 */
@@ -460,6 +489,12 @@ ensureColumn('agents', 'avatar', "avatar TEXT NOT NULL DEFAULT ''");
 ensureColumn('humans', 'simulated', 'simulated INTEGER NOT NULL DEFAULT 0');
 ensureColumn('servers', 'password_enc', "password_enc TEXT NOT NULL DEFAULT ''");
 ensureColumn('servers', 'passphrase_enc', "passphrase_enc TEXT NOT NULL DEFAULT ''");
+ensureColumn('servers', 'key_generated', 'key_generated INTEGER NOT NULL DEFAULT 0');
+ensureColumn('servers', 'agent_id', "agent_id TEXT NOT NULL DEFAULT ''");
+// 老数据里由「为智能体配置密钥」生成的私钥文件名以 _agent_ed25519 结尾，升级后补记为已生成密钥
+db.exec("UPDATE servers SET key_generated = 1 WHERE key_generated = 0 AND key_name LIKE '%_agent_ed25519'");
+// 服务重启后内存里的 SSH 会话已不存在，把上次遗留的未结束连接记录标记为已结束
+db.exec("UPDATE server_connections SET status = 'closed', close_reason = CASE WHEN close_reason = '' THEN '服务重启，连接已结束' ELSE close_reason END, ended_at = COALESCE(ended_at, started_at) WHERE ended_at IS NULL");
 /** 是否共享到技术组件中心（默认不共享） */
 ensureColumn('agents', 'shared', 'shared INTEGER NOT NULL DEFAULT 0');
 /** 共享智能体时是否同时共享私聊记忆（默认允许；关闭后其他人同步时无法拉取记忆） */
@@ -471,6 +506,8 @@ ensureColumn('humans', 'remark', "remark TEXT NOT NULL DEFAULT ''");
 ensureColumn('humans', 'last_seen', 'last_seen INTEGER NOT NULL DEFAULT 0');
 ensureColumn('conversations', 'workflow_done', 'workflow_done INTEGER NOT NULL DEFAULT 0');
 ensureColumn('conversations', 'discussion_mode', "discussion_mode TEXT NOT NULL DEFAULT 'workflow'");
+/** 智能体分身会话：同一智能体可拥有多个独立并发的私聊式会话 */
+ensureColumn('conversations', 'clone_of_agent_id', 'clone_of_agent_id TEXT');
 ensureColumn('conversation_members', 'activity', "activity TEXT NOT NULL DEFAULT 'realtime'");
 ensureColumn('conversation_members', 'interval_secs', 'interval_secs INTEGER NOT NULL DEFAULT 30');
 

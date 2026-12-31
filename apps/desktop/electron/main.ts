@@ -15,6 +15,9 @@ const iconPath = path.join(__dirname, '../assets/icon.png');
 const trayIconPath = path.join(__dirname, '../assets/tray.png');
 
 let mainWindow: BrowserWindow | null = null;
+/** 独立于主窗口的状态宠物悬浮窗 */
+let petWindow: BrowserWindow | null = null;
+let latestPetState: Record<string, unknown> = { state: 'idle' };
 /** 当前渲染页面的基础地址（打包时是内置服务的 127.0.0.1 端口），独立代码窗口复用 */
 let appBaseUrl = 'http://localhost:5173';
 let tray: Tray | null = null;
@@ -135,8 +138,15 @@ function showWindow() {
 function buildTrayMenu() {
   const st = autoLaunchStatus();
   const autoLaunchEnabled = st.supported !== false && !st.dev;
+  const petVisible = !!petWindow && !petWindow.isDestroyed() && petWindow.isVisible();
   return Menu.buildFromTemplate([
     { label: '显示 S-BOT', click: showWindow },
+    {
+      label: '显示状态宠物',
+      type: 'checkbox',
+      checked: petVisible,
+      click: (item) => { setPetWindowVisible(!!item.checked); },
+    },
     { type: 'separator' },
     {
       label: '开机自启',
@@ -214,6 +224,125 @@ function createWindow(url: string, hidden = false) {
 
   void win.loadURL(url);
 }
+
+/** 创建独立的状态宠物悬浮窗：透明、无边框、置顶、不进任务栏，加载同一 Web 应用的 ?pet=1 入口 */
+function createPetWindow(url = appBaseUrl): void {
+  if (petWindow && !petWindow.isDestroyed()) return;
+  const { workArea } = screen.getPrimaryDisplay();
+  const width = 320;
+  const height = 340;
+  const x = Math.round(workArea.x + workArea.width - width - 18);
+  const y = Math.round(workArea.y + workArea.height - height - 18);
+  const win = new BrowserWindow({
+    width,
+    height,
+    x,
+    y,
+    frame: false,
+    transparent: true,
+    backgroundColor: '#00000000',
+    resizable: false,
+    movable: true,
+    minimizable: false,
+    maximizable: false,
+    fullscreenable: false,
+    skipTaskbar: true,
+    alwaysOnTop: true,
+    hasShadow: false,
+    focusable: true,
+    show: false,
+    icon: iconPath,
+    title: 'S-BOT 状态宠物',
+    webPreferences: {
+      contextIsolation: true,
+      nodeIntegration: false,
+      preload: path.join(__dirname, 'preload.cjs'),
+      backgroundThrottling: false,
+    },
+  });
+  petWindow = win;
+  win.setAlwaysOnTop(true, 'screen-saver');
+  try { win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true }); } catch { /* ignore */ }
+  win.webContents.setWindowOpenHandler(({ url: target }) => {
+    shell.openExternal(target);
+    return { action: 'deny' };
+  });
+  win.once('ready-to-show', () => {
+    if (win.isDestroyed()) return;
+    win.showInactive();
+    win.webContents.send('pet:state', latestPetState);
+  });
+  win.on('closed', () => {
+    stopPetDrag();
+    petWindow = null;
+    refreshTrayMenu();
+  });
+  try {
+    const target = new URL(url);
+    target.searchParams.set('pet', '1');
+    void win.loadURL(target.toString());
+  } catch { /* ignore */ }
+}
+
+function setPetWindowVisible(visible: boolean): void {
+  if (visible) {
+    if (!petWindow || petWindow.isDestroyed()) createPetWindow();
+    else {
+      petWindow.showInactive();
+      if (latestPetState) {
+        try { petWindow.webContents.send('pet:state', latestPetState); } catch { /* ignore */ }
+      }
+    }
+  } else if (petWindow && !petWindow.isDestroyed()) {
+    petWindow.hide();
+  }
+  refreshTrayMenu();
+}
+
+ipcMain.on('pet:update', (_event, state: unknown) => {
+  latestPetState = state && typeof state === 'object' ? state as Record<string, unknown> : { state: 'idle' };
+  if (petWindow && !petWindow.isDestroyed()) {
+    try { petWindow.webContents.send('pet:state', latestPetState); } catch { /* ignore */ }
+  }
+});
+
+ipcMain.on('pet:action', (_event, action: unknown) => {
+  const act = String(action ?? '');
+  if (act !== 'stop') showWindow();
+  try { mainWindow?.webContents.send('pet:action', act); } catch { /* ignore */ }
+});
+
+/** 独立宠物窗拖动：按主进程光标位移实时移动窗口，避免依赖窗口内鼠标事件 */
+let petDrag: { timer: ReturnType<typeof setInterval>; startCursor: Electron.Point; startBounds: Electron.Rectangle } | null = null;
+
+function stopPetDrag(): void {
+  if (petDrag) {
+    clearInterval(petDrag.timer);
+    petDrag = null;
+  }
+}
+
+ipcMain.on('pet:drag-start', () => {
+  if (!petWindow || petWindow.isDestroyed()) return;
+  stopPetDrag();
+  const startCursor = screen.getCursorScreenPoint();
+  const startBounds = petWindow.getBounds();
+  const timer = setInterval(() => {
+    if (!petWindow || petWindow.isDestroyed()) {
+      stopPetDrag();
+      return;
+    }
+    const cur = screen.getCursorScreenPoint();
+    const nextX = startBounds.x + (cur.x - startCursor.x);
+    const nextY = startBounds.y + (cur.y - startCursor.y);
+    petWindow.setPosition(Math.round(nextX), Math.round(nextY), false);
+  }, 16);
+  petDrag = { timer, startCursor, startBounds };
+});
+
+ipcMain.on('pet:drag-end', () => {
+  stopPetDrag();
+});
 
 let notifyWindow: BrowserWindow | null = null;
 let notifyTimer: ReturnType<typeof setTimeout> | null = null;
@@ -663,9 +792,11 @@ if (gotSingleInstanceLock) {
     appBaseUrl = url;
     createTray();
     createWindow(url);
+    // 主窗口隐藏到托盘或关闭后，宠物悬浮窗仍独立显示在桌面上
+    createPetWindow(url);
 
     app.on('activate', () => {
-      if (BrowserWindow.getAllWindows().length === 0) createWindow(url);
+      if (!mainWindow || mainWindow.isDestroyed()) createWindow(url);
       else showWindow();
     });
   });

@@ -1,11 +1,21 @@
 import { useEffect, useRef, useState } from 'react';
+import { Alert, Button, Input, Modal, Spin, Typography } from 'antd';
 import type { Agent, GroupWorkflow } from '@sbot/shared';
 import { coachWorkflow } from './api';
+import AntdThemeProvider from './AntdThemeProvider';
 import { Markdown } from './markdown';
+import './dialog-antd.css';
 
 interface Msg {
   role: 'user' | 'assistant';
   content: string;
+}
+
+interface WorkflowCoachProps {
+  agents: Agent[];
+  memberIds?: string[];
+  onReady: (result: { graph: GroupWorkflow; memberIds: string[] }) => void;
+  onClose: () => void;
 }
 
 export default function WorkflowCoach({
@@ -13,12 +23,20 @@ export default function WorkflowCoach({
   memberIds = [],
   onReady,
   onClose,
-}: {
-  agents: Agent[];
-  memberIds?: string[];
-  onReady: (result: { graph: GroupWorkflow; memberIds: string[] }) => void;
-  onClose: () => void;
-}) {
+}: WorkflowCoachProps) {
+  return (
+    <AntdThemeProvider>
+      <WorkflowCoachContent agents={agents} memberIds={memberIds} onReady={onReady} onClose={onClose} />
+    </AntdThemeProvider>
+  );
+}
+
+function WorkflowCoachContent({
+  agents,
+  memberIds = [],
+  onReady,
+  onClose,
+}: WorkflowCoachProps) {
   const [messages, setMessages] = useState<Msg[]>([
     {
       role: 'assistant',
@@ -63,45 +81,78 @@ export default function WorkflowCoach({
   }
 
   return (
-    <div className="overlay wf-coach-overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-      <div className="sheet wf-coach-sheet">
-        <div className="sheet-head">
-          <h3>用对话生成聊天逻辑</h3>
-          <p>说清楚流程，AI 会先和你确认，再生成流程图给你调整。</p>
+    <Modal
+      open
+      centered
+      width={620}
+      onCancel={onClose}
+      title={(
+        <div>
+          <Typography.Title level={5} className="sbot-dialog-title">用对话生成聊天逻辑</Typography.Title>
+          <Typography.Text type="secondary" className="sbot-dialog-desc">
+            说清楚流程，AI 会先和你确认，再生成流程图给你调整。
+          </Typography.Text>
         </div>
-        <div className="wf-coach-list" ref={listRef}>
-          {messages.map((m, i) => (
-            <div key={i} className={`wf-coach-msg ${m.role}`}>
-              <div className="wf-coach-bubble">
-                {m.role === 'assistant' ? <Markdown text={m.content} /> : m.content}
-              </div>
+      )}
+      footer={(
+        <div className="sbot-dialog-foot">
+          <Typography.Text type="secondary" className="sbot-dialog-foot-note">
+            确认后才会生成流程图，不会直接改掉当前群。
+          </Typography.Text>
+          <Button onClick={onClose}>取消</Button>
+        </div>
+      )}
+    >
+      <div className="wf-coach-list" ref={listRef} style={{ padding: '0 0', maxHeight: '46vh' }}>
+        {messages.map((m, i) => (
+          <div key={i} className={`wf-coach-msg ${m.role}`}>
+            <div className="wf-coach-bubble">
+              {m.role === 'assistant' ? <Markdown text={m.content} /> : m.content}
             </div>
-          ))}
-          {busy && <div className="wf-coach-msg assistant"><div className="wf-coach-bubble wf-coach-typing"><span className="dots"><i /><i /><i /></span></div></div>}
-          {readyResult && <div className="wf-coach-ready">流程已生成，正在打开画布…</div>}
-        </div>
-        <div className="wf-coach-input">
-          <textarea
-            className="input"
-            rows={2}
-            value={input}
-            disabled={busy || !!readyResult}
-            placeholder="比如：帮我搭一个做数据仓库设计的小组，要有人出方案、评审、画图，改两轮，最后我确认"
-            onChange={(e) => setInput(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' && !e.shiftKey) {
-                e.preventDefault();
-                void send();
-              }
-            }}
+          </div>
+        ))}
+        {busy && (
+          <div className="wf-coach-msg assistant">
+            <div className="wf-coach-bubble wf-coach-typing">
+              <span className="sbot-dialog-loading" style={{ padding: 0 }}>
+                <Spin size="small" />
+                <Typography.Text type="secondary" style={{ fontSize: 11.5 }}>正在整理…</Typography.Text>
+              </span>
+            </div>
+          </div>
+        )}
+        {readyResult && (
+          <Alert
+            style={{ textAlign: 'center' }}
+            type="success"
+            showIcon
+            title="流程已生成，正在打开画布…"
           />
-          <button className="btn primary" disabled={!input.trim() || busy || !!readyResult} onClick={() => void send()}>发送</button>
-        </div>
-        <div className="sheet-foot">
-          <span className="foot-note">确认后才会生成流程图，不会直接改掉当前群。</span>
-          <button className="btn" onClick={onClose}>取消</button>
-        </div>
+        )}
       </div>
-    </div>
+      <div className="wf-coach-input" style={{ padding: '10px 0 0' }}>
+        <Input.TextArea
+          rows={2}
+          value={input}
+          disabled={busy || !!readyResult}
+          placeholder="比如：帮我搭一个做数据仓库设计的小组，要有人出方案、评审、画图，改两轮，最后我确认"
+          onChange={(e) => setInput(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && !e.shiftKey) {
+              e.preventDefault();
+              void send();
+            }
+          }}
+        />
+        <Button
+          type="primary"
+          style={{ alignSelf: 'flex-end', height: 36 }}
+          disabled={!input.trim() || busy || !!readyResult}
+          onClick={() => void send()}
+        >
+          发送
+        </Button>
+      </div>
+    </Modal>
   );
 }

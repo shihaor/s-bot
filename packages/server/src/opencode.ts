@@ -1629,9 +1629,7 @@ interface RunInput {
   sessionId: string;
   prompt: string;
   signal: AbortSignal;
-  /** 本次任务始终允许工具操作，不再逐次等待审批（内部实现计划用，等价于 full） */
-  autoApprove?: boolean;
-  /** 执行权限模式：严格审批 / 自动编辑 / 全自动 */
+  /** 执行权限模式：严格审批 / 自动编辑 / 全自动（统一由会话的 permissionMode 控制，不再有额外的自动批准开关） */
   permissionMode?: PermissionMode;
   /** opencode 的自定义 agent 名（sbot-<agentId>），用它的 system prompt 作为人设 */
   opencodeAgent?: string;
@@ -1851,10 +1849,10 @@ export async function* runAgent(input: RunInput): AsyncGenerator<OpencodeEvent> 
         case 'permission.asked': {
           const requestID = String(raw.data.id);
           const permAction = String(raw.data.action ?? '');
-          const permMode: PermissionMode = input.permissionMode ?? (input.autoApprove ? 'full' : 'supervised');
+          const permMode: PermissionMode = input.permissionMode ?? 'supervised';
           const isEditAction = /(edit|write|patch|create|apply|file)/i.test(permAction)
             && !/(bash|shell|command|exec|delete|remove|web|fetch)/i.test(permAction);
-          const autoAllow = permMode === 'full' || (permMode === 'auto-edit' && isEditAction) || !!input.autoApprove;
+          const autoAllow = permMode === 'full' || (permMode === 'auto-edit' && isEditAction);
           if (autoAllow) {
             try {
               await client.permission.reply({ sessionID: sessionId, requestID, decision: 'always' });

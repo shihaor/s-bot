@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Agent, Conversation, Message, Task } from '@sbot/shared';
-import { Attachments, Bubble, FileCard, Prompts, Sender, Suggestion, Welcome, XProvider } from '@ant-design/x';
-import { Badge, Button, Checkbox, Empty, Input, List, Modal, Select, Spin, Tag, Tooltip, Typography, theme as antdTheme } from 'antd';
+import { Bubble, FileCard, Prompts, Sender, Welcome, XProvider } from '@ant-design/x';
+import { Badge, Button, Checkbox, Empty, Input, List, Modal, Popover, Select, Tag, Tooltip, Typography, theme as antdTheme } from 'antd';
+import { ArrowUpOutlined, PaperClipOutlined } from '@ant-design/icons';
+import { LogoLoading } from './LogoLoading';
 import { fetchHomeGreeting, fetchMessageCenter, fetchMessages, uploadFile, type HomeActionView, type HomeGreetingResult, type HomeGreetingStats, type UnifiedMessage } from './api';
-import { EmojiPicker } from './EmojiPicker';
-import { Markdown } from './markdown';
+import { Markdown, StreamingMarkdown } from './markdown';
 import { getThemeMode, onThemeChange, resolveTheme, type ResolvedTheme } from './theme';
 
 /** 首页 Ant Design X 试点：让 X 组件跟随 S-BOT 现有深色/浅色主题 */
@@ -887,7 +888,7 @@ export default function Home({
     }
   });
   const [openLeft, setOpenLeft] = useState<'todo' | 'projects' | 'history' | null>(null);
-  const [emojiOpen, setEmojiOpen] = useState(false);
+  const [homeFilesOpen, setHomeFilesOpen] = useState(false);
   const [agentThreads, setAgentThreads] = useState<Record<string, Message[]>>({});
   const [agentDrafts, setAgentDrafts] = useState<Record<string, string>>({});
   const [agentSending, setAgentSending] = useState<Record<string, boolean>>({});
@@ -903,7 +904,6 @@ export default function Home({
   const [newAgent, setNewAgent] = useState({ name: '', role: '', skills: '', description: '', systemPrompt: '' });
 
   const senderRef = useRef<React.ComponentRef<typeof Sender> | null>(null);
-  const emojiWrapRef = useRef<HTMLDivElement | null>(null);
   const resolvedTheme = useResolvedTheme();
   const antdThemeConfig = useMemo(() => ({
     algorithm: resolvedTheme === 'dark' ? antdTheme.darkAlgorithm : antdTheme.defaultAlgorithm,
@@ -953,15 +953,6 @@ export default function Home({
     return () => { cancelled = true; };
   }, [resetKey]);
 
-  useEffect(() => {
-    if (!emojiOpen) return;
-    const onDown = (e: MouseEvent) => {
-      if (!emojiWrapRef.current?.contains(e.target as Node)) setEmojiOpen(false);
-    };
-    window.addEventListener('mousedown', onDown);
-    return () => window.removeEventListener('mousedown', onDown);
-  }, [emojiOpen]);
-
   const clearIdle = useCallback(() => {
     if (idleTimerRef.current != null) {
       window.clearTimeout(idleTimerRef.current);
@@ -1001,7 +992,6 @@ export default function Home({
     setHomeFilesBusy(false);
     setHomeDrag(false);
     setComposerFocused(false);
-    setEmojiOpen(false);
     setBusy(false);
     setDutyOpen(false);
     setOpenLeft(null);
@@ -1218,7 +1208,7 @@ export default function Home({
 
   const attentionCount = alerts.length;
   const highActiveCount = activeTasks.filter((t) => t.priority === 'high').length;
-  const summary = `今天有 ${activeTasks.length} 件待办、${projectCards.length} 个项目推进中、${attentionCount} 条异常需要关注。`;
+  const summary = `✨ 今天有 ${activeTasks.length} 件待办、${projectCards.length} 个项目推进中、${attentionCount} 条异常需要关注。 (๑•̀ㅂ•́)و✧`;
 
   async function handleHomeFiles(files: FileList | File[] | null) {
     if (!files) return;
@@ -1272,7 +1262,6 @@ export default function Home({
     setPrompt('');
     careVisibleRef.current = false;
     setCareVisible(false);
-    setEmojiOpen(false);
     try {
       setHomeFiles([]);
       await onSubmitPrompt(value, files);
@@ -1378,21 +1367,8 @@ export default function Home({
     }
   }
 
-  function insertEmoji(emoji: string) {
-    senderRef.current?.insert(emoji, 'cursor');
-    setEmojiOpen(false);
-  }
-
-  function insertChar(ch: string) {
-    senderRef.current?.insert(ch, 'cursor');
-  }
-
   function onComposerKeyDown(e: React.KeyboardEvent) {
     if (e.key !== 'Escape') return;
-    if (emojiOpen) {
-      setEmojiOpen(false);
-      return;
-    }
     setComposerFocused(false);
     senderRef.current?.blur();
   }
@@ -1517,15 +1493,6 @@ export default function Home({
     : projectCards.some((p) => p.tag === '待确认')
       ? 'yellow'
       : 'green';
-  const homeAttachmentItems = homeFiles.map((f, i) => ({
-    uid: `home-att-${i}`,
-    name: f.name,
-    size: f.size,
-    type: f.mime,
-    status: 'done' as const,
-    cardType: f.type === 'image' ? 'image' as const : 'file' as const,
-  }));
-
   return (
     <XProvider theme={antdThemeConfig}>
     <div
@@ -1632,11 +1599,13 @@ export default function Home({
                             key="del"
                             type="text"
                             size="small"
-                            className="hp-task-del"
+                            danger
+                            className="hp-todo-del"
                             title="删除任务"
+                            aria-label={`删除任务：${t.title}`}
                             onClick={(e) => { e.stopPropagation(); onDeleteTasks([t.id], t.title); }}
                           >
-                            ×
+                            删除
                           </Button>,
                         ]}
                       >
@@ -1937,8 +1906,7 @@ export default function Home({
                   <>
                     <p className="hp-chain-summary">正在用 AI 拆解「{compact(chain.prompt, 46)}」…</p>
                     <div className="hp-chain-planning">
-                      <span className="hp-spinner" />
-                      正在生成可执行步骤，并按角色匹配智能体
+                      <LogoLoading inline size="xs" text="正在生成可执行步骤，并按角色匹配智能体" />
                     </div>
                   </>
                 ) : (
@@ -2306,7 +2274,7 @@ export default function Home({
                           {live && (
                             <div className="hp-agent-live" aria-live="polite">
                               <div className="hp-agent-live-head">
-                                <span className="dots"><i /><i /><i /></span>
+                                <LogoLoading inline size="xs" />
                                 <b>思考过程</b>
                                 <span className="hp-agent-live-status">
                                   {activeTool
@@ -2331,7 +2299,7 @@ export default function Home({
                               )}
                               {stream?.text ? (
                                 <div className="hp-agent-live-text">
-                                  <pre>{truncateLiveText(stream.text)}</pre>
+                                  <StreamingMarkdown text={truncateLiveText(stream.text)} hasNextChunk={live} />
                                   <span className="hp-agent-live-cursor" />
                                 </div>
                               ) : (
@@ -2375,24 +2343,35 @@ export default function Home({
             {!chain && companion.length === 0 && !action && careVisible && carePlan && (
               <div className="hp-care-slot">
                 <div className="hp-care-card">
-                  <div className="hp-care-avatar">S</div>
+                  <div className="hp-care-top">
+                    <div className="hp-care-avatar" aria-hidden="true">
+                      <span>S</span>
+                      <i />
+                    </div>
+                    <div className="hp-care-head">
+                      <b>S-BOT 陪伴关怀</b>
+                      <span className="hp-care-tag">{carePlan.tag}</span>
+                    </div>
+                    <Button
+                      type="text"
+                      size="small"
+                      className="hp-care-later"
+                      disabled={busy}
+                      onClick={dismissCare}
+                      title="稍后提醒"
+                    >
+                      稍后提醒
+                    </Button>
+                  </div>
                   <div className="hp-care-body">
-                    <div className="hp-care-head"><b>S-BOT 陪伴关怀</b><span>{carePlan.tag}</span></div>
                     <p>{carePlan.text}</p>
-                    <Prompts
-                      className="hp-x-prompts hp-x-care-prompts"
-                      wrap
-                      fadeIn
-                      items={[
-                        { key: 'primary', label: carePlan.primaryLabel },
-                        ...(carePlan.secondaryLabel && carePlan.secondaryPrompt
-                          ? [{ key: 'secondary', label: carePlan.secondaryLabel }]
-                          : []),
-                        { key: 'dismiss', label: '稍后提醒' },
-                      ]}
-                      onItemClick={({ data }) => {
-                        if (busy) return;
-                        if (data.key === 'primary') {
+                    <div className="hp-care-actions">
+                      <Button
+                        type="primary"
+                        className="hp-care-cta"
+                        disabled={busy}
+                        onClick={() => {
+                          if (busy) return;
                           if (carePlan.primaryMode === 'send') {
                             if (carePlan.primaryPrompt) void submitText(carePlan.primaryPrompt);
                           } else if (carePlan.primaryMode === 'fill') {
@@ -2400,26 +2379,48 @@ export default function Home({
                           } else {
                             dismissCare();
                           }
-                        } else if (data.key === 'secondary') {
-                          if (carePlan.secondaryPrompt) fillInput(carePlan.secondaryPrompt);
-                        } else {
-                          dismissCare();
-                        }
-                      }}
-                    />
-                    {careBubbles.length > 0 && (
-                      <Prompts
-                        className="hp-x-prompts hp-x-care-bubbles"
-                        wrap
-                        fadeIn
-                        items={careBubbles.slice(0, 4).map((b, i) => ({ key: `care-${i}`, label: b.label }))}
-                        onItemClick={({ data }) => {
-                          if (busy) return;
-                          const idx = Number(String(data.key).split('-')[1]);
-                          const hit = careBubbles[idx];
-                          if (hit) sendBubble(hit.prompt);
                         }}
-                      />
+                      >
+                        <span>{carePlan.primaryLabel}</span>
+                      </Button>
+                      {carePlan.secondaryLabel && carePlan.secondaryPrompt && (
+                        <Button
+                          className="hp-care-secondary"
+                          disabled={busy}
+                          onClick={() => {
+                            if (busy) return;
+                            if (carePlan.secondaryPrompt) fillInput(carePlan.secondaryPrompt);
+                          }}
+                        >
+                          {carePlan.secondaryLabel}
+                        </Button>
+                      )}
+                    </div>
+                    {careBubbles.length > 0 && (
+                      <div className="hp-care-quick">
+                        <span className="hp-care-quick-label">
+                          <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                            <path d="M12 2.8 14 9l6.2 2-6.2 2-2 6.2-2-6.2L3.8 11 10 9l2-6.2Z" />
+                          </svg>
+                          快捷问问
+                        </span>
+                        <div className="hp-care-quick-list">
+                          {careBubbles.slice(0, 4).map((b, i) => (
+                            <Button
+                              key={`care-${i}`}
+                              size="small"
+                              className="hp-care-chip"
+                              disabled={busy}
+                              onClick={() => {
+                                if (busy) return;
+                                sendBubble(b.prompt);
+                              }}
+                            >
+                              {b.label}
+                            </Button>
+                          ))}
+                        </div>
+                      </div>
                     )}
                   </div>
                 </div>
@@ -2429,31 +2430,16 @@ export default function Home({
         </section>
       </div>
 
-      {/* 底部通栏输入框：Ant Design X Sender 试点 */}
+      {/* 底部通栏输入框：复用消息页的 Ant Design X Sender 样式，首页不展示工具栏图标和 @ */}
       <div className="hp-composer-dock">
-        <footer className="composer-wrap hp-chat-composer hp-x-composer">
-          {(homeFiles.length > 0 || homeFilesBusy) && (
-            <div className="hp-x-attachments-wrap">
-              {homeFiles.length > 0 && (
-                <Attachments
-                  className="hp-x-attachments"
-                  items={homeAttachmentItems as any}
-                  onRemove={(item) => {
-                    const idx = Number(String(item.uid ?? '').replace('home-att-', ''));
-                    if (Number.isFinite(idx)) removeHomeFile(idx);
-                    return false;
-                  }}
-                />
-              )}
-              {homeFilesBusy && <span className="hp-x-attach-loading">正在准备附件…</span>}
-            </div>
-          )}
+        <footer className="composer-wrap hp-chat-composer">
           <div data-tour="home-composer" className="hp-x-sender-wrap">
             <Sender
               ref={senderRef}
-              className="hp-x-sender"
+              className="chat-x-sender"
               value={prompt}
               loading={busy}
+              suffix={false}
               onChange={(value) => { setPrompt(value); bumpActivity(); }}
               onSubmit={(message) => {
                 const value = String(message ?? '').trim();
@@ -2473,78 +2459,74 @@ export default function Home({
                 }
                 onComposerKeyDown(ke);
               }}
-              placeholder={busy ? 'AI 正在思考…' : '一句话告诉 S-BOT 要做什么，或者添加文件…'}
+              placeholder={busy ? 'AI 正在思考…' : '一句话告诉 S-BOT 要做什么…'}
               autoSize={{ minRows: 1, maxRows: 5 }}
-              suffix={(
-                <Button type="primary" shape="circle"
-                  className="hp-x-send-btn"
-                  onClick={() => void submitText()}
-                  disabled={busy || homeFilesBusy || (!prompt.trim() && homeFiles.length === 0)}
-                  title="发送（Enter）"
-                >
-                  {busy ? '…' : '↑'}
-                </Button>
-              )}
-              prefix={(
-                <div className="hp-x-sender-tools">
-                  <div className="emoji-anchor" ref={emojiWrapRef}>
-                    <Button type="text"
-                      className={`tool emoji-btn${emojiOpen ? ' on' : ''}`}
-                      title="表情 / 颜文字"
-                      onClick={() => setEmojiOpen((v) => !v)}
+              footer={(
+                <div className="chat-x-sender-foot">
+                  {homeFiles.length > 0 && (
+                    <Popover
+                      trigger="click"
+                      placement="topLeft"
+                      open={homeFilesOpen}
+                      onOpenChange={setHomeFilesOpen}
+                      content={(
+                        <div className="chat-x-files-pop">
+                          <div className="chat-x-files-pop-head">
+                            <span>已添加文件</span>
+                            <em>{homeFiles.length} 个</em>
+                          </div>
+                          <div className="chat-x-files-list">
+                            {homeFiles.map((f, i) => (
+                              <div className="chat-x-file-row" key={`home-file-${i}`}>
+                                <FileCard
+                                  name={f.name}
+                                  icon={f.type === 'image' ? 'image' : undefined}
+                                  byte={f.size}
+                                  size="small"
+                                />
+                                <button
+                                  type="button"
+                                  className="chat-x-file-del"
+                                  title="删除该文件"
+                                  onClick={() => removeHomeFile(i)}
+                                >
+                                  删除
+                                </button>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
                     >
-                      😀
-                    </Button>
-                    {emojiOpen && <EmojiPicker onPick={insertEmoji} />}
-                  </div>
-                  <Attachments
-                    className="hp-x-attach-trigger"
-                    showUploadList={false}
-                    multiple
-                    maxCount={5}
-                    getDropContainer={() => null}
-                    beforeUpload={(file) => {
-                      void handleHomeFiles([file as unknown as File]);
-                      return false;
-                    }}
-                  >
-                    <Button
-                      type="text"
-                      size="small"
-                      className="tool"
-                      title="添加附件（最多 5 个，支持拖拽 / 粘贴文件）"
-                    >
-                      📎
-                    </Button>
-                  </Attachments>
-                  <Button type="text" size="small" className="tool at" title="提及" onClick={() => insertChar('@')}>@</Button>
-                  <Suggestion
-                    className="hp-x-quick-suggestion"
-                    items={HOME_QUICK_COMMANDS}
-                    onSelect={(value) => {
-                      setPrompt(String(value ?? ''));
-                      requestAnimationFrame(() => senderRef.current?.focus());
-                    }}
-                  >
-                    {({ onTrigger, onKeyDown }) => (
-                      <Button
-                        type="text"
-                        size="small"
-                        className="tool at"
-                        title="快捷指令"
-                        onClick={(e) => onTrigger(e)}
-                        onKeyDown={onKeyDown}
+                      <button
+                        type="button"
+                        className="chat-x-file-trigger"
+                        title={homeFiles.map((f) => f.name).join('\n')}
+                        aria-label={`查看已添加文件（${homeFiles.length} 个）`}
                       >
-                        /
-                      </Button>
-                    )}
-                  </Suggestion>
+                        <PaperClipOutlined />
+                        <span className="chat-x-file-name">{homeFiles[0]?.name ?? ''}</span>
+                        {homeFiles.length > 1 && <span className="chat-x-file-more">+{homeFiles.length - 1}</span>}
+                      </button>
+                    </Popover>
+                  )}
+                  {homeFilesBusy && <span className="chat-x-file-busy">附件上传中…</span>}
+                  <div className="chat-x-foot-spacer" />
+                  <Button
+                    type="primary"
+                    shape="circle"
+                    className="chat-x-send-btn"
+                    icon={<ArrowUpOutlined />}
+                    onClick={() => void submitText()}
+                    disabled={busy || homeFilesBusy || (!prompt.trim() && homeFiles.length === 0)}
+                    title="发送（Enter）"
+                  />
                 </div>
               )}
             />
           </div>
           <div className="hints">
-            <span><kbd>Enter</kbd> 发送 · <kbd>Shift</kbd>+<kbd>Enter</kbd> 换行 · 支持拖拽 / 粘贴 / 选择文件</span>
+            <span><kbd>Enter</kbd> 发送 · <kbd>Shift</kbd>+<kbd>Enter</kbd> 换行 · 支持拖拽 / 粘贴文件</span>
             <span>{busy ? 'AI 正在拆解任务链并指派智能体…' : homeFilesBusy ? '附件上传中…' : typing ? '输入中…' : homeFiles.length > 0 ? `已添加 ${homeFiles.length}/5 个附件` : null}</span>
           </div>
         </footer>

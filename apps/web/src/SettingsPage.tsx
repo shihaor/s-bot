@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import type { ModelInfo } from '@sbot/shared';
-import { Button, Checkbox, Input, Select, Switch } from 'antd';
+import { Button, Checkbox, Input, Modal, Select, Switch, Upload } from 'antd';
 import AntdThemeProvider from './AntdThemeProvider';
+import './SettingsModals.css';
+import { LogoLoading } from './LogoLoading';
 import { PluginSettingsCard } from './PluginSettingsCard';
 import { getThemeMode, onThemeChange, setThemeMode, type ThemeMode } from './theme';
 import {
@@ -156,7 +158,6 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
   const [docs, setDocs] = useState<RagflowDocument[]>([]);
   const [docsBusy, setDocsBusy] = useState(false);
   const [docBusy, setDocBusy] = useState(false);
-  const docFileRef = useRef<HTMLInputElement>(null);
   /* ---- 分块查看/编辑 ---- */
   const [chunkDoc, setChunkDoc] = useState<RagflowDocument | null>(null);
   const [chunks, setChunks] = useState<RagflowChunk[]>([]);
@@ -946,7 +947,7 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
     }
   }
 
-  async function uploadDocs(files: FileList | null) {
+  async function uploadDocs(files: FileList | File[] | null) {
     if (!docKb || !files || !files.length) return;
     setDocBusy(true);
     try {
@@ -958,7 +959,6 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
       onToast(String((e as Error).message ?? e));
     } finally {
       setDocBusy(false);
-      if (docFileRef.current) docFileRef.current.value = '';
     }
   }
 
@@ -2296,15 +2296,18 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
         )}
       </div>
 
-      {sfLogOpen && (
-        <div className="overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) setSfLogOpen(false); }}>
-          <div className="sheet sf-log-sheet">
-            <div className="sheet-head">
-              <h3>Seafile 同步日志</h3>
-              <p>状态每 5 秒自动刷新；日志文件：{sfStatus?.logFile ?? 'seafile-sync.log'}</p>
-            </div>
-            <div className="sheet-body">
-              <div className="sf-log-status">
+      <Modal
+        open={sfLogOpen}
+        title="Seafile 同步日志"
+        width={760}
+        centered
+        className="settings-modal sf-log-sheet"
+        onCancel={() => setSfLogOpen(false)}
+        footer={null}
+        destroyOnHidden
+      >
+        <p className="settings-modal-desc">状态每 5 秒自动刷新；日志文件：{sfStatus?.logFile ?? 'seafile-sync.log'}</p>
+        <div className="sf-log-status">
                 <div><span>配置</span><b className={sfStatus?.configured ? 'ok-text' : 'warn-text'}>{sfStatus?.configured ? '已配置' : '未配置'}</b></div>
                 <div><span>定时同步</span><b className={sfStatus?.enabled ? 'ok-text' : 'warn-text'}>{sfStatus?.enabled ? `已启用（每 ${sfStatus.intervalMinutes} 分钟）` : '未启用'}</b></div>
                 <div><span>当前</span><b>{sfStatus?.running ? '正在同步…' : '空闲'}</b></div>
@@ -2322,8 +2325,7 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
                 </div>
               ) : null}
               <pre className="sf-log-preview sf-log-full">{sfStatus?.logs?.length ? sfStatus.logs.slice(-200).join('\n') : '暂无同步日志（触发一次同步后会在这里显示每轮摘要和错误）'}</pre>
-            </div>
-            <div className="sheet-foot">
+        <div className="sheet-foot">
               <Button
                 className="btn"
                 onClick={() => { void loadSfStatus(); onToast('已刷新同步日志'); }}
@@ -2343,19 +2345,23 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
                 复制日志
               </Button>
               <Button type="primary" className="btn primary" onClick={() => setSfLogOpen(false)}>关闭</Button>
-            </div>
-          </div>
         </div>
-      )}
+      </Modal>
 
-      {sfUnlockOpen && (
-        <div className="overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) closeSfUnlock(); }}>
-          <div className="sheet sf-unlock-sheet">
-            <div className="sheet-head">
-              <h3>解除文件密码并同步 RAGFlow</h3>
-              <p>密码只用于本次解密请求，仅保存在本次请求内存中，不保存到磁盘或日志，也不会修改 Seafile 里的原文件。</p>
-            </div>
-            <div className="sheet-body">
+      <Modal
+        open={sfUnlockOpen}
+        title="解除文件密码并同步 RAGFlow"
+        width={680}
+        centered
+        className="settings-modal sf-unlock-sheet"
+        onCancel={closeSfUnlock}
+        maskClosable={!sfUnlockBusy}
+        closable={!sfUnlockBusy}
+        keyboard={!sfUnlockBusy}
+        footer={null}
+        destroyOnHidden
+      >
+        <p className="settings-modal-desc">密码只用于本次解密请求，仅保存在本次请求内存中，不保存到磁盘或日志，也不会修改 Seafile 里的原文件。</p>
               <div className="sf-unlock-field">
                 <span>文件打开密码</span>
                 <Input.Password
@@ -2406,16 +2412,13 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
                   ))}
                 </div>
               )}
-            </div>
-            <div className="sheet-foot">
+        <div className="sheet-foot">
               <Button className="btn" disabled={sfUnlockBusy} onClick={closeSfUnlock}>{sfUnlockResults.some((r) => r.ok) ? '关闭' : '取消'}</Button>
               <Button type="primary" className="btn primary" disabled={sfUnlockBusy || !sfUnlockPassword || !sfUnlockKeys.length} onClick={() => void submitSfUnlock()}>
                 {sfUnlockBusy ? '解密并上传中…' : '解密并同步到 RAGFlow'}
               </Button>
-            </div>
-          </div>
         </div>
-      )}
+      </Modal>
 
       <div className="set-card">
         <h3>高级</h3>
@@ -2957,15 +2960,18 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
         没有匹配的设置项，换个关键词试试。
       </p>
 
-      {ocModelsOpen && (
-        <div className="overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) setOcModelsOpen(false); }}>
-          <div className="sheet oc-models-sheet">
-            <div className="sheet-head">
-              <h3>内置可用模型</h3>
-              <p>来自执行引擎内置模型目录。点击选中可多选，免费模型无需 Key 即可用。</p>
-            </div>
-            <div className="sheet-body">
-              {ocModelsBusy && <div className="kb-empty">读取中…</div>}
+      <Modal
+        open={ocModelsOpen}
+        title="内置可用模型"
+        width={620}
+        centered
+        className="settings-modal oc-models-sheet"
+        onCancel={() => setOcModelsOpen(false)}
+        footer={null}
+        destroyOnHidden
+      >
+        <p className="settings-modal-desc">来自执行引擎内置模型目录。点击选中可多选，免费模型无需 Key 即可用。</p>
+              {ocModelsBusy && <LogoLoading className="kb-empty" text="读取中…" />}
               {!ocModelsBusy && ocModels.length === 0 && <div className="kb-empty">没读到模型，确认执行引擎已启动</div>}
               <div className="kb-list">
                 {ocModels.map((m) => {
@@ -2995,8 +3001,7 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
                   );
                 })}
               </div>
-            </div>
-            <div className="sheet-foot">
+        <div className="sheet-foot">
               <span className="foot-note">只显示目录里的模型；实际能否免费以执行引擎为准。</span>
               <Button className="btn" onClick={() => setOcModelsOpen(false)}>取消</Button>
               <Button type="primary"
@@ -3011,19 +3016,20 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
               >
                 添加 {ocPicked.size} 个
               </Button>
-            </div>
-          </div>
         </div>
-      )}
+      </Modal>
 
-      {importOpen && (
-        <div className="overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) setImportOpen(false); }}>
-          <div className="sheet">
-            <div className="sheet-head">
-              <h3>从执行引擎导入模型</h3>
-              <p>读本机执行引擎配置里的 providers；API Key 不会带过来，导入后补填。</p>
-            </div>
-            <div className="sheet-body">
+      <Modal
+        open={importOpen}
+        title="从执行引擎导入模型"
+        width={600}
+        centered
+        className="settings-modal"
+        onCancel={() => setImportOpen(false)}
+        footer={null}
+        destroyOnHidden
+      >
+        <p className="settings-modal-desc">读本机执行引擎配置里的 providers；API Key 不会带过来，导入后补填。</p>
               {importables.length === 0 && <div className="kb-empty">没有读到自定义模型</div>}
               <div className="kb-list">
                 {importables.map((m) => {
@@ -3050,8 +3056,7 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
                   );
                 })}
               </div>
-            </div>
-            <div className="sheet-foot">
+        <div className="sheet-foot">
               <Button className="btn" onClick={() => setImportOpen(false)}>取消</Button>
               <Button type="primary"
                 className="btn primary"
@@ -3064,16 +3069,21 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
               >
                 导入 {importPicked.size} 个
               </Button>
-            </div>
-          </div>
         </div>
-      )}
+      </Modal>
 
       {form && (
-        <div className="overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) setForm(null); }}>
-          <div className="sheet">
-            <div className="sheet-head"><h3>{form.id ? '编辑模型' : '添加模型'}</h3><p>选厂商会自动填好 Base URL 和模型 ID，只需填 Key；也可以切「自定义」连自己的模型。</p></div>
-            <div className="sheet-body">
+        <Modal
+          open
+          title={form.id ? '编辑模型' : '添加模型'}
+          width={600}
+          centered
+          className="settings-modal"
+          onCancel={() => setForm(null)}
+          footer={null}
+          destroyOnHidden
+        >
+          <p className="settings-modal-desc">选厂商会自动填好 Base URL 和模型 ID，只需填 Key；也可以切「自定义」连自己的模型。</p>
               <label className="field">
                 <span>大模型厂商</span>
                 <Select
@@ -3136,23 +3146,24 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
               <label className="field"><span>API Key {form.id && <em className="hint">留空不修改</em>}</span><Input.Password className="input" value={form.apiKey} onChange={(e) => setForm({ ...form, apiKey: e.target.value })} placeholder="sk-..." /></label>
               <div className="form-row"><div><div className="k">支持 function calling{form.canTools === false ? <em className="hint">该厂商不支持</em> : null}</div></div><Switch size="small" checked={form.tools} disabled={form.canTools === false} onChange={(checked) => setForm({ ...form, tools: checked })} /></div>
               <div className="form-row"><div><div className="k">支持流式输出{form.canStream === false ? <em className="hint">该厂商不支持</em> : null}</div></div><Switch size="small" checked={form.stream} disabled={form.canStream === false} onChange={(checked) => setForm({ ...form, stream: checked })} /></div>
-            </div>
-            <div className="sheet-foot">
+        <div className="sheet-foot">
               <Button className="btn" onClick={() => setForm(null)}>取消</Button>
               <Button type="primary" className="btn primary" disabled={busy} onClick={() => void saveModel()}>保存</Button>
-            </div>
-          </div>
         </div>
+        </Modal>
       )}
 
-      {kbManageOpen && (
-        <div className="overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) setKbManageOpen(false); }}>
-          <div className="sheet kb-manage-sheet">
-            <div className="sheet-head">
-              <h3>知识库</h3>
-              <p>启用后才会出现在智能体绑定里；可以新建和删除 RAGFlow 数据集。</p>
-            </div>
-            <div className="sheet-body">
+      <Modal
+        open={kbManageOpen}
+        title="知识库"
+        width={620}
+        centered
+        className="settings-modal kb-manage-sheet"
+        onCancel={() => setKbManageOpen(false)}
+        footer={null}
+        destroyOnHidden
+      >
+        <p className="settings-modal-desc">启用后才会出现在智能体绑定里；可以新建和删除 RAGFlow 数据集。</p>
               <div className="kb-create-row">
                 <Input
                   className="input"
@@ -3214,33 +3225,39 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
                   </div>
                 ))}
               </div>
-            </div>
-            <div className="sheet-foot">
+        <div className="sheet-foot">
               <Button type="primary" className="btn primary" onClick={() => setKbManageOpen(false)}>完成</Button>
-            </div>
-          </div>
         </div>
-      )}
+      </Modal>
 
       {docKb && (
-        <div className="overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) setDocKb(null); }}>
-          <div className="sheet">
-            <div className="sheet-head">
-              <h3>{docKb.name} · 文件</h3>
-              <p>上传后自动解析；解析状态和分块数会在这里显示。</p>
-            </div>
-            <div className="sheet-body">
+        <Modal
+          open
+          title={`${docKb.name} · 文件`}
+          width={600}
+          centered
+          className="settings-modal"
+          onCancel={() => setDocKb(null)}
+          footer={null}
+          destroyOnHidden
+        >
+          <p className="settings-modal-desc">上传后自动解析；解析状态和分块数会在这里显示。</p>
               <div className="settings-actions">
-                <input
-                  ref={docFileRef}
-                  type="file"
+                <Upload
                   multiple
-                  style={{ display: 'none' }}
-                  onChange={(e) => void uploadDocs(e.target.files)}
-                />
-                <Button type="primary" className="btn primary" disabled={docBusy} onClick={() => docFileRef.current?.click()}>
-                  {docBusy ? '处理中…' : '上传文件'}
-                </Button>
+                  showUploadList={false}
+                  disabled={docBusy}
+                  beforeUpload={(file, fileList) => {
+                    if (file === fileList[fileList.length - 1]) {
+                      void uploadDocs(fileList);
+                    }
+                    return false;
+                  }}
+                >
+                  <Button type="primary" className="btn primary" disabled={docBusy}>
+                    {docBusy ? '处理中…' : '上传文件'}
+                  </Button>
+                </Upload>
                 <Button className="btn" disabled={docsBusy} onClick={() => void refreshDocs(docKb.id)}>
                   {docsBusy ? '读取中…' : '刷新'}
                 </Button>
@@ -3248,7 +3265,7 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
               </div>
 
               {docs.length === 0 ? (
-                <div className="kb-empty">{docsBusy ? '读取中…' : '还没有文件，点「上传文件」添加'}</div>
+                docsBusy ? <LogoLoading className="kb-empty" text="读取中…" /> : <div className="kb-empty">还没有文件，点「上传文件」添加</div>
               ) : (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 12, maxHeight: '52vh', overflow: 'auto' }}>
                   {docs.map((d) => {
@@ -3300,30 +3317,27 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
                   })}
                 </div>
               )}
-            </div>
-            <div className="sheet-foot">
+        <div className="sheet-foot">
               <Button className="btn" onClick={() => setDocKb(null)}>关闭</Button>
-            </div>
-          </div>
         </div>
+        </Modal>
       )}
 
       {chunkDoc && (
-        <div
-          className="overlay"
-          onMouseDown={(e) => {
-            if (e.target === e.currentTarget) {
-              setChunkDoc(null);
-              setEditingChunk(null);
-            }
+        <Modal
+          open
+          title={`${chunkDoc.name} · 分块`}
+          width={600}
+          centered
+          className="settings-modal"
+          onCancel={() => {
+            setChunkDoc(null);
+            setEditingChunk(null);
           }}
+          footer={null}
+          destroyOnHidden
         >
-          <div className="sheet">
-            <div className="sheet-head">
-              <h3>{chunkDoc.name} · 分块</h3>
-              <p>{chunks.length} 个分块 · 点「编辑」修改内容和关键词，保存后立即生效。</p>
-            </div>
-            <div className="sheet-body">
+          <p className="settings-modal-desc">{chunks.length} 个分块 · 点「编辑」修改内容和关键词，保存后立即生效。</p>
               <div className="settings-actions">
                 <Button className="btn" disabled={chunksBusy} onClick={() => void refreshChunks(chunkDoc.id)}>
                   {chunksBusy ? '读取中…' : '刷新'}
@@ -3331,7 +3345,7 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
               </div>
 
               {chunks.length === 0 ? (
-                <div className="kb-empty">{chunksBusy ? '读取中…' : '没有分块（文档可能还没解析完）'}</div>
+                chunksBusy ? <LogoLoading className="kb-empty" text="读取中…" /> : <div className="kb-empty">没有分块（文档可能还没解析完）</div>
               ) : (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 12, maxHeight: '56vh', overflow: 'auto' }}>
                   {chunks.map((c, idx) => (
@@ -3378,12 +3392,10 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
                   ))}
                 </div>
               )}
-            </div>
-            <div className="sheet-foot">
+        <div className="sheet-foot">
               <Button className="btn" onClick={() => { setChunkDoc(null); setEditingChunk(null); }}>返回文件</Button>
-            </div>
-          </div>
         </div>
+        </Modal>
       )}
     </div>
     </AntdThemeProvider>

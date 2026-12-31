@@ -1,11 +1,13 @@
 import { lazy, Suspense } from 'react';
 import { createRoot } from 'react-dom/client';
 import App from './App';
+import { LogoLoading } from './LogoLoading';
 import { initTheme } from './theme';
 import { installCloseGhosts } from './uiMotion';
 import './styles.css';
 
 const DetachedCodeApp = lazy(() => import('./DetachedCode').then((m) => ({ default: m.DetachedCodeApp })));
+const PetWindowApp = lazy(() => import('./PetWindowApp'));
 
 initTheme();
 installCloseGhosts();
@@ -14,12 +16,20 @@ localStorage.removeItem('sbot.server');
 const params = new URLSearchParams(window.location.search);
 const detached = params.get('detached');
 const convId = params.get('conv') ?? '';
+const isPetWindow = params.get('pet') === '1';
+if (isPetWindow) document.documentElement.classList.add('pet-window');
 createRoot(document.getElementById('root')!).render(
-  detached === 'code' && convId
+  isPetWindow
     ? (
-      <Suspense fallback={<div className="detached-code-page"><div className="cp-empty">正在加载代码面板…</div></div>}>
-        <DetachedCodeApp conversationId={convId} />
+      <Suspense fallback={null}>
+        <PetWindowApp />
       </Suspense>
     )
-    : <App />,
+    : detached === 'code' && convId
+      ? (
+        <Suspense fallback={<div className="detached-code-page"><LogoLoading className="logo-loading-page" text="正在加载代码面板…" /></div>}>
+          <DetachedCodeApp conversationId={convId} />
+        </Suspense>
+      )
+      : <App />,
 );

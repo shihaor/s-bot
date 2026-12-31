@@ -1,4 +1,8 @@
 import type { ChatIntro, Member } from '@sbot/shared';
+import { Button } from 'antd';
+import { PlusOutlined } from '@ant-design/icons';
+import AntdThemeProvider from './AntdThemeProvider';
+import { LogoLoading } from './LogoLoading';
 
 interface Props {
   intro: ChatIntro | null;
@@ -32,6 +36,7 @@ export default function Intro({ intro, members, loading, onAsk, onStartTask }: P
   const shown = members.slice(0, 4);
 
   return (
+    <AntdThemeProvider>
     <div className="intro">
       <div className="intro-inner">
         <div className="intro-avas">
@@ -46,21 +51,17 @@ export default function Intro({ intro, members, loading, onAsk, onStartTask }: P
 
         {loading || !intro ? (
           <div className="intro-loading">
-            <span className="dots"><i /><i /><i /></span>
-            正在想几个适合开口的问题…
+            <LogoLoading inline size="xs" text="正在想几个适合开口的问题…" />
           </div>
         ) : (
           <div className="intro-chips">
             {intro.kind === 'group' && (
-              <button className="sugg primary" onClick={onStartTask}>
-                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
-                  <path d="M12 5v14M5 12h14" />
-                </svg>
+              <Button type="primary" className="sugg primary" icon={<PlusOutlined />} onClick={onStartTask}>
                 点击开始为团队加入任务
-              </button>
+              </Button>
             )}
             {intro.suggestions.map((q) => (
-              <button key={q} className="sugg" onClick={() => onAsk(q)}>{q}</button>
+              <Button key={q} className="sugg" onClick={() => onAsk(q)}>{q}</Button>
             ))}
           </div>
         )}
@@ -70,6 +71,7 @@ export default function Intro({ intro, members, loading, onAsk, onStartTask }: P
         </div>
       </div>
     </div>
+    </AntdThemeProvider>
   );
 }
 

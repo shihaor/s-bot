@@ -254,7 +254,7 @@ cp .env.example .env
 ## 🛠️ 技术栈
 
 - **桌面端**：Electron + TypeScript，Windows 安装包（NSIS）
-- **前端**：React + Vite，Monaco Editor 按需加载，自研 Markdown / 代码面板 / 任务管理 / 工作流界面
+- **前端**：React + Vite，Monaco Editor 按需加载，统一使用 `@ant-design/x-markdown` 渲染 Markdown，自研代码面板 / 任务管理 / 工作流界面
 - **后端**：Node.js + Hono + SQLite（`node:sqlite`）+ SSE，本地优先、单进程启动
 - **执行引擎**：opencode（Coding Agent）Sidecar，支持 MCP 工具、权限审批、多轮工具调用
 - **集成**：Mattermost（SSO / API / MCP）、RAGFlow（检索增强）、Seafile（同步知识库）、GitLab（MR / 仓库）、技术组件中心（任务 / 日报 / 通知公告）、JMeter（压测 MCP）、Penpot（设计 MCP）、局域网 P2P

@@ -1,0 +1,60 @@
+/* SettingsPage 弹窗 Ant Design Modal 适配 */
+.settings-modal .ant-modal-content {
+  padding: 18px 20px 14px;
+  border-radius: 16px;
+}
+.settings-modal .ant-modal-header {
+  margin-bottom: 12px;
+}
+.settings-modal .ant-modal-title {
+  font-size: 15px;
+  white-space: normal;
+}
+.settings-modal .ant-modal-body {
+  max-height: calc(100vh - 220px);
+  overflow-y: auto;
+  padding-right: 2px;
+}
+.settings-modal-desc {
+  margin: 0 0 12px;
+  font-size: 11.5px;
+  color: var(--text-faint);
+  line-height: 1.6;
+}
+.settings-modal .sheet-foot {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 10px;
+}
+.settings-modal .ant-btn { font-size: 12px; }
+.settings-modal .ant-btn.btn { height: 32px; padding: 0 12px; }
+.settings-modal input.ant-input.input,
+.settings-modal .ant-input-affix-wrapper.input { height: 34px; font-size: 12.5px; }
+.settings-modal input.ant-input.input { padding: 0 10px; }
+.settings-modal textarea.ant-input { padding: 8px 10px; font-size: 12.5px; line-height: 1.55; }
+.settings-modal .ant-select { font-size: 12.5px; }
+.settings-modal .ant-select .ant-select-selector { min-height: 32px; }
+.settings-modal .field > .ant-select,
+.settings-modal .field > .ant-input,
+.settings-modal .field > .ant-input-affix-wrapper { width: 100%; }
+.settings-modal .model-id-picker .ant-select { flex: 1; min-width: 0; }
+.settings-modal .sf-unlock-file .ant-checkbox-wrapper { margin: 0; }
+.settings-modal .ant-switch { flex: 0 0 auto; }
+.settings-modal .ant-input-affix-wrapper.input {
+  display: flex !important; align-items: center; width: 100%;
+  height: 34px !important; margin-bottom: 0 !important; padding: 0 10px !important;
+  color: var(--text) !important; font-size: 12.5px !important; line-height: normal !important;
+}
+.settings-modal .ant-input-affix-wrapper.input > input.ant-input {
+  width: auto !important; flex: 1 1 auto; min-width: 0; height: auto !important;
+  padding: 0 !important; border: 0 !important; background: transparent !important;
+  box-shadow: none !important; font-size: 12.5px !important;
+}
+.settings-modal .ant-input-affix-wrapper.input .ant-input-suffix {
+  flex: 0 0 auto; display: inline-flex; align-items: center; margin-inline-start: 6px;
+}
+.settings-modal .ant-input-affix-wrapper.input .ant-input-password-icon {
+  color: var(--text-faint); cursor: pointer; margin: 0;
+}
+.settings-modal .ant-input-affix-wrapper.input .ant-input-password-icon:hover { color: var(--text); }

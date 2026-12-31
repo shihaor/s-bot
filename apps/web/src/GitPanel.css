@@ -1,0 +1,107 @@
+/* Git 面板（Ant Design 版）局部布局补充：只作用于 GitPanel，避免修改全局 styles.css */
+
+/* 主抽屉头部：标题/状态 + 操作按钮自适应 */
+.git-drawer-ant .ant-drawer-header { align-items: flex-start; gap: 12px; padding: 12px 18px; border-bottom: 1px solid var(--border-soft); }
+.git-drawer-ant .ant-drawer-header-title { min-width: 0; flex: 1; }
+.git-drawer-ant .ant-drawer-title { min-width: 0; flex: 1; }
+.git-drawer-ant .ant-drawer-extra { flex: 0 1 auto; max-width: 68%; }
+.git-drawer-ant .ant-drawer-body { background: var(--bg-elev); }
+.git-drawer-title { font-size: 16px; font-weight: 600; line-height: 1.4; color: var(--text); }
+.git-drawer-ant .git-head-actions { flex-wrap: wrap; justify-content: flex-end; }
+.git-drawer-ant .git-head-actions .ant-btn { font-size: 11.5px; }
+.git-drawer-ant .git-branch-chip.ant-tag { margin-inline-end: 0; padding: 2px 8px; border-radius: 6px; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 11px; line-height: 1.4; background: rgba(91, 140, 255, 0.12); color: #9fbbff; border: 1px solid rgba(91, 140, 255, 0.25); }
+.git-drawer-ant .git-remote { display: flex; align-items: center; min-height: 16px; margin-top: 5px; max-width: 100%; font-size: 11px; color: var(--text-faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.git-drawer-ant .git-remote > span { overflow: hidden; text-overflow: ellipsis; }
+.git-drawer-ant .git-remote > span + span { flex: 0 0 auto; }
+
+.gp-tip-wrap { display: inline-flex; }
+.gp-inline-loading { display: inline-flex; align-items: center; gap: 6px; }
+
+/* 工具栏 / 分段标签 */
+.git-drawer-ant .git-toolbar { flex: 0 0 auto; }
+.gp-seg-label { display: inline-flex; align-items: center; gap: 4px; }
+.gp-seg-count.ant-tag { margin-inline-end: 0; padding: 0 5px; font-size: 10px; line-height: 16px; border-radius: 4px; }
+.git-drawer-ant .git-actions { flex-wrap: wrap; justify-content: flex-end; }
+.git-drawer-ant .git-actions .ant-btn { font-size: 11.5px; }
+
+/* 提示 / 空状态 / 加载 */
+.git-drawer-ant .ant-alert.gp-banner-alert { flex: 0 0 auto; padding: 8px 20px; border-radius: 0; border-inline: 0; font-size: 11.5px; line-height: 1.5; }
+.git-drawer-ant .ant-alert.gp-banner-alert .ant-alert-message { font-size: 11.5px; }
+.gp-empty-wrap { padding: 36px 20px; }
+.gp-center-state { padding: 30px 20px; font-size: 12px; color: var(--text-faint); }
+
+/* 文件状态 / 列表行 */
+.gp-st.ant-tag { width: 16px; height: 16px; padding: 0; margin-inline-end: 0; border: none; border-radius: 4px; display: inline-grid; place-items: center; flex: 0 0 16px; font-size: 9.5px; font-weight: 600; line-height: 1; background: var(--bg-active); color: var(--text-dim); }
+.gp-st.added.ant-tag, .gp-st.untracked.ant-tag { background: rgba(61, 220, 151, 0.14); color: #3ddc97; }
+.gp-st.deleted.ant-tag { background: rgba(245, 82, 93, 0.14); color: #f5525d; }
+.gp-st.modified.ant-tag, .gp-st.renamed.ant-tag { background: rgba(232, 180, 90, 0.14); color: #e8b45a; }
+.gp-st.conflict.ant-tag { background: rgba(245, 82, 93, 0.2); color: #ff7b84; }
+
+.git-drawer-ant .git-file-row { cursor: default; }
+.git-drawer-ant .git-file-main { cursor: pointer; }
+.git-drawer-ant .git-file-main .ant-checkbox-wrapper { flex: 0 0 auto; }
+.git-drawer-ant .git-file-actions .ant-btn { height: 22px; padding: 0 7px; font-size: 10.5px; }
+.git-drawer-ant .git-commit-box { background: var(--bg-soft); }
+.git-drawer-ant .git-commit-box .ant-input { font-size: 12.5px; resize: none; }
+.git-drawer-ant .git-log-row.gp-log-row.ant-btn { display: flex; flex-direction: column; align-items: stretch; gap: 2px; width: 100%; height: auto; padding: 7px 8px; border-radius: 7px; text-align: left; line-height: 1.4; white-space: normal; }
+.git-drawer-ant .git-log-row.gp-log-row.ant-btn > span { display: block; min-width: 0; text-align: left; }
+.git-drawer-ant .git-log-row.gp-log-row.ant-btn code { align-self: flex-start; }
+.git-drawer-ant .git-log-row.gp-log-row.ant-btn .t,
+.git-drawer-ant .git-log-row.gp-log-row.ant-btn .s { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.git-drawer-ant .git-detail-diff,
+.git-drawer-ant .git-hunk { background: var(--bg-soft); }
+.git-drawer-ant .git-output { background: var(--bg-soft); }
+.git-drawer-ant .git-output-head .ant-btn { height: 22px; padding: 0 8px; font-size: 10.5px; }
+
+/* 子弹层 Modal 通用 */
+.gp-modal-root .gp-modal-desc.ant-typography { margin: 0 0 10px; font-size: 11.5px; line-height: 1.6; color: var(--text-faint); }
+.gp-modal-root .gp-diff-desc.ant-typography { padding: 12px 18px 0; }
+.gp-modal-root .git-detail-diff,
+.gp-modal-root .git-hunk { background: var(--bg-soft); }
+.gp-modal-root .git-conflict-layout { flex: 1; min-height: 0; }
+
+/* 合并冲突弹层 */
+.gp-conflict-body { display: flex; flex-direction: column; gap: 8px; height: min(68vh, 620px); min-height: 320px; overflow: hidden; }
+.gp-conflict-body .gp-conflict-done { flex: 0 0 auto; }
+.gp-conflict-body .gp-conflict-error,
+.gp-conflict-body .ant-alert { flex: 0 0 auto; }
+.gp-conflict-item.ant-btn { display: flex; align-items: center; justify-content: flex-start; gap: 7px; width: 100%; height: auto; padding: 6px 8px; border-radius: 7px; font-size: 11.5px; text-align: left; color: var(--text-dim); }
+.gp-conflict-item.ant-btn:hover { background: var(--bg-hover); color: var(--text); }
+.gp-conflict-item.ant-btn.on { background: var(--bg-active); color: var(--text); }
+.gp-conflict-item.ant-btn > span { display: inline-flex; align-items: center; min-width: 0; }
+.gp-conflict-view-actions .ant-btn { font-size: 11.5px; }
+.gp-modal-root .git-conflict-list .ant-btn + .ant-btn { margin-top: 0; }
+
+/* 文件 diff / 暂存区 diff 弹层 */
+.gp-modal-root .gp-diff-modal-body { display: flex; flex-direction: column; height: min(76vh, 680px); min-height: 300px; overflow: hidden; }
+.gp-modal-root .gp-diff-modal-body .git-toolbar { flex: 0 0 auto; }
+.gp-modal-root .gp-diff-modal-body .git-diff-body { flex: 1; min-height: 0; overflow: auto; }
+.gp-hunk-head .ant-btn { flex: 0 0 auto; font-size: 11px; }
+.gp-cached-body { display: flex; flex-direction: column; gap: 8px; max-height: min(60vh, 520px); min-height: 180px; overflow: auto; }
+.gp-cached-body .git-detail-diff { margin-top: 0; }
+
+/* 分支管理 / Stash 列表 */
+.gp-modal-root .git-branch-row .ant-btn { flex: 0 0 auto; font-size: 11.5px; }
+.gp-branch-new { margin-top: 4px; }
+.git-branch-new .ant-input { flex: 1; min-width: 0; }
+.git-branch-new .ant-btn { flex: 0 0 auto; }
+.gp-stash-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; gap: 8px; }
+.gp-stash-head .sub { margin: 0; font-size: 11.5px; color: var(--text-faint); }
+.gp-stash-row-main { flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: flex-start; gap: 2px; white-space: normal; }
+.gp-stash-row-main b { font-size: 11px; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-weight: 500; }
+.gp-stash-row-main .sub { font-size: 10.5px; color: var(--text-faint); white-space: normal; word-break: break-word; }
+.gp-stash-actions { display: flex; gap: 6px; flex: 0 0 auto; }
+
+/* MR 表单 */
+.gp-mr-form .ant-form-item { margin-bottom: 12px; }
+.gp-mr-form .ant-form-item-label { padding-bottom: 4px; }
+.gp-mr-form .ant-form-item-label > label { height: auto; font-size: 11.5px; color: var(--text-dim); }
+.gp-mr-form .two { gap: 12px; }
+.gp-mr-form .ant-select { width: 100%; }
+.gp-mr-result.ant-alert { margin-top: 4px; }
+
+@media (max-width: 760px) {
+  .git-drawer-ant .ant-drawer-extra { max-width: 100%; flex-basis: 100%; }
+  .git-drawer-ant .git-head-actions { justify-content: flex-start; }
+  .gp-mr-form .two { grid-template-columns: 1fr; }
+}

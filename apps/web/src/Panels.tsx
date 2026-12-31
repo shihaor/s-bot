@@ -1,4 +1,41 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import {
+  Alert,
+  Button,
+  Card,
+  Checkbox,
+  DatePicker,
+  Drawer,
+  Empty,
+  Flex,
+  Form,
+  Input,
+  InputNumber,
+  List,
+  Modal,
+  Progress,
+  Radio,
+  Segmented,
+  Select,
+  Spin,
+  Switch,
+  Tag,
+  Typography,
+} from 'antd';
+import dayjs from 'dayjs';
+import {
+  CheckOutlined,
+  CloseOutlined,
+  CopyOutlined,
+  DownloadOutlined,
+  PlusOutlined,
+  SaveOutlined,
+  SearchOutlined,
+  SendOutlined,
+  UploadOutlined,
+} from '@ant-design/icons';
+import AntdThemeProvider from './AntdThemeProvider';
+import { LogoLoading } from './LogoLoading';
 import type { Agent, Conversation, GroupWorkflow, HandoffPackage, Message, ModelInfo, Task } from '@sbot/shared';
 import type { AgentCoachDraft, CenterProject, GlobalSearchResult, TaskSuggestion } from './api';
 import AgentCoach from './AgentCoach';
@@ -6,12 +43,62 @@ import { exportConversation as exportConversationApi, fetchCenterProjects, previ
 import WorkflowEditor from './WorkflowEditor';
 import WorkflowCoach from './WorkflowCoach';
 import { Markdown } from './markdown';
+import { buildShareHtml } from './shareExport';
 import AgentAvatar from './AgentAvatar';
 
 export interface MenuItem {
   label: string;
   danger?: boolean;
   onClick: () => void;
+}
+
+/** 统一的面板弹窗外壳：标题 + 副标题 + 内容 + 底部操作，自动接入 Ant Design 主题 */
+function PanelModal({
+  title,
+  subtitle,
+  children,
+  footer,
+  width = 580,
+  onCancel,
+  className,
+  maskClosable = true,
+  closable = true,
+  keyboard = true,
+}: {
+  title?: ReactNode;
+  subtitle?: ReactNode;
+  children: ReactNode;
+  footer?: ReactNode;
+  width?: number | string;
+  onCancel?: () => void;
+  className?: string;
+  maskClosable?: boolean;
+  closable?: boolean;
+  keyboard?: boolean;
+}) {
+  return (
+    <AntdThemeProvider>
+      <Modal
+        open
+        centered
+        width={width}
+        onCancel={onCancel}
+        maskClosable={maskClosable}
+        closable={closable && !!onCancel}
+        keyboard={keyboard}
+        footer={footer}
+        classNames={{ root: `panel-modal${className ? ` ${className}` : ''}` }}
+        title={title ? (
+          <div className="panel-modal-head">
+            <h3>{title}</h3>
+            {subtitle && <p>{subtitle}</p>}
+          </div>
+        ) : null}
+      >
+        {children}
+      </Modal>
+    </AntdThemeProvider>
+  );
 }
 
 export function ContextMenu({ x, y, items, onClose }: { x: number; y: number; items: MenuItem[]; onClose: () => void }) {
@@ -46,7 +133,7 @@ export function ContextMenu({ x, y, items, onClose }: { x: number; y: number; it
       onMouseDown={(e) => e.stopPropagation()}
     >
       {items.map((it, i) => (
-        <button
+        <Button type="text"
           key={i}
           className={`ctx-item ${it.danger ? 'danger' : ''}`}
           onClick={() => {
@@ -55,7 +142,7 @@ export function ContextMenu({ x, y, items, onClose }: { x: number; y: number; it
           }}
         >
           {it.label}
-        </button>
+        </Button>
       ))}
     </div>
   );
@@ -75,16 +162,19 @@ export function ConfirmDialog({
   onConfirm: () => void;
 }) {
   return (
-    <div className="overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) onCancel(); }}>
-      <div className="sheet confirm-sheet">
-        <div className="sheet-head"><h3>{title}</h3></div>
-        <div className="sheet-body"><p className="confirm-msg">{message}</p></div>
-        <div className="sheet-foot">
-          <button className="btn" onClick={onCancel}>取消</button>
-          <button className={`btn ${danger ? 'confirm-danger' : 'primary'}`} onClick={onConfirm}>确定</button>
-        </div>
-      </div>
-    </div>
+    <PanelModal
+      title={title}
+      width={460}
+      onCancel={onCancel}
+      footer={(
+        <Flex justify="flex-end" gap={8}>
+          <Button onClick={onCancel}>取消</Button>
+          <Button danger={danger} type={danger ? 'default' : 'primary'} onClick={onConfirm}>确定</Button>
+        </Flex>
+      )}
+    >
+      <Typography.Paragraph className="confirm-msg">{message}</Typography.Paragraph>
+    </PanelModal>
   );
 }
 
@@ -112,20 +202,30 @@ export function RenameDialog({
     onSave(value.trim());
   };
   return (
-    <div className="overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) onCancel(); }}>
-      <div className="sheet narrow">
-        <div className="sheet-head"><h3>{title}</h3><p>{hint}</p></div>
-        <div className="sheet-body">
-          <label className="field"><span>{title === '设置备注' || title === '修改备注' ? '备注' : '名称'}</span>
-            <input className="input" autoFocus value={value} placeholder={placeholder} onChange={(e) => setValue(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') submit(); }} />
-          </label>
-        </div>
-        <div className="sheet-foot">
-          <button className="btn" onClick={onCancel}>取消</button>
-          <button className="btn primary" disabled={!allowEmpty && !value.trim()} onClick={submit}>保存</button>
-        </div>
-      </div>
-    </div>
+    <PanelModal
+      title={title}
+      subtitle={hint}
+      width={440}
+      onCancel={onCancel}
+      footer={(
+        <Flex justify="flex-end" gap={8}>
+          <Button onClick={onCancel}>取消</Button>
+          <Button type="primary" disabled={!allowEmpty && !value.trim()} onClick={submit}>保存</Button>
+        </Flex>
+      )}
+    >
+      <Form layout="vertical" requiredMark={false}>
+        <Form.Item label={title === '设置备注' || title === '修改备注' ? '备注' : '名称'} style={{ marginBottom: 0 }}>
+          <Input
+            autoFocus
+            value={value}
+            placeholder={placeholder}
+            onChange={(e) => setValue(e.target.value)}
+            onPressEnter={submit}
+          />
+        </Form.Item>
+      </Form>
+    </PanelModal>
   );
 }
 
@@ -161,29 +261,51 @@ export function SearchPanel({
   }
 
   return (
-    <div className="overlay top" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-      <div className="search-panel">
-        <div className="search-head">
-          <span className="ico">⌕</span>
-          <input autoFocus placeholder="搜索聊天记录…" value={q} onChange={(e) => setQ(e.target.value)} />
-          <kbd>Esc</kbd>
-        </div>
-        <div className="search-results">
-          {results.length === 0 && <div className="search-empty">没有找到匹配的消息</div>}
-          {results.map((m) => {
+    <PanelModal
+      title="搜索聊天记录"
+      subtitle={`共 ${messages.length} 条消息 · 点击结果跳转到对应位置`}
+      width={680}
+      onCancel={onClose}
+      footer={null}
+      className="panel-search-modal"
+    >
+      <Input
+        autoFocus
+        prefix={<SearchOutlined />}
+        allowClear
+        placeholder="搜索聊天记录…"
+        value={q}
+        onChange={(e) => setQ(e.target.value)}
+        onKeyDown={(e) => { if (e.key === 'Escape') onClose(); }}
+      />
+      <div className="panel-search-results">
+        <List
+          size="small"
+          split={false}
+          dataSource={results}
+          locale={{
+            emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="没有找到匹配的消息" />,
+          }}
+          renderItem={(m) => {
             const p = personOf(m.authorId);
             const name = m.authorType === 'user' ? '未知' : p?.name ?? '系统';
             return (
-              <button key={m.id} className="search-row" onClick={() => { onJump(m.id); onClose(); }}>
+              <List.Item
+                key={m.id}
+                className="search-row panel-search-row"
+                onClick={() => { onJump(m.id); onClose(); }}
+              >
                 <span className="who" style={{ color: p?.color }}>{name}</span>
                 <span className="text">{m.text}</span>
-              </button>
+              </List.Item>
             );
-          })}
-        </div>
-        <div className="search-foot">{q ? `${results.length} 条结果` : '最近消息'} · ↑ 点击跳转</div>
+          }}
+        />
       </div>
-    </div>
+      <Typography.Text type="secondary" className="panel-modal-hint">
+        {q ? `${results.length} 条结果` : '最近消息'} · 点击跳转
+      </Typography.Text>
+    </PanelModal>
   );
 }
 
@@ -305,41 +427,33 @@ export function GlobalSearchDialog({
   const msgCount = result.messages.length;
 
   return (
-    <div className="overlay top search-overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
+    <PanelModal width={720} onCancel={onClose} footer={null} closable={false} className="panel-global-search">
       <div className="search-panel">
         <div className="search-head">
-          <span className="search-icon">
-            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
-              <circle cx="11" cy="11" r="7" />
-              <path d="m20 20-3.5-3.5" />
-            </svg>
-          </span>
-          <input
-            ref={inputRef}
+          <span className="search-icon"><SearchOutlined /></span>
+          <Input
+            ref={inputRef as never}
             autoFocus
+            allowClear
             placeholder="搜索会话标题和全部消息…"
             value={q}
             onChange={(e) => setQ(e.target.value)}
           />
-          {q && (
-            <button className="search-clear" title="清空搜索" onClick={() => { setQ(''); inputRef.current?.focus(); }}>✕</button>
-          )}
           <kbd>Esc</kbd>
         </div>
         <div className="search-scope">
-          <div className="search-seg">
-            <button className={scope === 'all' ? 'on' : ''} onClick={() => setScope('all')}>全部会话</button>
-            <button
-              className={scope === 'current' ? 'on' : ''}
-              disabled={!initialConversationId}
-              onClick={() => setScope('current')}
-            >
-              当前会话
-            </button>
-          </div>
+          <Segmented
+            size="small"
+            value={scope}
+            onChange={(v) => setScope(v as 'all' | 'current')}
+            options={[
+              { label: '全部会话', value: 'all' },
+              { label: '当前会话', value: 'current', disabled: !initialConversationId },
+            ]}
+          />
           <span className="search-scope-tip">
             {loading ? (
-              <><i className="search-spin" /> 搜索中…</>
+              <span className="panel-inline-loading"><Spin size="small" /> 搜索中…</span>
             ) : qTrim ? (
               `${convCount} 个会话 · ${msgCount} 条消息`
             ) : (
@@ -348,13 +462,12 @@ export function GlobalSearchDialog({
           </span>
         </div>
         <div className="search-results" ref={listRef}>
-          {error && <div className="search-empty">{error}</div>}
+          {error && <Alert type="error" showIcon message={error} />}
           {empty && (
-            <div className="search-empty search-empty-rich">
-              <div className="search-empty-ico">🔍</div>
-              <div>没有找到匹配的会话或消息</div>
-              <span>换个关键词试试，或按 Esc 关闭</span>
-            </div>
+            <Empty
+              image={Empty.PRESENTED_IMAGE_SIMPLE}
+              description={<span>没有找到匹配的会话或消息<br /><Typography.Text type="secondary">换个关键词试试，或按 Esc 关闭</Typography.Text></span>}
+            />
           )}
           {!qTrim && (
             <>
@@ -363,7 +476,7 @@ export function GlobalSearchDialog({
               {recent.map((c, i) => {
                 const active = safeIdx === i;
                 return (
-                  <button
+                  <Button type="text"
                     key={c.id}
                     data-row={i}
                     className={`search-row ${active ? 'active' : ''}`}
@@ -385,7 +498,7 @@ export function GlobalSearchDialog({
                     </span>
                     <span className="search-meta">{fmtSearchWhen(c.lastMessage?.at ?? c.updatedAt)}</span>
                     <span className="search-go">↵</span>
-                  </button>
+                  </Button>
                 );
               })}
             </>
@@ -397,7 +510,7 @@ export function GlobalSearchDialog({
             const rowIdx = i;
             const active = safeIdx === rowIdx;
             return (
-              <button
+              <Button type="text"
                 key={`c:${c.id}`}
                 data-row={rowIdx}
                 className={`search-row ${active ? 'active' : ''}`}
@@ -428,7 +541,7 @@ export function GlobalSearchDialog({
                 </span>
                 <span className="search-meta">{fmtSearchWhen(c.updatedAt)}</span>
                 <span className="search-go">↵</span>
-              </button>
+              </Button>
             );
           })}
           {result.messages.length > 0 && (
@@ -440,7 +553,7 @@ export function GlobalSearchDialog({
             const who = m.authorName || (m.authorType === 'user' ? '用户' : m.authorType === 'human' ? '同事' : '系统');
             const initial = m.authorInitial || who.slice(0, 1);
             return (
-              <button
+              <Button type="text"
                 key={`m:${m.id}`}
                 data-row={rowIdx}
                 className={`search-row global-msg ${active ? 'active' : ''}`}
@@ -464,7 +577,7 @@ export function GlobalSearchDialog({
                   <span className="text"><HighlightText text={m.snippet} q={q} /></span>
                 </span>
                 <span className="search-go">↵</span>
-              </button>
+              </Button>
             );
           })}
         </div>
@@ -477,12 +590,8 @@ export function GlobalSearchDialog({
           </span>
         </div>
       </div>
-    </div>
+    </PanelModal>
   );
-}
-
-function escapeHtml(s: string): string {
-  return s.replace(/[&<>"]/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[ch] ?? ch));
 }
 
 function buildShareMarkdown(pkg: HandoffPackage): string {
@@ -522,41 +631,6 @@ function buildShareMarkdown(pkg: HandoffPackage): string {
   return lines.join('\n');
 }
 
-function buildShareHtml(title: string, markdown: string): string {
-  const blocks: string[] = [];
-  const lines = markdown.split(/\r?\n/);
-  let inCode = false;
-  let code: string[] = [];
-  for (const line of lines) {
-    if (line.trim().startsWith('```')) {
-      if (inCode) {
-        blocks.push(`<pre><code>${escapeHtml(code.join('\n'))}</code></pre>`);
-        code = [];
-        inCode = false;
-      } else {
-        inCode = true;
-      }
-      continue;
-    }
-    if (inCode) { code.push(line); continue; }
-    if (/^### /.test(line)) blocks.push(`<h3>${escapeHtml(line.slice(4))}</h3>`);
-    else if (/^## /.test(line)) blocks.push(`<h2>${escapeHtml(line.slice(3))}</h2>`);
-    else if (/^# /.test(line)) blocks.push(`<h1>${escapeHtml(line.slice(2))}</h1>`);
-    else if (/^> /.test(line)) blocks.push(`<blockquote>${escapeHtml(line.slice(2))}</blockquote>`);
-    else if (/^---+$/.test(line.trim())) blocks.push('<hr>');
-    else if (/^- \[[ x]\] /.test(line)) blocks.push(`<div class="task">${escapeHtml(line)}</div>`);
-    else if (line.trim()) blocks.push(`<p>${escapeHtml(line)}</p>`);
-  }
-  if (inCode && code.length) blocks.push(`<pre><code>${escapeHtml(code.join('\n'))}</code></pre>`);
-  return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>${escapeHtml(title)}</title><style>
-body{max-width:860px;margin:32px auto;padding:0 20px;color:#1f2328;background:#fff;font:14px/1.75 system-ui,-apple-system,'Microsoft YaHei',sans-serif}
-h1{font-size:24px;border-bottom:1px solid #e5e7eb;padding-bottom:10px}h2{font-size:18px;margin-top:28px}h3{font-size:14px;color:#4b5563;margin-top:22px}
-blockquote{margin:8px 0;padding:4px 12px;border-left:3px solid #d1d5db;color:#6b7280}pre{background:#f6f8fa;padding:12px;border-radius:8px;overflow:auto}
-hr{border:0;border-top:1px solid #e5e7eb;margin:18px 0}p{margin:8px 0;white-space:pre-wrap}.task{padding:2px 0}
-</style></head><body>${blocks.join('\n')}</body></html>`;
-}
-
 /** 导出 / 分享会话：Markdown / HTML / 转发到 Mattermost */
 export function ShareDialog({
   conversation,
@@ -572,6 +646,7 @@ export function ShareDialog({
   const [pkg, setPkg] = useState<HandoffPackage | null>(null);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
+  const [exportingHtml, setExportingHtml] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -602,51 +677,72 @@ export function ShareDialog({
   }
 
   return (
-    <div className="overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-      <div className="sheet share-sheet">
-        <div className="sheet-head">
-          <h3>导出 / 分享会话</h3>
-          <p>{conversation.title} · 支持复制 Markdown、下载 Markdown / HTML、或转发到 Mattermost</p>
+    <PanelModal
+      title="导出 / 分享会话"
+      subtitle={`${conversation.title} · 支持复制 Markdown、下载 Markdown / HTML、或转发到 Mattermost`}
+      width={760}
+      onCancel={onClose}
+      className="panel-share-modal"
+      footer={(
+        <Flex className="panel-modal-foot" justify="space-between" align="center" gap={10} wrap>
+          <Typography.Text type="secondary" className="panel-modal-note">
+            {pkg ? `${pkg.messages.length} 条消息` : '正在整理会话内容'}
+          </Typography.Text>
+          <Flex gap={8} wrap>
+            <Button
+              icon={<CopyOutlined />}
+              disabled={!markdown}
+              onClick={() => {
+                void navigator.clipboard.writeText(markdown)
+                  .then(() => onToast('已复制 Markdown 到剪贴板'))
+                  .catch(() => onToast('复制失败，请手动选中复制'));
+              }}
+            >
+              复制 Markdown
+            </Button>
+            <Button
+              icon={<DownloadOutlined />}
+              disabled={!markdown}
+              onClick={() => download(safeName('md'), markdown, 'text/markdown;charset=utf-8')}
+            >
+              下载 Markdown
+            </Button>
+            <Button
+              icon={<DownloadOutlined />}
+              loading={exportingHtml}
+              disabled={!markdown || exportingHtml}
+              onClick={() => {
+                if (!markdown || exportingHtml) return;
+                setExportingHtml(true);
+                void buildShareHtml(conversation.title, markdown)
+                  .then((html) => download(safeName('html'), html, 'text/html;charset=utf-8'))
+                  .catch((e) => onToast(`导出 HTML 失败：${String((e as Error)?.message ?? e)}`))
+                  .finally(() => setExportingHtml(false));
+              }}
+            >
+              {exportingHtml ? '生成中…' : '下载 HTML'}
+            </Button>
+            <Button type="primary" icon={<SendOutlined />} disabled={!markdown} onClick={() => onForward(markdown, conversation.title)}>
+              转发到 Mattermost
+            </Button>
+            <Button onClick={onClose}>关闭</Button>
+          </Flex>
+        </Flex>
+      )}
+    >
+      {loading ? (
+        <div className="panel-center-state">
+          <Spin size="large" />
+          <Typography.Text type="secondary">正在整理会话内容…</Typography.Text>
         </div>
-        <div className="sheet-body">
-          {loading ? (
-            <div className="share-empty">正在整理会话内容…</div>
-          ) : error ? (
-            <div className="share-empty" style={{ color: 'var(--warn)' }}>{error}</div>
-          ) : (
-            <pre className="share-preview">{markdown}</pre>
-          )}
+      ) : error ? (
+        <Alert type="error" showIcon message={error} />
+      ) : (
+        <div className="share-preview">
+          <Markdown text={markdown} headingOffset={0} />
         </div>
-        <div className="sheet-foot">
-          <span className="foot-note">{pkg ? `${pkg.messages.length} 条消息` : ''}</span>
-          <button
-            className="btn"
-            disabled={!markdown}
-            onClick={() => {
-              void navigator.clipboard.writeText(markdown)
-                .then(() => onToast('已复制 Markdown 到剪贴板'))
-                .catch(() => onToast('复制失败，请手动选中复制'));
-            }}
-          >
-            复制 Markdown
-          </button>
-          <button className="btn" disabled={!markdown} onClick={() => download(safeName('md'), markdown, 'text/markdown;charset=utf-8')}>
-            下载 Markdown
-          </button>
-          <button
-            className="btn"
-            disabled={!markdown}
-            onClick={() => download(safeName('html'), buildShareHtml(conversation.title, markdown), 'text/html;charset=utf-8')}
-          >
-            下载 HTML
-          </button>
-          <button className="btn primary" disabled={!markdown} onClick={() => onForward(markdown, conversation.title)}>
-            转发到 Mattermost
-          </button>
-          <button className="btn" onClick={onClose}>关闭</button>
-        </div>
-      </div>
-    </div>
+      )}
+    </PanelModal>
   );
 }
 
@@ -804,13 +900,20 @@ export function TaskSuggestionDialog({
         <span className="task-float-dot" />
         <b>任务建议</b>
         <span className="task-float-sub">随对话持续更新摘要</span>
-        <button className="task-float-close" title="关闭，不再提示" onClick={onClose}>×</button>
+        <Button
+          type="text"
+          size="small"
+          className="task-float-close"
+          title="关闭，不再提示"
+          aria-label="关闭，不再提示"
+          icon={<CloseOutlined />}
+          onClick={onClose}
+        />
       </div>
       <div className="task-float-body">
         <label className="task-float-field">
           <span>任务标题</span>
-          <input
-            className="input"
+          <Input
             value={title}
             onChange={(e) => { setTitle(e.target.value); markDirty(); setError(''); }}
             placeholder="任务标题"
@@ -818,59 +921,67 @@ export function TaskSuggestionDialog({
         </label>
         <label className="task-float-field">
           <span>任务摘要</span>
-          <textarea
-            className="input"
-            rows={4}
+          <Input.TextArea
+            autoSize={{ minRows: 3, maxRows: 7 }}
             value={description}
             onChange={(e) => { setDescription(e.target.value); markDirty(); }}
             placeholder="根据后续执行过程自动汇总，可手动编辑"
           />
         </label>
         <div className="task-float-row">
-          <div className="seg">
-            {([['high', '高'], ['mid', '中'], ['low', '低']] as const).map(([k, n]) => (
-              <button key={k} type="button" className={priority === k ? 'on' : ''} onClick={() => { setPriority(k); markDirty(); }}>{n}</button>
-            ))}
-          </div>
-          <label className="mm-toggle task-float-check" title="登记到技术组件中心，便于生成日报和周报">
-            <input
-              type="checkbox"
-              checked={registerCenter}
-              disabled={!centerAvailable || projectsLoading}
-              onChange={(e) => setRegisterCenter(e.target.checked)}
-            />
-            登记中心
-          </label>
+          <Segmented
+            size="small"
+            value={priority}
+            onChange={(v) => { setPriority(v as 'high' | 'mid' | 'low'); markDirty(); }}
+            options={[
+              { label: '高', value: 'high' },
+              { label: '中', value: 'mid' },
+              { label: '低', value: 'low' },
+            ]}
+          />
+          <Checkbox
+            className="task-float-check"
+            checked={registerCenter}
+            disabled={!centerAvailable || projectsLoading}
+            onChange={(e) => setRegisterCenter(e.target.checked)}
+          >
+            <span title="登记到技术组件中心，便于生成日报和周报">登记中心</span>
+          </Checkbox>
         </div>
         <label className="task-float-field">
           <span>截止时间（可选）</span>
-          <input
-            className="input"
-            type="date"
-            value={dueDate}
-            onChange={(e) => { setDueDate(e.target.value); markDirty(); }}
+          <DatePicker
+            style={{ width: '100%' }}
+            value={dueDate ? dayjs(dueDate) : null}
+            placeholder="选择截止日期"
+            onChange={(d) => { setDueDate(d ? d.format('YYYY-MM-DD') : ''); markDirty(); }}
           />
         </label>
-        {projectsLoading && <div className="task-float-hint">正在读取技术组件中心项目…</div>}
+        {projectsLoading && (
+          <span className="task-float-hint panel-inline-loading"><Spin size="small" /> 正在读取技术组件中心项目…</span>
+        )}
         {!centerAvailable && !projectsLoading && (
-          <div className="task-float-warn">
-            未登录 Mattermost 或中心不可用，仅保存在 S-BOT。{centerError ? centerError.slice(0, 60) : ''}
-          </div>
+          <Alert
+            className="task-float-warn"
+            type="warning"
+            showIcon
+            message={`未登录 Mattermost 或中心不可用，仅保存在 S-BOT。${centerError ? centerError.slice(0, 60) : ''}`}
+          />
         )}
         {needProject && !projectsLoading && (
           <div className="task-float-project">
-            <select
-              className="input"
-              value={projectId}
-              onChange={(e) => { projectTouchedRef.current = true; setProjectId(e.target.value); setError(''); }}
-            >
-              <option value="">请选择项目</option>
-              {projects.map((p) => <option key={p.id} value={p.id}>{p.title}</option>)}
-              <option value="__new__">＋ 新建项目…</option>
-            </select>
+            <Select
+              style={{ width: '100%' }}
+              value={projectId || undefined}
+              placeholder="请选择项目"
+              onChange={(v) => { projectTouchedRef.current = true; setProjectId(v); setError(''); }}
+              options={[
+                ...projects.map((p) => ({ label: p.title, value: p.id })),
+                { label: '＋ 新建项目…', value: '__new__' },
+              ]}
+            />
             {projectId === '__new__' && (
-              <input
-                className="input"
+              <Input
                 value={newProject}
                 onChange={(e) => { projectTouchedRef.current = true; setNewProject(e.target.value); setError(''); }}
                 placeholder="输入新项目名称"
@@ -878,13 +989,13 @@ export function TaskSuggestionDialog({
             )}
           </div>
         )}
-        {error && <div className="task-float-err">{error}</div>}
+        {error && <Alert className="task-float-err" type="error" showIcon message={error} />}
       </div>
       <div className="task-float-foot">
-        <button className="btn" disabled={busy} onClick={onClose}>关闭</button>
-        <button className="btn primary" disabled={busy || projectsLoading} onClick={() => void submit()}>
+        <Button disabled={busy} onClick={onClose}>关闭</Button>
+        <Button type="primary" loading={busy} disabled={busy || projectsLoading} onClick={() => void submit()}>
           {busy ? '生成中…' : needProject ? '生成并登记中心' : '生成任务'}
-        </button>
+        </Button>
       </div>
     </div>
   );
@@ -982,113 +1093,124 @@ export function LoginDialog({
   }
 
   return (
-    <div className="overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-      <div className="sheet profile-sheet">
-        <div className="sheet-head">
-          <h3>我</h3>
-          <p>本地身份用于内网发现和聊天，资料只存在这台电脑。</p>
-        </div>
+    <PanelModal
+      title="我"
+      subtitle="本地身份用于内网发现和聊天，资料只存在这台电脑。"
+      width={540}
+      onCancel={onClose}
+      className="panel-profile-modal"
+      footer={(
+        <Flex className="panel-modal-foot" justify="space-between" align="center">
+          <Typography.Text type="secondary" className="panel-modal-note">本地资料不会上传</Typography.Text>
+          <Button onClick={onClose}>关闭</Button>
+        </Flex>
+      )}
+    >
+      {!editing ? (
+        <>
+          <div className="profile-hero">
+            <div className="profile-avatar" style={{ background: `${profile.color}22`, borderColor: profile.color, color: profile.color }}>
+              {profile.avatar
+                ? <img className="profile-avatar-img" src={profile.avatar} alt="" />
+                : (profile.initial || profile.name.slice(0, 1))}
+              {profile.status === 'online' && <span className="human-online" />}
+            </div>
+            <div className="profile-meta">
+              <h3>{profile.name}</h3>
+              <p>{profile.role || '同事'} · <span className={`profile-status ${profile.status}`}>{STATUS_LABEL[profile.status]}</span></p>
+            </div>
+            <Button onClick={() => setEditing(true)}>编辑资料</Button>
+          </div>
 
-        <div className="sheet-body">
-          {!editing ? (
-            <>
-              <div className="profile-hero">
-                <div className="profile-avatar" style={{ background: `${profile.color}22`, borderColor: profile.color, color: profile.color }}>
-                  {profile.avatar
-                    ? <img className="profile-avatar-img" src={profile.avatar} alt="" />
-                    : (profile.initial || profile.name.slice(0, 1))}
-                  {profile.status === 'online' && <span className="human-online" />}
-                </div>
-                <div className="profile-meta">
-                  <h3>{profile.name}</h3>
-                  <p>{profile.role || '同事'} · <span className={`profile-status ${profile.status}`}>{STATUS_LABEL[profile.status]}</span></p>
-                </div>
-                <button className="btn" onClick={() => setEditing(true)}>编辑资料</button>
-              </div>
-
-              {profile.sso ? (
-                <div className="profile-local profile-sso">
-                  <b>Mattermost 单点登录</b>
-                  <span>@{profile.sso} · <span className="ok-text">● 在线</span></span>
-                </div>
-              ) : (
-                <div className="profile-local">
-                  <b>本地身份</b>
-                  <span>局域网可发现 · 资料只存在这台电脑</span>
-                </div>
-              )}
-            </>
+          {profile.sso ? (
+            <div className="profile-local profile-sso">
+              <b>Mattermost 单点登录</b>
+              <span>@{profile.sso} · <span className="ok-text">● 在线</span></span>
+            </div>
           ) : (
-            <div className="profile-edit">
-              <div className="profile-avatar-edit">
-                <div className="profile-avatar profile-avatar-preview" style={{ background: `${draft.color}22`, borderColor: draft.color, color: draft.color }}>
-                  {draft.avatar
-                    ? <img className="profile-avatar-img" src={draft.avatar} alt="" />
-                    : (draft.name.trim().slice(0, 1) || '未')}
-                </div>
-                <div className="profile-avatar-tools">
-                  <div className="profile-avatar-title">我的头像</div>
-                  <div className="profile-avatar-desc">支持 jpg / png / webp，自动裁剪为正方形并压缩保存。</div>
-                  <div className="profile-avatar-btns">
-                    <input
-                      ref={avatarInputRef}
-                      type="file"
-                      accept="image/*"
-                      style={{ display: 'none' }}
-                      onChange={(e) => {
-                        const f = e.target.files?.[0];
-                        if (f) pickAvatar(f);
-                        e.target.value = '';
-                      }}
-                    />
-                    <button className="btn" type="button" onClick={() => avatarInputRef.current?.click()}>
-                      更换头像
-                    </button>
-                    {draft.avatar && (
-                      <button className="btn" type="button" onClick={() => setDraft({ ...draft, avatar: undefined })}>
-                        恢复默认头像
-                      </button>
-                    )}
-                  </div>
-                </div>
-              </div>
-              <div className="two">
-                <label className="field"><span>名字</span>
-                  <input className="input" value={draft.name} onChange={(e) => setDraft({ ...draft, name: e.target.value })} placeholder="你的名字" />
-                </label>
-                <label className="field"><span>职位</span>
-                  <input className="input" value={draft.role} onChange={(e) => setDraft({ ...draft, role: e.target.value })} placeholder="比如 前端工程师" />
-                </label>
-              </div>
-              <label className="field"><span>在线状态</span>
-                <select className="input" value={draft.status} onChange={(e) => setDraft({ ...draft, status: e.target.value as LocalProfile['status'] })}>
-                  <option value="online">在线</option>
-                  <option value="busy">忙碌</option>
-                  <option value="away">离开</option>
-                </select>
-              </label>
-              <label className="field"><span>头像颜色</span>
-                <div className="swatches">
-                  {PROFILE_COLORS.map((c) => (
-                    <button key={c} type="button" className={`swatch ${draft.color === c ? 'on' : ''}`} style={{ background: c }} onClick={() => setDraft({ ...draft, color: c })} />
-                  ))}
-                </div>
-              </label>
-              {error && <div className="profile-error">{error}</div>}
-              <div className="profile-actions">
-                <button className="btn" onClick={() => { setDraft(profile); setEditing(false); setError(''); }}>取消</button>
-                <button className="btn primary" onClick={saveProfile}>保存资料</button>
-              </div>
+            <div className="profile-local">
+              <b>本地身份</b>
+              <span>局域网可发现 · 资料只存在这台电脑</span>
             </div>
           )}
-        </div>
-
-        <div className="sheet-foot">
-          <span className="foot-note">本地资料不会上传</span>
-          <button className="btn" onClick={onClose}>关闭</button>
-        </div>
-      </div>
-    </div>
+        </>
+      ) : (
+        <Form layout="vertical" className="profile-edit" requiredMark={false}>
+          <div className="profile-avatar-edit">
+            <div className="profile-avatar profile-avatar-preview" style={{ background: `${draft.color}22`, borderColor: draft.color, color: draft.color }}>
+              {draft.avatar
+                ? <img className="profile-avatar-img" src={draft.avatar} alt="" />
+                : (draft.name.trim().slice(0, 1) || '未')}
+            </div>
+            <div className="profile-avatar-tools">
+              <div className="profile-avatar-title">我的头像</div>
+              <div className="profile-avatar-desc">支持 jpg / png / webp，自动裁剪为正方形并压缩保存。</div>
+              <div className="profile-avatar-btns">
+                <input
+                  ref={avatarInputRef}
+                  type="file"
+                  accept="image/*"
+                  style={{ display: 'none' }}
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    if (f) pickAvatar(f);
+                    e.target.value = '';
+                  }}
+                />
+                <Button icon={<UploadOutlined />} onClick={() => avatarInputRef.current?.click()}>
+                  更换头像
+                </Button>
+                {draft.avatar && (
+                  <Button onClick={() => setDraft({ ...draft, avatar: undefined })}>
+                    恢复默认头像
+                  </Button>
+                )}
+              </div>
+            </div>
+          </div>
+          <div className="two">
+            <Form.Item label="名字">
+              <Input value={draft.name} onChange={(e) => setDraft({ ...draft, name: e.target.value })} placeholder="你的名字" />
+            </Form.Item>
+            <Form.Item label="职位">
+              <Input value={draft.role} onChange={(e) => setDraft({ ...draft, role: e.target.value })} placeholder="比如 前端工程师" />
+            </Form.Item>
+          </div>
+          <Form.Item label="在线状态">
+            <Select
+              value={draft.status}
+              onChange={(v) => setDraft({ ...draft, status: v as LocalProfile['status'] })}
+              options={[
+                { label: '在线', value: 'online' },
+                { label: '忙碌', value: 'busy' },
+                { label: '离开', value: 'away' },
+              ]}
+            />
+          </Form.Item>
+          <Form.Item label="头像颜色">
+            <Flex gap={8} wrap className="swatches">
+              {PROFILE_COLORS.map((c) => (
+                <Button
+                  key={c}
+                  type="text"
+                  shape="circle"
+                  aria-label={`头像颜色 ${c}`}
+                  className={`swatch ${draft.color === c ? 'on' : ''}`}
+                  style={{ background: c }}
+                  icon={draft.color === c ? <CheckOutlined /> : undefined}
+                  onClick={() => setDraft({ ...draft, color: c })}
+                />
+              ))}
+            </Flex>
+          </Form.Item>
+          {error && <Alert type="error" showIcon message={error} />}
+          <Flex justify="flex-end" gap={8} className="profile-actions">
+            <Button onClick={() => { setDraft(profile); setEditing(false); setError(''); }}>取消</Button>
+            <Button type="primary" onClick={saveProfile}>保存资料</Button>
+          </Flex>
+        </Form>
+      )}
+    </PanelModal>
   );
 }
 
@@ -1109,14 +1231,10 @@ export function NewGroupDialog({
   const [coachOpen, setCoachOpen] = useState(false);
   const [mode, setMode] = useState<'workflow' | 'free'>('workflow');
 
-  function toggle(id: string) {
-    setPicked((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else if (next.size < 6) next.add(id);
-      return next;
-    });
-  }
+  const agentOptions = useMemo(
+    () => agents.map((a) => ({ value: a.id, label: a.name, agent: a })),
+    [agents],
+  );
 
   useEffect(() => {
     if (picked.size < 2 || mode === 'free') {
@@ -1145,40 +1263,103 @@ export function NewGroupDialog({
   const stages = graph?.nodes.filter((n) => n.type !== 'start' && n.type !== 'end') ?? [];
 
   return (
-    <div className="overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) onCancel(); }}>
-      <div className="sheet">
-        <div className="sheet-head"><h3>新建群聊</h3><p>选 2~6 个智能体，系统会按他们的角色生成一张聊天逻辑图。</p></div>
-        <div className="sheet-body">
-          <label className="field"><span>群名称</span>
-            <input className="input" value={title} onChange={(e) => setTitle(e.target.value)} placeholder="留空自动生成，比如「首页改版评审」" />
-          </label>
-          <div className="field"><span>选择智能体（{picked.size}/6）</span>
-            <div className="pick-grid">
-              {agents.map((a) => (
-                <button key={a.id} className={`pick-item ${picked.has(a.id) ? 'sel' : ''}`} onClick={() => toggle(a.id)}>
-                  <AgentAvatar agent={a} size={26} />
-                  <div><div className="pick-name">{a.name}</div><div className="pick-role">{a.role}</div></div>
-                  <span className="tick">{picked.has(a.id) ? '✓' : ''}</span>
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <div className="field">
-            <span>群聊模式</span>
-            <div className="seg">
-              {([['workflow', '工作流'], ['free', '自由讨论']] as const).map(([k, n]) => (
-                <button key={k} className={mode === k ? 'on' : ''} onClick={() => setMode(k)}>{n}</button>
-              ))}
-            </div>
-            <div className="wf-preview-hint">{mode === 'free' ? '自由讨论：每个智能体各回一句，最后由主持人给结论' : '工作流：按聊天逻辑图执行（评审/修订/验收等）'}</div>
-          </div>
-
+    <>
+      <PanelModal
+        title="新建群聊"
+        subtitle="至少选 2 个智能体，系统会按他们的角色生成一张聊天逻辑图。"
+        width={680}
+        onCancel={onCancel}
+        className="panel-new-group-modal"
+        footer={(
+          <Flex justify="flex-end" gap={8}>
+            <Button onClick={onCancel}>取消</Button>
+            <Button
+              type="primary"
+              disabled={picked.size < 2}
+              onClick={() => onCreate(name, [...picked], mode === 'workflow' ? graph : null, mode)}
+            >
+              创建群聊
+            </Button>
+          </Flex>
+        )}
+      >
+        <Form layout="vertical" requiredMark={false} className="panel-form">
+          <Form.Item label="群名称" style={{ marginBottom: 12 }}>
+            <Input
+              value={title}
+              onChange={(e) => setTitle(e.target.value)}
+              placeholder="留空自动生成，比如「首页改版评审」"
+              prefix={<PlusOutlined />}
+            />
+          </Form.Item>
+          <Form.Item label={`选择智能体（已选 ${picked.size} 个）`} style={{ marginBottom: 12 }}>
+            <Select
+              mode="multiple"
+              allowClear
+              showSearch
+              className="group-agent-select"
+              placeholder="搜索并选择智能体，可多选"
+              value={[...picked]}
+              onChange={(values) => setPicked(new Set(values))}
+              options={agentOptions}
+              filterOption={(input, option) => {
+                const agent = (option as { agent?: Agent } | undefined)?.agent;
+                const q = input.trim().toLowerCase();
+                if (!q) return true;
+                return `${agent?.name ?? ''} ${agent?.role ?? ''}`.toLowerCase().includes(q);
+              }}
+              optionRender={(option) => {
+                const agent = (option.data as { agent?: Agent }).agent;
+                if (!agent) return option.label;
+                return (
+                  <Flex className="group-agent-option" align="center" gap={8}>
+                    <AgentAvatar agent={agent} size={22} />
+                    <span className="group-agent-option-name">{agent.name}</span>
+                    {agent.role && <span className="group-agent-option-role">{agent.role}</span>}
+                  </Flex>
+                );
+              }}
+              tagRender={(props) => {
+                const agent = agents.find((a) => a.id === props.value);
+                if (!agent) {
+                  return (
+                    <Tag closable={props.closable} onClose={props.onClose} className="group-agent-tag">
+                      {props.label}
+                    </Tag>
+                  );
+                }
+                return (
+                  <Tag
+                    closable={props.closable}
+                    onClose={props.onClose}
+                    onMouseDown={(e) => e.preventDefault()}
+                    className="group-agent-tag"
+                  >
+                    <AgentAvatar agent={agent} size={16} />
+                    <span className="group-agent-tag-name">{agent.name}</span>
+                  </Tag>
+                );
+              }}
+            />
+          </Form.Item>
+          <Form.Item
+            label="群聊模式"
+            style={{ marginBottom: 12 }}
+            extra={<Typography.Text type="secondary">{mode === 'free' ? '自由讨论：每个智能体各回一句，最后由主持人给结论' : '工作流：按聊天逻辑图执行（评审/修订/验收等）'}</Typography.Text>}
+          >
+            <Segmented
+              value={mode}
+              onChange={(v) => setMode(v as 'workflow' | 'free')}
+              options={[
+                { label: '工作流', value: 'workflow' },
+                { label: '自由讨论', value: 'free' },
+              ]}
+            />
+          </Form.Item>
           {mode === 'workflow' && (
-            <div className="field">
-              <span>聊天逻辑（自动生成，可调整）</span>
+            <Form.Item label="聊天逻辑（自动生成，可调整）" style={{ marginBottom: 0 }}>
               <div className="wf-preview">
-                {graphBusy && <span className="wf-preview-hint">正在生成…</span>}
+                {graphBusy && <span className="wf-preview-hint panel-inline-loading"><Spin size="small" /> 正在生成…</span>}
                 {!graphBusy && picked.size < 2 && <span className="wf-preview-hint">选满 2 人后自动生成</span>}
                 {!graphBusy && stages.length > 0 && (
                   <div className="wf-preview-chain">
@@ -1190,17 +1371,15 @@ export function NewGroupDialog({
                     ))}
                   </div>
                 )}
-                <button className="btn" disabled={!graph} onClick={() => setEditorOpen(true)}>编辑聊天逻辑</button>
-                <button className="btn" onClick={() => setCoachOpen(true)}>用对话生成</button>
+                <Flex gap={8} wrap>
+                  <Button disabled={!graph} onClick={() => setEditorOpen(true)}>编辑聊天逻辑</Button>
+                  <Button onClick={() => setCoachOpen(true)}>用对话生成</Button>
+                </Flex>
               </div>
-            </div>
+            </Form.Item>
           )}
-        </div>
-        <div className="sheet-foot">
-          <button className="btn" onClick={onCancel}>取消</button>
-          <button className="btn primary" disabled={picked.size < 2} onClick={() => onCreate(name, [...picked], mode === 'workflow' ? graph : null, mode)}>创建群聊</button>
-        </div>
-      </div>
+        </Form>
+      </PanelModal>
 
       {editorOpen && graph && (
         <div className="overlay wf-editor-overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) setEditorOpen(false); }}>
@@ -1226,7 +1405,7 @@ export function NewGroupDialog({
           }}
         />
       )}
-    </div>
+    </>
   );
 }
 
@@ -1276,62 +1455,67 @@ function AgentPicker({
   }, [agents, q]);
 
   return (
-    <div className="overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-      <div className="sheet" style={{ maxWidth: 540 }}>
-        <div className="sheet-head">
-          <h3>推荐智能体</h3>
-          <p>按任务标题和描述匹配；没有合适的，可以让教练现场招一个。</p>
-        </div>
-        <div className="sheet-body" style={{ maxHeight: '52vh', overflowY: 'auto' }}>
-          <div className="field">
-            <span>{recs.length ? '为你推荐' : '还没有太合适的'}</span>
-            {recs.length ? (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                {recs.map(({ a, score }) => (
-                  <button
-                    key={a.id}
-                    type="button"
-                    className="btn"
-                    style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, padding: '8px 10px', textAlign: 'left', height: 'auto' }}
-                    onClick={() => onPick(a)}
-                  >
-                    <span style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 2 }}>
-                      <b style={{ fontSize: 12.5 }}>{a.name}{a.id === pickedId ? '（已选）' : ''}</b>
-                      <span style={{ fontSize: 11, color: 'var(--text-faint)' }}>{[a.role, ...(a.skills ?? []).slice(0, 3)].filter(Boolean).join(' · ') || '智能体'}</span>
-                    </span>
-                    <span style={{ fontSize: 10.5, color: 'var(--accent)', flex: 'none' }}>{score >= 6 ? '很匹配' : score >= 3 ? '较匹配' : '匹配'}</span>
-                  </button>
-                ))}
-              </div>
-            ) : (
-              <div style={{ fontSize: 12, color: 'var(--text-faint)' }}>现有智能体里没有太合适的，建议直接招聘一个。</div>
-            )}
-          </div>
-          <div className="field">
-            <span>全部智能体</span>
-            <input className="input" value={q} onChange={(e) => setQ(e.target.value)} placeholder="搜索名字 / 岗位 / 技能" />
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 2, marginTop: 6 }}>
-              {list.map((a) => (
-                <button
-                  key={a.id}
-                  type="button"
-                  className="btn"
-                  style={{ justifyContent: 'flex-start', textAlign: 'left', padding: '6px 9px', fontSize: 11.5, height: 'auto' }}
-                  onClick={() => onPick(a)}
-                >
-                  {a.name}{a.role ? ` · ${a.role}` : ''}{a.id === pickedId ? '（已选）' : ''}
-                </button>
-              ))}
-              {list.length === 0 && <div style={{ fontSize: 11.5, color: 'var(--text-faint)' }}>没搜到</div>}
-            </div>
-          </div>
-        </div>
-        <div className="sheet-foot">
-          <button className="btn" onClick={onClose}>取消</button>
-          <button className="btn primary" onClick={onHire}>招聘新智能体（对话式）</button>
-        </div>
+    <PanelModal
+      title="推荐智能体"
+      subtitle="按任务标题和描述匹配；没有合适的，可以让教练现场招一个。"
+      width={560}
+      onCancel={onClose}
+      className="panel-agent-picker-modal"
+      footer={(
+        <Flex justify="flex-end" gap={8}>
+          <Button onClick={onClose}>取消</Button>
+          <Button type="primary" onClick={onHire}>招聘新智能体（对话式）</Button>
+        </Flex>
+      )}
+    >
+      <div className="panel-pick-section">
+        <Typography.Text strong>{recs.length ? '为你推荐' : '还没有太合适的'}</Typography.Text>
+        {recs.length ? (
+          <Flex vertical gap={6} className="panel-pick-list">
+            {recs.map(({ a, score }) => (
+              <Button
+                key={a.id}
+                className="panel-pick-row"
+                onClick={() => onPick(a)}
+              >
+                <span className="panel-pick-main">
+                  <b>{a.name}{a.id === pickedId ? '（已选）' : ''}</b>
+                  <span>{[a.role, ...(a.skills ?? []).slice(0, 3)].filter(Boolean).join(' · ') || '智能体'}</span>
+                </span>
+                <Tag color="processing">{score >= 6 ? '很匹配' : score >= 3 ? '较匹配' : '匹配'}</Tag>
+              </Button>
+            ))}
+          </Flex>
+        ) : (
+          <Typography.Text type="secondary">现有智能体里没有太合适的，建议直接招聘一个。</Typography.Text>
+        )}
       </div>
-    </div>
+      <div className="panel-pick-section">
+        <Typography.Text strong>全部智能体</Typography.Text>
+        <Input
+          prefix={<SearchOutlined />}
+          allowClear
+          value={q}
+          onChange={(e) => setQ(e.target.value)}
+          placeholder="搜索名字 / 岗位 / 技能"
+        />
+        <Flex vertical gap={4}>
+          {list.map((a) => (
+            <Button
+              key={a.id}
+              type="text"
+              className="panel-pick-row compact"
+              onClick={() => onPick(a)}
+            >
+              <span className="panel-pick-main inline">
+                <span>{a.name}{a.role ? ` · ${a.role}` : ''}{a.id === pickedId ? '（已选）' : ''}</span>
+              </span>
+            </Button>
+          ))}
+          {list.length === 0 && <Typography.Text type="secondary">没搜到</Typography.Text>}
+        </Flex>
+      </div>
+    </PanelModal>
   );
 }
 
@@ -1418,184 +1602,205 @@ export function TaskDialog({
   const picked = agents.find((a) => a.id === assigneeId) ?? null;
   const seed = `帮我招一个能完成「${title.trim() || '这个任务'}」的智能体。${description.trim() ? `任务背景：${description.trim()}` : ''}`;
 
+  const handleSave = () => {
+    const t = title.trim();
+    if (!t) { setError('任务标题不能为空'); return; }
+    let dueTs: number | null = null;
+    if (dueDate) {
+      const parsed = new Date(`${dueDate}T23:59:59`).getTime();
+      if (Number.isFinite(parsed)) dueTs = parsed;
+    }
+    let pid: string | null = null;
+    let ptitle = '';
+    const shouldRegister = registerCenter && centerAvailable && !alreadyRegistered && !projectsLoading;
+    if (shouldRegister) {
+      if (projectId === '__new__') {
+        ptitle = newProject.trim();
+        if (!ptitle) { setError('请填写新项目名称'); return; }
+      } else {
+        if (!projectId) { setError('请选择现有项目，或选择新建项目'); return; }
+        const p = projects.find((x) => x.id === projectId);
+        pid = projectId;
+        ptitle = p?.title ?? '';
+      }
+    }
+    onSave({
+      title: t,
+      description: description.trim(),
+      conversationId: conversationId || null,
+      priority,
+      assigneeId: assigneeId || null,
+      dueDate: dueTs,
+      projectId: pid,
+      projectTitle: ptitle,
+      registerCenter: shouldRegister,
+    });
+  };
+
   return (
-    <div className="overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) onCancel(); }}>
-      <div className="sheet">
-        <div className="sheet-head">
-          <h3>{task ? '编辑任务' : '新建任务'}</h3>
-          <p>写清楚要做什么，可以指派给某个智能体，也可以交给群聊。</p>
-        </div>
-        <div className="sheet-body">
-          <label className="field"><span>任务标题 <i className="req">*</i></span>
-            <input
-              className="input"
+    <AntdThemeProvider>
+      <Modal
+        open
+        centered
+        width={580}
+        className="taskm-task-dialog"
+        onCancel={onCancel}
+        title={(
+          <div className="taskm-dialog-title">
+            <Typography.Text strong>{task ? '编辑任务' : '新建任务'}</Typography.Text>
+            <Typography.Text type="secondary">写清楚要做什么，可以指派给某个智能体，也可以交给群聊。</Typography.Text>
+          </div>
+        )}
+        footer={(
+          <Flex className="taskm-dialog-foot" align="center" justify="flex-end" wrap gap={8}>
+            {error && <Typography.Text type="danger" className="taskm-dialog-error">{error}</Typography.Text>}
+            {task?.assigneeId && picked && onOpenSession && (
+              <Button onClick={() => onOpenSession(picked.id)}>打开执行会话</Button>
+            )}
+            <Button onClick={onCancel}>取消</Button>
+            <Button type="primary" onClick={handleSave}>{task ? '保存' : '创建'}</Button>
+          </Flex>
+        )}
+      >
+        <Form layout="vertical" className="taskm-task-form" requiredMark={false}>
+          <Form.Item label="任务标题" required>
+            <Input
               value={title}
               onChange={(e) => { setTitle(e.target.value); setError(''); }}
               placeholder="比如 整理首页改版的评审结论"
+              autoFocus
             />
-          </label>
-          <label className="field"><span>描述</span>
-            <textarea
-              className="input"
+          </Form.Item>
+          <Form.Item label="描述">
+            <Input.TextArea
               rows={3}
               value={description}
               onChange={(e) => setDescription(e.target.value)}
               placeholder="补充背景、验收标准；写得越具体，推荐 / 招聘的智能体越准"
             />
-          </label>
-          <div className="field">
-            <span>分配给智能体</span>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-              <div style={{ flex: 1, minWidth: 0, fontSize: 12.5, color: picked ? 'var(--text)' : 'var(--text-faint)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+          </Form.Item>
+          <Form.Item label="分配给智能体">
+            <Flex className="taskm-assignee-row" align="center" gap={8} wrap>
+              <Typography.Text className="taskm-assignee-picked" type={picked ? undefined : 'secondary'}>
                 {picked ? `${picked.name}${picked.role ? ` · ${picked.role}` : ''}` : '不指定（交给群聊）'}
-              </div>
-              {picked && <button type="button" className="btn" style={{ padding: '5px 9px' }} onClick={() => setAssigneeId('')}>清空</button>}
-              <button type="button" className="btn" style={{ padding: '5px 10px' }} onClick={() => setPickOpen(true)}>推荐智能体</button>
-            </div>
-          </div>
-          <label className="field"><span>分配给群聊</span>
-            <select className="input" value={conversationId} onChange={(e) => setConversationId(e.target.value)}>
-              <option value="">不分配</option>
-              {groups.map((g) => <option key={g.id} value={g.id}>{g.title}</option>)}
-            </select>
-          </label>
-          <div className="two">
-            <label className="field"><span>截止时间</span>
-              <input
-                className="input"
-                type="date"
-                value={dueDate}
-                onChange={(e) => setDueDate(e.target.value)}
+              </Typography.Text>
+              {picked && <Button size="small" onClick={() => setAssigneeId('')}>清空</Button>}
+              <Button size="small" onClick={() => setPickOpen(true)}>推荐智能体</Button>
+            </Flex>
+          </Form.Item>
+          <Form.Item label="分配给群聊">
+            <Select
+              className="taskm-dialog-select"
+              value={conversationId}
+              onChange={(v) => setConversationId(v)}
+              options={[
+                { value: '', label: '不分配' },
+                ...groups.map((g) => ({ value: g.id, label: g.title })),
+              ]}
+            />
+          </Form.Item>
+          <Flex className="taskm-dialog-two" gap={12} wrap>
+            <Form.Item label="截止时间" className="taskm-dialog-col">
+              <DatePicker
+                className="taskm-dialog-date"
+                value={dueDate ? dayjs(dueDate) : null}
+                onChange={(d) => setDueDate(d ? d.format('YYYY-MM-DD') : '')}
+                format="YYYY-MM-DD"
+                placeholder="选择截止日期"
               />
-            </label>
-            <div className="field" style={{ marginBottom: 4 }}><span>优先级</span>
-              <div className="seg" style={{ width: 'fit-content' }}>
-                {([['high', '高'], ['mid', '中'], ['low', '低']] as const).map(([k, n]) => (
-                  <button key={k} type="button" className={priority === k ? 'on' : ''} onClick={() => setPriority(k)}>{n}</button>
-                ))}
-              </div>
-            </div>
-          </div>
-
+            </Form.Item>
+            <Form.Item label="优先级" className="taskm-dialog-col">
+              <Segmented
+                block
+                value={priority}
+                onChange={(v) => setPriority(v as 'high' | 'mid' | 'low')}
+                options={[
+                  { value: 'high', label: '高' },
+                  { value: 'mid', label: '中' },
+                  { value: 'low', label: '低' },
+                ]}
+              />
+            </Form.Item>
+          </Flex>
           {alreadyRegistered ? (
-            <div className="task-center-box">
-              <b>已登记技术组件中心</b>
-              <span>{task?.projectTitle || '项目'} · 任务 #{task?.centerTaskId}</span>
-            </div>
+            <Card size="small" className="taskm-center-register-card">
+              <Typography.Text strong className="taskm-center-registered-title">已登记技术组件中心</Typography.Text>
+              <Typography.Text type="secondary">{task?.projectTitle || '项目'} · 任务 #{task?.centerTaskId}</Typography.Text>
+            </Card>
           ) : (
-            <div className="task-center-box">
-              <label className="mm-toggle">
-                <input
-                  type="checkbox"
-                  checked={registerCenter}
-                  disabled={!centerAvailable || projectsLoading}
-                  onChange={(e) => setRegisterCenter(e.target.checked)}
-                />
+            <Card size="small" className="taskm-center-register-card">
+              <Checkbox
+                checked={registerCenter}
+                disabled={!centerAvailable || projectsLoading}
+                onChange={(e) => setRegisterCenter(e.target.checked)}
+              >
                 同时登记到技术组件中心（便于生成日报和周报）
-              </label>
-              {projectsLoading && <div className="sub" style={{ margin: '4px 0 0' }}>正在读取技术组件中心项目…</div>}
+              </Checkbox>
+              {projectsLoading && (
+                <Flex align="center" gap={6}>
+                  <LogoLoading inline size="xs" text="正在读取技术组件中心项目…" />
+                </Flex>
+              )}
               {!centerAvailable && !projectsLoading && (
-                <div className="sf-missing-hint" style={{ marginTop: 6 }}>
-                  未登录 Mattermost 或中心不可用，任务只保存在 S-BOT。{centerError ? `（${centerError}）` : ''}
-                </div>
+                <Alert
+                  type="warning"
+                  showIcon
+                  className="taskm-dialog-alert"
+                  title={`未登录 Mattermost 或中心不可用，任务只保存在 S-BOT。${centerError ? `（${centerError}）` : ''}`}
+                />
               )}
               {registerCenter && centerAvailable && !projectsLoading && (
-                <div style={{ marginTop: 8 }}>
-                  <select
-                    className="input"
+                <Flex vertical gap={6}>
+                  <Select
+                    className="taskm-dialog-select"
                     value={projectId}
-                    onChange={(e) => { setProjectId(e.target.value); setError(''); }}
-                  >
-                    <option value="">请选择项目</option>
-                    {projects.map((p) => <option key={p.id} value={p.id}>{p.title}</option>)}
-                    <option value="__new__">＋ 新建项目…</option>
-                  </select>
+                    onChange={(v) => { setProjectId(v); setError(''); }}
+                    options={[
+                      { value: '', label: '请选择项目' },
+                      ...projects.map((p) => ({ value: p.id, label: p.title })),
+                      { value: '__new__', label: '＋ 新建项目…' },
+                    ]}
+                  />
                   {projectId === '__new__' && (
-                    <input
-                      className="input"
-                      style={{ marginTop: 6 }}
+                    <Input
                       value={newProject}
                       onChange={(e) => { setNewProject(e.target.value); setError(''); }}
                       placeholder="输入新项目名称"
                     />
                   )}
-                </div>
+                </Flex>
               )}
-            </div>
+            </Card>
+          )}
+        </Form>
+      </Modal>
+      {(pickOpen || coachOpen) && (
+        <div className="taskm-picker-layer">
+          {pickOpen && (
+            <AgentPicker
+              title={title}
+              description={description}
+              agents={agents}
+              pickedId={assigneeId}
+              onPick={(a) => { setAssigneeId(a.id); setPickOpen(false); }}
+              onHire={() => { setPickOpen(false); setCoachOpen(true); }}
+              onClose={() => setPickOpen(false)}
+            />
+          )}
+          {coachOpen && (
+            <AgentCoach
+              seed={seed}
+              onClose={() => setCoachOpen(false)}
+              onUse={(drafts) => {
+                const d = drafts[0];
+                if (!d || !onHireDraft) { setCoachOpen(false); return; }
+                void onHireDraft(d).then((a) => { if (a) setAssigneeId(a.id); setCoachOpen(false); });
+              }}
+            />
           )}
         </div>
-        <div className="sheet-foot">
-          {error && <span className="foot-error">{error}</span>}
-          {task?.assigneeId && picked && onOpenSession && (
-            <button type="button" className="btn" onClick={() => onOpenSession(picked.id)}>打开执行会话</button>
-          )}
-          <button className="btn" onClick={onCancel}>取消</button>
-          <button
-            className="btn primary"
-            onClick={() => {
-              const t = title.trim();
-              if (!t) { setError('任务标题不能为空'); return; }
-              let dueTs: number | null = null;
-              if (dueDate) {
-                const parsed = new Date(`${dueDate}T23:59:59`).getTime();
-                if (Number.isFinite(parsed)) dueTs = parsed;
-              }
-              let pid: string | null = null;
-              let ptitle = '';
-              const shouldRegister = registerCenter && centerAvailable && !alreadyRegistered && !projectsLoading;
-              if (shouldRegister) {
-                if (projectId === '__new__') {
-                  ptitle = newProject.trim();
-                  if (!ptitle) { setError('请填写新项目名称'); return; }
-                } else {
-                  if (!projectId) { setError('请选择现有项目，或选择新建项目'); return; }
-                  const p = projects.find((x) => x.id === projectId);
-                  pid = projectId;
-                  ptitle = p?.title ?? '';
-                }
-              }
-              onSave({
-                title: t,
-                description: description.trim(),
-                conversationId: conversationId || null,
-                priority,
-                assigneeId: assigneeId || null,
-                dueDate: dueTs,
-                projectId: pid,
-                projectTitle: ptitle,
-                registerCenter: shouldRegister,
-              });
-            }}
-          >
-            {task ? '保存' : '创建'}
-          </button>
-        </div>
-      </div>
-
-      {pickOpen && (
-        <AgentPicker
-          title={title}
-          description={description}
-          agents={agents}
-          pickedId={assigneeId}
-          onPick={(a) => { setAssigneeId(a.id); setPickOpen(false); }}
-          onHire={() => { setPickOpen(false); setCoachOpen(true); }}
-          onClose={() => setPickOpen(false)}
-        />
       )}
-
-      {coachOpen && (
-        <AgentCoach
-          seed={seed}
-          onClose={() => setCoachOpen(false)}
-          onUse={(drafts) => {
-            const d = drafts[0];
-            if (!d || !onHireDraft) { setCoachOpen(false); return; }
-            void onHireDraft(d).then((a) => { if (a) setAssigneeId(a.id); setCoachOpen(false); });
-          }}
-        />
-      )}
-    </div>
+    </AntdThemeProvider>
   );
 }
 
@@ -1627,24 +1832,35 @@ export function GroupDrawer({
   models: ModelInfo[];
   tasks: Task[];
   onClose: () => void;
-  onPatch: (patch: { title?: string; autoReply?: boolean; supModel?: string | null; maxTurns?: number; modelId?: string | null; discussionMode?: 'workflow' | 'free'; maxHumans?: number }) => void;
-  onMemberPatch: (agentId: string, patch: { muted?: boolean; activity?: 'mention' | 'interval' | 'realtime'; intervalSecs?: number }) => void;
-  onAdd: (agentId: string) => void;
-  onRemove: (agentId: string) => void;
+  onPatch: (patch: { title?: string; autoReply?: boolean; supModel?: string | null; maxTurns?: number; modelId?: string | null; discussionMode?: 'workflow' | 'free'; maxHumans?: number }) => void | Promise<void>;
+  onMemberPatch: (agentId: string, patch: { muted?: boolean; activity?: 'mention' | 'interval' | 'realtime'; intervalSecs?: number }) => void | Promise<void>;
+  onAdd: (agentId: string) => void | Promise<void>;
+  onRemove: (agentId: string) => void | Promise<void>;
   onCleanupRemoteAgents?: () => void;
   onDissolve: () => void;
-  onLinkTask: (taskId: string) => void;
-  onUnassignTask: (taskId: string) => void;
+  onLinkTask: (taskId: string) => void | Promise<void>;
+  onUnassignTask: (taskId: string) => void | Promise<void>;
   onExport: () => void;
-  onImport: (pkg: unknown) => void;
+  onImport: (pkg: unknown) => void | Promise<void>;
   onToast: (msg: string) => void;
   user: { id?: string; name: string; role: string; initial: string } | null;
   lanPeers: Array<{ id: string; name: string; role: string; color: string; initial: string }>;
-  onInviteHuman: (name: string, role: string) => void;
+  onInviteHuman: (name: string, role: string) => void | Promise<void>;
   onEditWorkflow: () => void;
   onCoachWorkflow: () => void;
 }) {
   const [title, setTitle] = useState(conv.title);
+  const [discussionMode, setDiscussionMode] = useState<'workflow' | 'free'>(conv.discussionMode ?? 'workflow');
+  const [autoReply, setAutoReply] = useState(conv.autoReply);
+  const [supModel, setSupModel] = useState(conv.supModel ?? '');
+  const [modelId, setModelId] = useState(conv.modelId ?? '');
+  const [maxTurns, setMaxTurns] = useState(conv.maxTurns);
+  const [maxHumans, setMaxHumans] = useState(conv.maxHumans ?? 10);
+  const [memberDrafts, setMemberDrafts] = useState<Record<string, { muted?: boolean; activity?: 'mention' | 'interval' | 'realtime' }>>({});
+  const [pendingAddAgents, setPendingAddAgents] = useState<string[]>([]);
+  const [pendingInviteHumans, setPendingInviteHumans] = useState<string[]>([]);
+  const [pendingRemovals, setPendingRemovals] = useState<string[]>([]);
+  const [saving, setSaving] = useState(false);
   const [picking, setPicking] = useState(false);
   const fileRef = useRef<HTMLInputElement | null>(null);
   const memberIds = new Set(conv.members.map((m) => m.memberId));
@@ -1652,13 +1868,13 @@ export function GroupDrawer({
   const agentCount = conv.members.filter((m) => m.memberType === 'agent').length;
   const humanCount = conv.members.filter((m) => m.memberType === 'human').length;
   const remoteAgents = conv.members.filter((m) => m.memberType === 'agent' && m.memberId.startsWith('p_'));
-  const maxHumans = conv.maxHumans ?? 10;
   const humanFull = maxHumans > 0 && humanCount >= maxHumans;
   // 可拉进群的真人：自己 + 内网发现到的同事（按名字去重）
   const humanCandidates = [
     ...(user ? [{ id: user.id ?? 'self', name: user.name, role: user.role, initial: user.initial, color: '#5B8CFF' }] : []),
     ...lanPeers.map((p) => ({ id: p.id, name: p.name, role: p.role, initial: p.initial, color: p.color })),
   ].filter((h, i, arr) => arr.findIndex((x) => x.name === h.name) === i);
+  const invitableHumans = humanCandidates.filter((h) => !conv.members.some((m) => m.memberId === h.id || m.name === h.name));
 
   const convTasks = tasks.filter((t) => t.conversationId === conv.id);
   const activeTasks = convTasks.filter((t) => t.status !== 'done');
@@ -1679,20 +1895,97 @@ export function GroupDrawer({
     }
   }
 
+  function setMemberDraft(id: string, patch: { muted?: boolean; activity?: 'mention' | 'interval' | 'realtime' }) {
+    setMemberDrafts((prev) => ({ ...prev, [id]: { ...prev[id], ...patch } }));
+  }
+
+  function toggleRemoval(id: string) {
+    setPendingRemovals((prev) => {
+      if (prev.includes(id)) return prev.filter((x) => x !== id);
+      if (conv.members.length - prev.length <= 1) return prev;
+      return [...prev, id];
+    });
+  }
+
+  async function saveAll() {
+    if (saving) return;
+    setSaving(true);
+    try {
+      const patch: {
+        title?: string; autoReply?: boolean; supModel?: string | null; maxTurns?: number;
+        modelId?: string | null; discussionMode?: 'workflow' | 'free'; maxHumans?: number;
+      } = {};
+      const nextTitle = title.trim();
+      if (nextTitle && nextTitle !== conv.title) patch.title = nextTitle;
+      if (discussionMode !== (conv.discussionMode ?? 'workflow')) patch.discussionMode = discussionMode;
+      if (autoReply !== conv.autoReply) patch.autoReply = autoReply;
+      if (supModel !== (conv.supModel ?? '')) patch.supModel = supModel || null;
+      if (modelId !== (conv.modelId ?? '')) patch.modelId = modelId || null;
+      if (maxTurns !== conv.maxTurns) patch.maxTurns = maxTurns;
+      if (maxHumans !== (conv.maxHumans ?? 10)) patch.maxHumans = maxHumans;
+      if (Object.keys(patch).length) await onPatch(patch);
+
+      for (const m of conv.members) {
+        if (pendingRemovals.includes(m.memberId)) continue;
+        const draft = memberDrafts[m.memberId];
+        if (!draft) continue;
+        const memberPatch: { muted?: boolean; activity?: 'mention' | 'interval' | 'realtime' } = {};
+        if (draft.activity !== undefined && draft.activity !== (m.activity ?? 'realtime')) memberPatch.activity = draft.activity;
+        if (draft.muted !== undefined && draft.muted !== !!m.muted) memberPatch.muted = draft.muted;
+        if (Object.keys(memberPatch).length) await onMemberPatch(m.memberId, memberPatch);
+      }
+
+      for (const id of pendingRemovals) await onRemove(id);
+      for (const id of pendingAddAgents) await onAdd(id);
+      for (const id of pendingInviteHumans) {
+        const h = invitableHumans.find((x) => x.id === id);
+        if (h) await onInviteHuman(h.name, h.role);
+      }
+
+      onToast('群聊设置已保存');
+      onClose();
+    } catch (e) {
+      onToast(String((e as Error)?.message ?? e));
+    } finally {
+      setSaving(false);
+    }
+  }
+
   return (
-    <aside className="drawer">
-      <div className="drawer-head">
-        <div><h3>群聊设置</h3><p>{agentCount} 个智能体 · {humanCount} 个真人</p></div>
-        <button className="icon-btn" onClick={onClose}>✕</button>
-      </div>
+    <AntdThemeProvider>
+      <Drawer
+        open
+        onClose={onClose}
+        width="min(620px, 96vw)"
+        title={(
+          <div className="panel-drawer-head">
+            <h3>群聊设置</h3>
+            <p>{agentCount} 个智能体 · {humanCount} 个真人</p>
+          </div>
+        )}
+        classNames={{ root: 'panel-group-drawer' }}
+        styles={{ body: { padding: '14px 18px' }, footer: { padding: '12px 18px', borderTop: '1px solid var(--border-soft)', background: 'var(--bg-soft)' } }}
+        footer={(
+          <Flex justify="space-between" align="center" gap={10}>
+            <Button
+              type="primary"
+              icon={<SaveOutlined />}
+              loading={saving}
+              disabled={saving}
+              onClick={() => void saveAll()}
+            >
+              保存
+            </Button>
+            <Button danger disabled={saving} onClick={onDissolve}>解散群聊</Button>
+          </Flex>
+        )}
+      >
       <div className="drawer-body">
         <div className="dsec">
           <div className="dsec-title">群名称</div>
-          <input
-            className="input"
+          <Input
             value={title}
             onChange={(e) => setTitle(e.target.value)}
-            onBlur={() => { if (title.trim() && title.trim() !== conv.title) onPatch({ title: title.trim() }); }}
           />
         </div>
 
@@ -1700,43 +1993,67 @@ export function GroupDrawer({
           <div className="dsec-title">发言规则</div>
           <div className="drow">
             <div><div className="k">群聊模式</div><div className="d">工作流=按聊天逻辑图执行；自由讨论=每个智能体各回一句，最后由主持人给结论</div></div>
-            <div className="seg">
-              {([['workflow', '工作流'], ['free', '自由讨论']] as const).map(([k, n]) => (
-                <button key={k} className={(conv.discussionMode ?? 'workflow') === k ? 'on' : ''} onClick={() => onPatch({ discussionMode: k })}>{n}</button>
-              ))}
-            </div>
+            <Segmented
+              size="small"
+              value={discussionMode}
+              onChange={(v) => setDiscussionMode(v as 'workflow' | 'free')}
+              options={[
+                { label: '工作流', value: 'workflow' },
+                { label: '自由讨论', value: 'free' },
+              ]}
+            />
           </div>
           <div className="drow">
             <div><div className="k">主持人决定谁说话</div><div className="d">关闭后只有被 @ 才会触发</div></div>
-            <div className={`sw ${conv.autoReply ? 'on' : ''}`} onClick={() => onPatch({ autoReply: !conv.autoReply })} />
+            <Switch checked={autoReply} onChange={setAutoReply} />
           </div>
           <div className="drow">
             <div><div className="k">主持人模型</div><div className="d">每轮多一次调用</div></div>
-            <select className="dselect" value={conv.supModel ?? ''} onChange={(e) => onPatch({ supModel: e.target.value || null })}>
-              <option value="">跟随默认</option>
-              {models.map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}
-            </select>
+            <Select
+              className="dselect"
+              value={supModel}
+              onChange={setSupModel}
+              options={[
+                { label: '跟随默认', value: '' },
+                ...models.map((m) => ({ label: m.name, value: m.id })),
+              ]}
+            />
           </div>
           <div className="drow">
             <div><div className="k">会话模型</div><div className="d">覆盖所有智能体</div></div>
-            <select className="dselect" value={conv.modelId ?? ''} onChange={(e) => onPatch({ modelId: e.target.value || null })}>
-              <option value="">跟随默认</option>
-              {models.map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}
-            </select>
+            <Select
+              className="dselect"
+              value={modelId}
+              onChange={setModelId}
+              options={[
+                { label: '跟随默认', value: '' },
+                ...models.map((m) => ({ label: m.name, value: m.id })),
+              ]}
+            />
           </div>
           <div className="drow">
             <div><div className="k">单条消息最多发言</div><div className="d">无限制 = 两轮讨论，最后给结论；冲突 @ 所有真人</div></div>
-            <select className="dselect" value={conv.maxTurns} onChange={(e) => onPatch({ maxTurns: Number(e.target.value) })}>
-              {[1, 2, 3, 4, 5].map((n) => <option key={n} value={n}>{n} 个</option>)}
-              <option value={0}>无限制</option>
-            </select>
+            <Select
+              className="dselect"
+              value={maxTurns}
+              onChange={(v) => setMaxTurns(Number(v))}
+              options={[
+                ...[1, 2, 3, 4, 5].map((n) => ({ label: `${n} 个`, value: n })),
+                { label: '无限制', value: 0 },
+              ]}
+            />
           </div>
           <div className="drow">
             <div><div className="k">真人数量上限</div><div className="d">限制群聊中真人成员数量（含远端同事），达到上限后不能再邀请真人入群</div></div>
-            <select className="dselect" value={maxHumans} onChange={(e) => onPatch({ maxHumans: Number(e.target.value) })}>
-              {[2, 3, 5, 10, 20].map((n) => <option key={n} value={n}>{n} 人</option>)}
-              <option value={0}>不限制</option>
-            </select>
+            <Select
+              className="dselect"
+              value={maxHumans}
+              onChange={(v) => setMaxHumans(Number(v))}
+              options={[
+                ...[2, 3, 5, 10, 20].map((n) => ({ label: `${n} 人`, value: n })),
+                { label: '不限制', value: 0 },
+              ]}
+            />
           </div>
         </div>
 
@@ -1744,67 +2061,125 @@ export function GroupDrawer({
           <div className="dsec-title" style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
             <span>成员（{agentCount} 智能体 · {humanCount} 真人）</span>
             {remoteAgents.length > 0 && onCleanupRemoteAgents && (
-              <button
+              <Button
+                size="small"
                 className="mini"
-                title="清理其他成员加入群聊时自动带入的远端智能体"
-                onClick={onCleanupRemoteAgents}
+                title="清理其他成员加入群聊时自动带入的远端智能体（保存后生效）"
+                onClick={() => {
+                  setPendingRemovals((prev) => Array.from(new Set([...prev, ...remoteAgents.map((m) => m.memberId)])));
+                }}
               >
                 清理远端带入的智能体（{remoteAgents.length}）
-              </button>
+              </Button>
             )}
           </div>
-          {conv.members.map((m) => (
-            <div key={m.memberId} className="mem">
+          {conv.members.map((m) => {
+            const isRemoved = pendingRemovals.includes(m.memberId);
+            const draft = memberDrafts[m.memberId];
+            const act = draft?.activity ?? m.activity ?? 'realtime';
+            const muted = draft?.muted ?? !!m.muted;
+            return (
+            <div key={m.memberId} className={`mem ${isRemoved ? 'pending-remove' : ''}`}>
               <div className="mem-top">
                 {m.avatar
                   ? <div className="av has-img" style={{ width: 28, height: 28, flexBasis: 28, background: `${m.color}22`, border: `2px solid ${m.color}` }}><img className="av-img" src={m.avatar} alt="" draggable={false} /></div>
                   : <div className="av" style={{ width: 28, height: 28, flexBasis: 28, fontSize: 11, background: `${m.color}22`, border: `2px solid ${m.color}`, color: m.color }}>{m.initial}</div>}
                 <div><div className="mem-name" style={{ color: m.color }}>{m.name}</div><div className="mem-role">{m.role}</div></div>
-                <button className="mini danger" title="移出群聊" onClick={() => { if (conv.members.length <= 1) return; onRemove(m.memberId); }}>−</button>
+                {isRemoved && <Tag color="warning" className="dchip">待移除</Tag>}
+                <Button
+                  size="small"
+                  danger={!isRemoved}
+                  type="text"
+                  className="mini danger"
+                  title={isRemoved ? '撤销移除' : '移出群聊（保存后生效）'}
+                  onClick={() => toggleRemoval(m.memberId)}
+                >
+                  {isRemoved ? '恢复' : '−'}
+                </Button>
               </div>
               <div className="mem-bot">
                 <span className="lbl">活跃度</span>
-                <div className="seg">
-                  {([['mention', '仅@'], ['interval', '间隔'], ['realtime', '实时']] as const).map(([k, n]) => (
-                    <button key={k} className={(m.activity ?? 'realtime') === k ? 'on' : ''} onClick={() => onMemberPatch(m.memberId, { activity: k })}>{n}</button>
-                  ))}
-                </div>
+                <Segmented
+                  size="small"
+                  disabled={isRemoved}
+                  value={act}
+                  onChange={(v) => setMemberDraft(m.memberId, { activity: v as 'mention' | 'interval' | 'realtime' })}
+                  options={[
+                    { label: '仅@', value: 'mention' },
+                    { label: '间隔', value: 'interval' },
+                    { label: '实时', value: 'realtime' },
+                  ]}
+                />
                 <span className="lbl" style={{ marginLeft: 'auto' }}>静音</span>
-                <div className={`sw ${m.muted ? 'on' : ''}`} onClick={() => onMemberPatch(m.memberId, { muted: !m.muted })} />
+                <Switch
+                  size="small"
+                  disabled={isRemoved}
+                  checked={muted}
+                  onChange={(checked) => setMemberDraft(m.memberId, { muted: checked })}
+                />
               </div>
             </div>
-          ))}
+            );
+          })}
         </div>
 
         <div className="dsec">
           <div className="dsec-title">添加智能体</div>
-          {available.length === 0 && <div className="dsec-empty">所有智能体都在群里了</div>}
-          {available.map((a) => (
-            <button key={a.id} className="add-row" onClick={() => onAdd(a.id)}>
-              <AgentAvatar agent={a} size={22} />
-              <div><div className="add-name">{a.name}</div><div className="add-role">{a.role}</div></div>
-              <span className="plus">+</span>
-            </button>
-          ))}
+          {available.length === 0 ? (
+            <div className="dsec-empty">所有智能体都在群里了</div>
+          ) : (
+            <Select
+              mode="multiple"
+              showSearch
+              allowClear
+              className="dsec-multi-select"
+              placeholder="选择要添加的智能体（可多选，保存后生效）"
+              optionFilterProp="label"
+              value={pendingAddAgents}
+              onChange={(ids) => setPendingAddAgents(ids as string[])}
+              options={available.map((a) => ({
+                label: `${a.name}${a.role ? ` · ${a.role}` : ''}`,
+                value: a.id,
+              }))}
+              notFoundContent="没有匹配的智能体"
+            />
+          )}
         </div>
 
         <div className="dsec">
           <div className="dsec-title">邀请同事（真人 {humanCount}{maxHumans > 0 ? ` / ${maxHumans}` : ''}）</div>
           {humanFull && <div className="dsec-empty">真人已达上限（最多 {maxHumans} 人），请先调整上限或移出成员</div>}
           {!humanFull && humanCandidates.length === 0 && <div className="dsec-empty">没有识别到在线真人</div>}
-          {!humanFull && humanCandidates.map((h) => {
-            const inGroup = conv.members.some((m) => m.memberId === h.id || m.name === h.name);
-            if (inGroup) {
-              return <div key={h.id} className="dsec-empty">{h.name} 已经在群里了</div>;
-            }
-            return (
-              <button key={h.id} className="add-row" onClick={() => onInviteHuman(h.name, h.role)}>
-                <div className="av" style={{ width: 22, height: 22, flexBasis: 22, fontSize: 9.5, background: `${h.color}22`, border: `2px solid ${h.color}`, color: h.color }}>{h.initial}</div>
-                <div><div className="add-name">{h.name}</div><div className="add-role">{h.role} · 真人</div></div>
-                <span className="plus">+</span>
-              </button>
-            );
-          })}
+          {!humanFull && humanCandidates.length > 0 && (
+            invitableHumans.length === 0 ? (
+              <div className="dsec-empty">所有在线真人都已经在群里了</div>
+            ) : (
+              <Select
+                mode="multiple"
+                showSearch
+                allowClear
+                className="dsec-multi-select"
+                placeholder="选择要邀请的同事（可多选，保存后生效）"
+                optionFilterProp="label"
+                value={pendingInviteHumans}
+                onChange={(ids) => {
+                  const arr = ids as string[];
+                  const slots = maxHumans > 0 ? Math.max(0, maxHumans - humanCount) : Number.MAX_SAFE_INTEGER;
+                  if (arr.length > slots) {
+                    onToast(`真人数量上限最多还能邀请 ${slots} 位`);
+                    setPendingInviteHumans(arr.slice(0, slots));
+                  } else {
+                    setPendingInviteHumans(arr);
+                  }
+                }}
+                options={invitableHumans.map((h) => ({
+                  label: `${h.name}${h.role ? ` · ${h.role}` : ''} · 真人`,
+                  value: h.id,
+                }))}
+                notFoundContent="没有匹配的同事"
+              />
+            )
+          )}
         </div>
 
         <div className="dsec">
@@ -1814,23 +2189,25 @@ export function GroupDrawer({
             <div key={t.id} className="dtask">
               <span className={`dpri ${t.priority}`} />
               <div className="dtask-t">{t.title}</div>
-              {t.status === 'awaiting' && <span className="dchip">待确认</span>}
-              <button
+              {t.status === 'awaiting' && <Tag className="dchip">待确认</Tag>}
+              <Button
+                type="link"
+                size="small"
                 className="dlink"
                 title="取消执行，回到待分配，让其他群接手"
                 onClick={() => onUnassignTask(t.id)}
               >
                 取消执行
-              </button>
+              </Button>
             </div>
           ))}
           {doneTasks.length > 0 && (
             <div className="dsec-hint">已完成 {doneTasks.length} 个（工作台可查看）</div>
           )}
 
-          <button className="task-link-toggle" onClick={() => setPicking((v) => !v)}>
+          <Button type="link" size="small" className="task-link-toggle" onClick={() => setPicking((v) => !v)}>
             {picking ? '收起待分配任务' : `+ 关联待分配任务${unassigned.length ? `（${unassigned.length}）` : ''}`}
-          </button>
+          </Button>
           {picking && (
             <div className="task-pick">
               {unassigned.length === 0 && <div className="dsec-empty">没有待分配的任务</div>}
@@ -1838,7 +2215,7 @@ export function GroupDrawer({
                 <div key={t.id} className="task-pick-row">
                   <span className={`dpri ${t.priority}`} />
                   <div className="dtask-t">{t.title}</div>
-                  <button className="dlink" onClick={() => { onLinkTask(t.id); setPicking(false); }}>关联</button>
+                  <Button type="link" size="small" className="dlink" onClick={() => { onLinkTask(t.id); setPicking(false); }}>关联</Button>
                 </div>
               ))}
             </div>
@@ -1851,8 +2228,8 @@ export function GroupDrawer({
             导出后到另一个群导入，聊天记录和任务会一起带过去，那个群可以直接接着做。
           </div>
           <div className="handoff-row">
-            <button className="btn" onClick={onExport}>导出聊天记录</button>
-            <button className="btn" onClick={() => fileRef.current?.click()}>导入到本群</button>
+            <Button onClick={onExport}>导出聊天记录</Button>
+            <Button icon={<UploadOutlined />} onClick={() => fileRef.current?.click()}>导入到本群</Button>
             <input
               ref={fileRef}
               type="file"
@@ -1867,16 +2244,13 @@ export function GroupDrawer({
           <div className="dsec-title">聊天逻辑</div>
           <div className="dsec-hint" style={{ marginTop: 0 }}>这张图决定群里谁在什么时候说话，以及什么时候停。</div>
           <div className="handoff-row">
-            <button className="btn" onClick={onEditWorkflow}>编辑聊天逻辑</button>
-            <button className="btn" onClick={onCoachWorkflow}>用对话生成</button>
+            <Button onClick={onEditWorkflow}>编辑聊天逻辑</Button>
+            <Button onClick={onCoachWorkflow}>用对话生成</Button>
           </div>
         </div>
-
-        <div className="dsec danger-zone">
-          <button className="btn danger" onClick={onDissolve}>解散群聊</button>
-        </div>
       </div>
-    </aside>
+      </Drawer>
+    </AntdThemeProvider>
   );
 }
 
@@ -1903,26 +2277,33 @@ export function PermissionDialog({
   const action = ACTION_TEXT[request.action] ?? request.action;
 
   return (
-    <div className="overlay">
-      <div className="sheet perm-sheet">
-        <div className="sheet-head">
-          <h3>需要你确认</h3>
-          <p>{agentName} 想 {action}，需要你拍板。</p>
-        </div>
-        <div className="sheet-body">
-          <div className="perm-action">{action}</div>
-          <div className="perm-list">
-            {request.resources.map((r) => <code key={r}>{r}</code>)}
-          </div>
-          <div className="perm-hint">允许后它才会继续；在你做出选择前会一直等待，不会自动关闭。</div>
-        </div>
-        <div className="sheet-foot perm-foot">
-          <button className="btn" onClick={() => onDecide('reject')}>拒绝</button>
-          <button className="btn" onClick={() => onDecide('always')}>总是允许</button>
-          <button className="btn primary" onClick={() => onDecide('once')}>允许一次</button>
-        </div>
+    <PanelModal
+      title="需要你确认"
+      subtitle={`${agentName} 想 ${action}，需要你拍板。`}
+      width={520}
+      closable={false}
+      maskClosable={false}
+      keyboard={false}
+      className="panel-permission-modal"
+      footer={(
+        <Flex justify="flex-end" gap={8}>
+          <Button onClick={() => onDecide('reject')}>拒绝</Button>
+          <Button onClick={() => onDecide('always')}>总是允许</Button>
+          <Button type="primary" onClick={() => onDecide('once')}>允许一次</Button>
+        </Flex>
+      )}
+    >
+      <Alert
+        type="warning"
+        showIcon
+        message={action}
+        description="允许后它才会继续；在你做出选择前会一直等待，不会自动关闭。"
+        className="panel-alert"
+      />
+      <div className="perm-list">
+        {request.resources.map((r) => <Tag key={r} className="panel-code-tag"><code>{r}</code></Tag>)}
       </div>
-    </div>
+    </PanelModal>
   );
 }
 
@@ -1963,50 +2344,75 @@ export function FormDialog({
   });
 
   return (
-    <div className="overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) onCancel(); }}>
-      <div className="sheet form-sheet">
-        <div className="sheet-head">
-          <h3>{title || '需要你回答'}</h3>
-          <p>{agentName} 在继续之前想确认几件事。</p>
-        </div>
-        <div className="sheet-body form-body">
-          {fields.map((f) => (
-            <div key={f.key} className="form-field">
-              <div className="form-q">{f.title || f.key}</div>
-              {f.description && <div className="form-desc">{f.description}</div>}
-              {f.options?.length ? (
-                <div className="form-opts">
+    <PanelModal
+      title={title || '需要你回答'}
+      subtitle={`${agentName} 在继续之前想确认几件事。`}
+      width={560}
+      onCancel={onCancel}
+      className="panel-form-modal"
+      footer={(
+        <Flex justify="flex-end" gap={8}>
+          <Button onClick={onCancel}>取消</Button>
+          <Button type="primary" onClick={() => onSubmit(answers)}>提交</Button>
+        </Flex>
+      )}
+    >
+      <Form layout="vertical" className="panel-form" requiredMark={false}>
+        {fields.map((f) => (
+          <Form.Item
+            key={f.key}
+            label={f.title || f.key}
+            extra={f.description}
+            style={{ marginBottom: 14 }}
+          >
+            {f.type === 'multiselect' && f.options?.length ? (
+              <Select
+                mode="multiple"
+                value={Array.isArray(answers[f.key]) ? answers[f.key] as string[] : []}
+                placeholder={f.placeholder ?? '请选择'}
+                onChange={(v) => setAnswers((p) => ({ ...p, [f.key]: v }))}
+                options={f.options.map((o) => ({ label: o.label, value: o.value }))}
+              />
+            ) : f.options?.length ? (
+              <Radio.Group
+                className="panel-radio-group"
+                value={answers[f.key]}
+                onChange={(e) => setAnswers((p) => ({ ...p, [f.key]: e.target.value }))}
+              >
+                <Flex vertical gap={6}>
                   {f.options.map((o) => (
-                    <label key={o.value} className={`form-opt ${answers[f.key] === o.value ? 'on' : ''}`}>
-                      <input
-                        type="radio"
-                        name={f.key}
-                        value={o.value}
-                        checked={answers[f.key] === o.value}
-                        onChange={() => setAnswers((p) => ({ ...p, [f.key]: o.value }))}
-                      />
+                    <Radio key={o.value} value={o.value}>
                       <span>{o.label}</span>
-                      {o.description && <em>{o.description}</em>}
-                    </label>
+                      {o.description && (
+                        <Typography.Text type="secondary" className="panel-radio-desc">{o.description}</Typography.Text>
+                      )}
+                    </Radio>
                   ))}
-                </div>
-              ) : (
-                <input
-                  className="input"
-                  value={String(answers[f.key] ?? '')}
-                  placeholder={f.placeholder ?? '…'}
-                  onChange={(e) => setAnswers((p) => ({ ...p, [f.key]: e.target.value }))}
-                />
-              )}
-            </div>
-          ))}
-        </div>
-        <div className="sheet-foot">
-          <button className="btn" onClick={onCancel}>取消</button>
-          <button className="btn primary" onClick={() => onSubmit(answers)}>提交</button>
-        </div>
-      </div>
-    </div>
+                </Flex>
+              </Radio.Group>
+            ) : f.type === 'boolean' ? (
+              <Switch
+                checked={answers[f.key] === true}
+                onChange={(checked) => setAnswers((p) => ({ ...p, [f.key]: checked }))}
+              />
+            ) : f.type === 'number' || f.type === 'integer' ? (
+              <InputNumber
+                style={{ width: '100%' }}
+                value={typeof answers[f.key] === 'number' ? answers[f.key] as number : undefined}
+                placeholder={f.placeholder ?? ''}
+                onChange={(v) => setAnswers((p) => ({ ...p, [f.key]: v ?? 0 }))}
+              />
+            ) : (
+              <Input
+                value={String(answers[f.key] ?? '')}
+                placeholder={f.placeholder ?? '…'}
+                onChange={(e) => setAnswers((p) => ({ ...p, [f.key]: e.target.value }))}
+              />
+            )}
+          </Form.Item>
+        ))}
+      </Form>
+    </PanelModal>
   );
 }
 
@@ -2022,22 +2428,29 @@ export function WorkflowApprovalDialog({
   onDecide: (decision: 'pass' | 'changes') => void;
 }) {
   return (
-    <div className="overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) return; }}>
-      <div className="sheet perm-sheet">
-        <div className="sheet-head">
-          <h3>{title || '需要你确认'}</h3>
-          <p>聊天逻辑走到了「{nodeLabel || '真人确认'}」这一步。</p>
-        </div>
-        <div className="sheet-body">
-          <div className="perm-action">确认这一步的结果</div>
-          <div className="perm-hint">通过就继续往下走；要改会回到修订节点。120 秒不处理按超时处理。</div>
-        </div>
-        <div className="sheet-foot perm-foot">
-          <button className="btn" onClick={() => onDecide('changes')}>要改</button>
-          <button className="btn primary" onClick={() => onDecide('pass')}>通过</button>
-        </div>
-      </div>
-    </div>
+    <PanelModal
+      title={title || '需要你确认'}
+      subtitle={`聊天逻辑走到了「${nodeLabel || '真人确认'}」这一步。`}
+      width={500}
+      closable={false}
+      maskClosable={false}
+      keyboard={false}
+      className="panel-permission-modal"
+      footer={(
+        <Flex justify="flex-end" gap={8}>
+          <Button onClick={() => onDecide('changes')}>要改</Button>
+          <Button type="primary" onClick={() => onDecide('pass')}>通过</Button>
+        </Flex>
+      )}
+    >
+      <Alert
+        type="info"
+        showIcon
+        message="确认这一步的结果"
+        description="通过就继续往下走；要改会回到修订节点。120 秒不处理按超时处理。"
+        className="panel-alert"
+      />
+    </PanelModal>
   );
 }
 
@@ -2112,60 +2525,57 @@ export function UpdateDialog({ info, onClose }: { info: UpdateInfo; onClose: () 
   }
 
   return (
-    <div className="overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-      <div className="sheet update-sheet">
-        <div className="sheet-head">
-          <h3>{isUpdate ? `发现新版本 v${info.latest}` : `版本更新信息 v${info.current}`}</h3>
-          <p>
-            {isUpdate ? (
-              <>
-                当前 v{info.current}
-                {info.size ? ` · 安装包 ${fmtBytes(info.size)}` : ''}
-                {' · 下载完成后会启动安装程序并退出当前客户端'}
-              </>
-            ) : (
-              <>当前版本 v{info.current} · 以下是这个版本的更新内容</>
-            )}
-          </p>
-        </div>
-        <div className="sheet-body">
-          {info.belowMin && (
-            <p className="update-warn">
-              当前版本 v{info.current} 已低于最低支持版本 v{info.minVersion}，请尽快升级，否则部分功能可能不兼容。
-            </p>
-          )}
-          <div className="update-notes">
-            <Markdown text={info.notes || (isUpdate ? '这一版没有写更新说明。' : '当前版本没有写入更新说明。')} />
-          </div>
-          {progress && (
-            <div className="update-progress">
-              <div className="up-bar"><i style={{ width: `${percent || 3}%` }} /></div>
-              <span>
-                {total > 0
-                  ? `${percent}% · ${fmtBytes(progress.received)} / ${fmtBytes(total)}`
-                  : `已下载 ${fmtBytes(progress.received)}`}
-              </span>
-            </div>
-          )}
-          {error && <p className="sub" style={{ color: 'var(--warn)', margin: '8px 0 0' }}>{error}</p>}
-        </div>
-        <div className="sheet-foot">
-          {isUpdate ? (
-            <>
-              <button className="btn" onClick={onClose}>稍后</button>
-              {file ? (
-                <button className="btn primary" onClick={() => void install()}>立即安装并重启</button>
-              ) : (
-                <button className="btn primary" disabled={busy} onClick={() => void download()}>
-                  {busy ? '下载中…' : '下载并安装'}
-                </button>
-              )}
-            </>
+    <PanelModal
+      title={isUpdate ? `发现新版本 v${info.latest}` : `版本更新信息 v${info.current}`}
+      subtitle={isUpdate ? (
+        <>
+          当前 v{info.current}
+          {info.size ? ` · 安装包 ${fmtBytes(info.size)}` : ''}
+          {' · 下载完成后会启动安装程序并退出当前客户端'}
+        </>
+      ) : (
+        <>当前版本 v{info.current} · 以下是这个版本的更新内容</>
+      )}
+      width={600}
+      onCancel={onClose}
+      className="panel-update-modal"
+      footer={isUpdate ? (
+        <Flex justify="flex-end" gap={8}>
+          <Button onClick={onClose}>稍后</Button>
+          {file ? (
+            <Button type="primary" onClick={() => void install()}>立即安装并重启</Button>
           ) : (
-            <button className="btn primary" onClick={onClose}>知道了</button>
+            <Button type="primary" loading={busy} disabled={busy} onClick={() => void download()}>
+              {busy ? '下载中…' : '下载并安装'}
+            </Button>
           )}
-        </div>
+        </Flex>
+      ) : (
+        <Flex justify="flex-end"><Button type="primary" onClick={onClose}>知道了</Button></Flex>
+      )}
+    >
+      {info.belowMin && (
+        <Alert
+          className="panel-alert"
+          type="warning"
+          showIcon
+          message={`当前版本 v${info.current} 已低于最低支持版本 v${info.minVersion}，请尽快升级，否则部分功能可能不兼容。`}
+        />
+      )}
+      <div className="update-notes">
+        <Markdown text={info.notes || (isUpdate ? '这一版没有写更新说明。' : '当前版本没有写入更新说明。')} />
       </div>
-    </div>
+      {progress && (
+        <div className="panel-progress">
+          <Progress percent={percent} status={busy ? 'active' : 'normal'} showInfo={false} />
+          <Typography.Text type="secondary">
+            {total > 0
+              ? `${percent}% · ${fmtBytes(progress.received)} / ${fmtBytes(total)}`
+              : `已下载 ${fmtBytes(progress.received)}`}
+          </Typography.Text>
+        </div>
+      )}
+      {error && <Alert className="panel-alert" type="error" showIcon message={error} />}
+    </PanelModal>
   );
 }

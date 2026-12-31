@@ -1,4 +1,22 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
+import {
+  Alert,
+  Button,
+  Card,
+  Collapse,
+  Empty,
+  Flex,
+  List,
+  Segmented,
+  Select,
+  Space,
+  Tabs,
+  Tag,
+  Typography,
+} from 'antd';
+import { ReloadOutlined } from '@ant-design/icons';
+import AntdThemeProvider from './AntdThemeProvider';
+import { LogoLoading } from './LogoLoading';
 import {
   fetchAutoWorkReports,
   fetchCenterProjects,
@@ -19,6 +37,10 @@ const PERIOD_TABS: Array<[Period, string]> = [
   ['WEEK', '周报'],
   ['MONTH', '月报'],
   ['YEAR', '年报'],
+];
+const MONTH_OPTIONS = [
+  { value: 0, label: '全年' },
+  ...Array.from({ length: 12 }, (_, i) => ({ value: i + 1, label: `${i + 1} 月` })),
 ];
 
 function fmtDate(ts: number): string {
@@ -137,16 +159,35 @@ function buildSummaryBlocks(
 function LinesBlock({ title, lines }: { title: string; lines: string[] }) {
   if (!lines.length) return null;
   return (
-    <div className="work-section">
-      <div className="work-section-title">{title}</div>
-      <div className="work-lines">
-        {lines.map((line, i) => <div key={i} className="work-line">{line}</div>)}
-      </div>
+    <div className="work-ant-section">
+      <Typography.Text strong className="work-ant-section-title">{title}</Typography.Text>
+      <List
+        size="small"
+        split={false}
+        className="work-ant-lines"
+        dataSource={lines}
+        renderItem={(line) => <List.Item className="work-ant-line">{line}</List.Item>}
+      />
     </div>
   );
 }
 
-export function WorkReportPage({ onToast }: { onToast: (msg: string) => void }) {
+function LoadingState({ text }: { text: string }) {
+  return <LogoLoading text={text} className="work-ant-state" />;
+}
+
+function EmptyState({ description }: { description: ReactNode }) {
+  return (
+    <Flex className="work-ant-state work-ant-empty" justify="center">
+      <Empty
+        image={Empty.PRESENTED_IMAGE_SIMPLE}
+        description={<Typography.Text type="secondary">{description}</Typography.Text>}
+      />
+    </Flex>
+  );
+}
+
+function WorkReportPageContent({ onToast }: { onToast: (msg: string) => void }) {
   const now = new Date();
   const [status, setStatus] = useState<CenterStatusData | null>(null);
   const [projects, setProjects] = useState<CenterProject[]>([]);
@@ -289,12 +330,18 @@ export function WorkReportPage({ onToast }: { onToast: (msg: string) => void }) 
 
   function renderReportMeta(r: CenterWorkReport) {
     return (
-      <div className="work-meta">
-        <span>{fmtDateTime(r.createTime)}</span>
-        {r.type === 'WEEK' && <span>{weekLabel(r.createTime)}</span>}
-        {projectName(r.businessId) && <span className="work-proj">{projectName(r.businessId)}</span>}
-        {r.userName && <span>{r.userName}</span>}
-      </div>
+      <Space size={8} wrap className="work-ant-meta">
+        <Typography.Text type="secondary" className="work-meta-text">{fmtDateTime(r.createTime)}</Typography.Text>
+        {r.type === 'WEEK' && (
+          <Typography.Text type="secondary" className="work-meta-text">{weekLabel(r.createTime)}</Typography.Text>
+        )}
+        {projectName(r.businessId) && (
+          <Tag color="blue" className="work-proj-tag">{projectName(r.businessId)}</Tag>
+        )}
+        {r.userName && (
+          <Typography.Text type="secondary" className="work-meta-text">{r.userName}</Typography.Text>
+        )}
+      </Space>
     );
   }
 
@@ -303,16 +350,24 @@ export function WorkReportPage({ onToast }: { onToast: (msg: string) => void }) 
     const next = splitLines(r.nextWorkContent);
     const issues = splitLines(r.issue);
     return (
-      <div key={r.id} className="work-card">
-        <div className="work-card-head">
-          <b>{fmtDate(r.createTime)} 日报</b>
-          {renderReportMeta(r)}
-        </div>
+      <Card
+        key={r.id}
+        size="small"
+        className="work-ant-card"
+        title={(
+          <Flex align="center" gap={8} wrap>
+            <Typography.Text strong className="work-card-title">{fmtDate(r.createTime)} 日报</Typography.Text>
+            {renderReportMeta(r)}
+          </Flex>
+        )}
+      >
         <LinesBlock title="已完成工作" lines={work} />
         <LinesBlock title="下一步计划" lines={next} />
         <LinesBlock title="遇到的问题" lines={issues} />
-        {!work.length && !next.length && !issues.length && <div className="sub">（内容为空）</div>}
-      </div>
+        {!work.length && !next.length && !issues.length && (
+          <Typography.Text type="secondary" className="work-meta-text">（内容为空）</Typography.Text>
+        )}
+      </Card>
     );
   }
 
@@ -328,26 +383,40 @@ export function WorkReportPage({ onToast }: { onToast: (msg: string) => void }) 
       ['年度总结', r.yearSummary],
       ['下年计划', r.nextYearPlan || r.yearPlan],
     ];
-    const hasExtras = extras.some(([, v]) => v.trim());
+    const filledExtras = extras.filter(([, v]) => v.trim());
     return (
-      <div key={r.id} className="work-card">
-        <div className="work-card-head">
-          <b>{weekLabel(r.createTime)} 周报</b>
-          {renderReportMeta(r)}
-        </div>
+      <Card
+        key={r.id}
+        size="small"
+        className="work-ant-card"
+        title={(
+          <Flex align="center" gap={8} wrap>
+            <Typography.Text strong className="work-card-title">{weekLabel(r.createTime)} 周报</Typography.Text>
+            {renderReportMeta(r)}
+          </Flex>
+        )}
+      >
         <LinesBlock title="本周工作内容" lines={work} />
         <LinesBlock title="下周工作计划" lines={next} />
         <LinesBlock title="遇到的问题" lines={issues} />
-        {!work.length && !next.length && !issues.length && <div className="sub">（内容为空）</div>}
-        {hasExtras && (
-          <details className="work-extra">
-            <summary>月度 / 季度 / 年度总结</summary>
-            {extras.filter(([, v]) => v.trim()).map(([label, v]) => (
-              <LinesBlock key={label} title={label} lines={splitLines(v)} />
-            ))}
-          </details>
+        {!work.length && !next.length && !issues.length && (
+          <Typography.Text type="secondary" className="work-meta-text">（内容为空）</Typography.Text>
         )}
-      </div>
+        {filledExtras.length > 0 && (
+          <Collapse
+            ghost
+            size="small"
+            className="work-ant-collapse"
+            items={[{
+              key: 'extra',
+              label: '月度 / 季度 / 年度总结',
+              children: filledExtras.map(([label, v]) => (
+                <LinesBlock key={label} title={label} lines={splitLines(v)} />
+              )),
+            }]}
+          />
+        )}
+      </Card>
     );
   }
 
@@ -356,220 +425,306 @@ export function WorkReportPage({ onToast }: { onToast: (msg: string) => void }) 
     const next = splitLines(r.nextWorkContent);
     const issues = splitLines(r.issue);
     return (
-      <div key={r.id} className="work-card work-auto-card">
-        <div className="work-card-head">
-          <b>{r.label} {PERIOD_NAME[r.type]}</b>
-          <span className="work-auto-tag">{r.ai ? 'AI 总结生成' : '规则汇总（AI 未启用）'}</span>
-          <div className="work-meta">
-            <span>任务 {r.taskCount} 个</span>
-            <span>完成 {r.completedCount}</span>
-            <span>进行中/待处理 {r.openCount}</span>
-          </div>
-        </div>
+      <Card
+        key={r.id}
+        size="small"
+        className="work-ant-card is-auto"
+        title={(
+          <Flex align="center" gap={8} wrap>
+            <Typography.Text strong className="work-card-title">{r.label} {PERIOD_NAME[r.type]}</Typography.Text>
+            <Tag color={r.ai ? 'blue' : 'default'} className="work-auto-tag">
+              {r.ai ? 'AI 总结生成' : '规则汇总（AI 未启用）'}
+            </Tag>
+            <Space size={8} wrap>
+              <Typography.Text type="secondary" className="work-meta-text">任务 {r.taskCount} 个</Typography.Text>
+              <Typography.Text type="secondary" className="work-meta-text">完成 {r.completedCount}</Typography.Text>
+              <Typography.Text type="secondary" className="work-meta-text">进行中/待处理 {r.openCount}</Typography.Text>
+            </Space>
+          </Flex>
+        )}
+      >
         <LinesBlock title="本期完成" lines={work} />
         <LinesBlock title="下一步 / 进行中" lines={next} />
         <LinesBlock title="问题与风险" lines={issues} />
-        {!work.length && !next.length && !issues.length && <div className="sub">所选范围内没有任务</div>}
-      </div>
+        {!work.length && !next.length && !issues.length && (
+          <Typography.Text type="secondary" className="work-meta-text">所选范围内没有任务</Typography.Text>
+        )}
+      </Card>
     );
-  }
-
-  function renderAutoOnly(period: Period) {
-    const list = period === 'DAY' ? autoReports.day
-      : period === 'WEEK' ? autoReports.week
-        : period === 'MONTH' ? autoReports.month
-          : autoReports.year;
-    if (autoLoading) return <div className="work-empty"><p>AI 正在总结工作内容…</p></div>;
-    return list.length
-      ? list.map(renderAutoCard)
-      : <div className="work-empty"><p>所选时间范围内没有任务，暂无 AI 生成的{PERIOD_NAME[period]}</p></div>;
   }
 
   function renderSummaryBlock(b: SummaryBlock, mode: 'MONTH' | 'YEAR') {
     const label = mode === 'MONTH' ? '月度总结' : '年度总结';
     const planLabel = mode === 'MONTH' ? '下月计划' : '下年计划';
     return (
-      <div key={b.key} className="work-card">
-        <div className="work-card-head">
-          <b>{b.title} {label}</b>
-          <div className="work-meta"><span>共 {b.count} 份日报/周报</span></div>
-        </div>
+      <Card
+        key={b.key}
+        size="small"
+        className="work-ant-card"
+        title={(
+          <Flex align="center" gap={8} wrap>
+            <Typography.Text strong className="work-card-title">{b.title} {label}</Typography.Text>
+            <Typography.Text type="secondary" className="work-meta-text">共 {b.count} 份日报/周报</Typography.Text>
+          </Flex>
+        )}
+      >
         {b.entries.length > 0 ? (
-          <div className="work-summaries">
+          <Flex vertical gap={10} className="work-summaries">
             {b.entries.map((e) => (
-              <div key={e.id} className="work-summary-item">
-                <div className="work-meta">
-                  <span>{e.project || '个人'}</span>
-                  {e.who && <span>{e.who}</span>}
-                  {e.time && <span>{fmtDate(e.time)}</span>}
-                </div>
+              <Card key={e.id} size="small" type="inner" className="work-summary-item">
+                <Space size={8} wrap className="work-ant-meta">
+                  <Typography.Text type="secondary" className="work-meta-text">{e.project || '个人'}</Typography.Text>
+                  {e.who && <Typography.Text type="secondary" className="work-meta-text">{e.who}</Typography.Text>}
+                  {e.time && <Typography.Text type="secondary" className="work-meta-text">{fmtDate(e.time)}</Typography.Text>}
+                </Space>
                 {e.summary && <LinesBlock title={label} lines={splitLines(e.summary)} />}
                 {e.plan && <LinesBlock title={planLabel} lines={splitLines(e.plan)} />}
-              </div>
+              </Card>
             ))}
-          </div>
+          </Flex>
         ) : (
-          <div className="sub" style={{ marginTop: 6 }}>
+          <Typography.Text type="secondary" className="work-meta-text">
             未填写{label}，以下根据本{mode === 'MONTH' ? '月' : '年'}日报/周报内容自动汇总：
-          </div>
+          </Typography.Text>
         )}
-        <details className="work-extra" open={b.entries.length === 0}>
-          <summary>工作内容明细汇总（{b.workLines.length} 条）</summary>
-          <LinesBlock title="工作内容" lines={b.workLines} />
-          <LinesBlock title={mode === 'MONTH' ? '下一步 / 下月计划' : '下一步 / 计划'} lines={b.nextLines} />
-          <LinesBlock title="遇到的问题" lines={b.issueLines} />
-        </details>
-      </div>
+        <Collapse
+          key={`${b.key}-${b.entries.length > 0 ? 'closed' : 'open'}`}
+          ghost
+          size="small"
+          className="work-ant-collapse"
+          defaultActiveKey={b.entries.length === 0 ? ['detail'] : []}
+          items={[{
+            key: 'detail',
+            label: `工作内容明细汇总（${b.workLines.length} 条）`,
+            children: (
+              <>
+                <LinesBlock title="工作内容" lines={b.workLines} />
+                <LinesBlock title={mode === 'MONTH' ? '下一步 / 下月计划' : '下一步 / 计划'} lines={b.nextLines} />
+                <LinesBlock title="遇到的问题" lines={b.issueLines} />
+              </>
+            ),
+          }]}
+        />
+      </Card>
+    );
+  }
+
+  function renderPeriodContent(loggedIn: boolean) {
+    if (period === 'DAY') {
+      const has = autoReports.day.length + (loggedIn ? dayReports.length : 0) > 0;
+      if (!has) {
+        return (
+          <EmptyState
+            description={loggedIn ? '该时间范围内没有日报，也没有可用于自动生成的任务。' : '所选时间范围内没有任务，暂无 AI 生成的日报'}
+          />
+        );
+      }
+      return (
+        <>
+          {autoReports.day.map(renderAutoCard)}
+          {loggedIn ? dayReports.map(renderDayCard) : null}
+        </>
+      );
+    }
+    if (period === 'WEEK') {
+      const has = autoReports.week.length + (loggedIn ? weekReports.length : 0) > 0;
+      if (!has) {
+        return (
+          <EmptyState
+            description={loggedIn ? '该时间范围内没有周报，也没有可用于自动生成的任务。' : '所选时间范围内没有任务，暂无 AI 生成的周报'}
+          />
+        );
+      }
+      return (
+        <>
+          {autoReports.week.map(renderAutoCard)}
+          {loggedIn ? weekReports.map(renderWeekCard) : null}
+        </>
+      );
+    }
+    if (period === 'MONTH') {
+      const has = autoReports.month.length + (loggedIn ? monthBlocks.length : 0) > 0;
+      if (!has) {
+        return (
+          <EmptyState
+            description={loggedIn ? '该时间范围内没有月报数据，也没有可用于自动生成的任务。' : '所选时间范围内没有任务，暂无 AI 生成的月报'}
+          />
+        );
+      }
+      return (
+        <>
+          {autoReports.month.map(renderAutoCard)}
+          {loggedIn ? monthBlocks.map((b) => renderSummaryBlock(b, 'MONTH')) : null}
+        </>
+      );
+    }
+    const has = autoReports.year.length + (loggedIn ? yearBlocks.length : 0) > 0;
+    if (!has) {
+      return (
+        <EmptyState
+          description={loggedIn ? '该时间范围内没有年报数据，也没有可用于自动生成的任务。' : '所选时间范围内没有任务，暂无 AI 生成的年报'}
+        />
+      );
+    }
+    return (
+      <>
+        {autoReports.year.map(renderAutoCard)}
+        {loggedIn ? yearBlocks.map((b) => renderSummaryBlock(b, 'YEAR')) : null}
+      </>
     );
   }
 
   if (initLoading) {
-    return <div className="page work-page"><div className="mt-empty">正在连接技术组件中心…</div></div>;
+    return (
+      <div className="page work-page work-antd-page">
+        <LoadingState text="正在连接技术组件中心…" />
+      </div>
+    );
   }
 
-  const notLogged = !status?.loggedIn;
+  const loggedIn = !!status?.loggedIn;
+  const notLogged = !loggedIn;
+  const busy = loading || autoLoading;
+
+  let content: ReactNode = null;
+  if (loggedIn && dimension === 'project' && projects.length === 0) {
+    content = (
+      <Flex className="work-ant-state work-ant-empty" justify="center">
+        <Empty
+          image={Empty.PRESENTED_IMAGE_SIMPLE}
+          description={(
+            <div className="work-ant-empty-copy">
+              <Typography.Title level={5}>没有可选项目</Typography.Title>
+              <Typography.Paragraph type="secondary">技术组件中心没有返回当前账号可见的项目。</Typography.Paragraph>
+            </div>
+          )}
+        />
+      </Flex>
+    );
+  } else if (autoLoading || (loggedIn && loading)) {
+    content = <LoadingState text={autoLoading ? 'AI 正在总结工作内容…' : '正在拉取…'} />;
+  } else if (!(loggedIn && error)) {
+    content = renderPeriodContent(loggedIn);
+  }
 
   return (
-    <div className="page work-page">
-      <div className="page-head work-head">
+    <div className="page work-page work-antd-page">
+      <Flex className="work-ant-head" align="center" justify="space-between" gap={16} wrap>
         <div>
-          <h2>工作内容</h2>
-          <p>
+          <Typography.Title level={4}>工作内容</Typography.Title>
+          <Typography.Paragraph type="secondary" className="work-ant-head-desc">
             AI 根据任务自动总结生成日报、周报、月报、年报素材，并从技术组件中心拉取个人和参与项目的已填写报告。
             {status?.loggedIn && status.user?.realName ? ` 当前中心用户：${status.user.realName}` : ''}
-          </p>
+          </Typography.Paragraph>
         </div>
-        <button className="btn" disabled={initLoading || loading || autoLoading} onClick={refresh}>刷新</button>
-      </div>
+        <Button
+          icon={<ReloadOutlined />}
+          loading={busy}
+          disabled={initLoading}
+          onClick={refresh}
+        >
+          刷新
+        </Button>
+      </Flex>
 
-      {notLogged ? (
-        <>
-          <div className="work-toolbar">
-            <div className="work-tool-row">
-              <span className="work-label">维度</span>
-              <div className="seg work-seg"><button className="on" type="button">个人（本地任务）</button></div>
-              <span className="work-label">时间</span>
-              <select className="input work-year" value={year} onChange={(e) => setYear(Number(e.target.value))}>
-                {years.map((y) => <option key={y} value={y}>{y} 年</option>)}
-              </select>
-              <select className="input work-month" value={month} onChange={(e) => setMonth(Number(e.target.value))}>
-                <option value={0}>全年</option>
-                {Array.from({ length: 12 }, (_, i) => i + 1).map((m) => (
-                  <option key={m} value={m}>{m} 月</option>
-                ))}
-              </select>
-            </div>
-            <div className="work-tool-row">
-              <div className="work-period-tabs">
-                {PERIOD_TABS.map(([key, label]) => (
-                  <button
-                    key={key}
-                    className={`work-period-tab ${period === key ? 'on' : ''}`}
-                    onClick={() => setPeriod(key)}
+      <Card size="small" className="work-toolbar-ant">
+        <Flex className="work-tool-row" align="center" gap={8} wrap>
+          <Typography.Text type="secondary" className="work-filter-label">维度</Typography.Text>
+          <Segmented
+            className="work-dimension-seg"
+            value={notLogged ? 'personal' : dimension}
+            options={notLogged
+              ? [{ label: '个人（本地任务）', value: 'personal' }]
+              : [{ label: '个人', value: 'personal' }, { label: '参与项目', value: 'project' }]}
+            onChange={(v) => {
+              if (!notLogged) setDimension(v as 'personal' | 'project');
+            }}
+          />
+          {loggedIn && dimension === 'project' && (
+            <Select<string>
+              className="work-project-select"
+              aria-label="参与项目"
+              value={projectId || undefined}
+              placeholder={projects.length ? '请选择项目' : '暂无可选项目'}
+              disabled={projects.length === 0}
+              options={projects.map((p) => ({ value: p.id, label: p.title }))}
+              onChange={(v) => setProjectId(v)}
+            />
+          )}
+          <Typography.Text type="secondary" className="work-filter-label">时间</Typography.Text>
+          <Select<number>
+            className="work-year-select"
+            aria-label="年份"
+            value={year}
+            options={years.map((y) => ({ value: y, label: `${y} 年` }))}
+            onChange={(v) => setYear(v)}
+          />
+          <Select<number>
+            className="work-month-select"
+            aria-label="月份"
+            value={month}
+            options={MONTH_OPTIONS}
+            onChange={(v) => setMonth(v)}
+          />
+        </Flex>
+        <Flex className="work-tool-row" align="center" gap={10} wrap>
+          <Tabs
+            className="work-period-tabs"
+            size="small"
+            activeKey={period}
+            onChange={(k) => setPeriod(k as Period)}
+            items={PERIOD_TABS.map(([key, label]) => ({
+              key,
+              label: (
+                <Space size={6}>
+                  <span>{label}</span>
+                  <Tag
+                    className="work-period-count"
+                    color={period === key ? 'processing' : 'default'}
                   >
-                    {label}
-                    <span>{counts[key]}</span>
-                  </button>
-                ))}
-              </div>
-              {autoLoading && <span className="sub" style={{ margin: 0 }}>AI 正在总结工作内容…</span>}
-            </div>
-          </div>
-          <div className="work-auto-notice">
-            未登录技术组件中心：当前展示 AI 根据本地任务自动总结的工作内容；登录后可同时查看中心日报/周报并切换到参与项目维度。
-            <button className="btn" onClick={() => void loadInit()}>重新检测登录</button>
-          </div>
-          {autoReports.aiError && (
-            <div className="work-error">AI 总结生成失败，已回退为规则汇总：{autoReports.aiError}</div>
-          )}
-          <div className="work-list">{renderAutoOnly(period)}</div>
-          {status?.error && <div className="work-error">{status.error}</div>}
-        </>
-      ) : (
-        <>
-          <div className="work-toolbar">
-            <div className="work-tool-row">
-              <span className="work-label">维度</span>
-              <div className="seg work-seg">
-                <button className={dimension === 'personal' ? 'on' : ''} onClick={() => setDimension('personal')}>个人</button>
-                <button className={dimension === 'project' ? 'on' : ''} onClick={() => setDimension('project')}>参与项目</button>
-              </div>
-              {dimension === 'project' && (
-                <select
-                  className="input work-project-select"
-                  value={projectId}
-                  onChange={(e) => setProjectId(e.target.value)}
-                >
-                  {projects.length === 0 && <option value="">暂无可选项目</option>}
-                  {projects.map((p) => <option key={p.id} value={p.id}>{p.title}</option>)}
-                </select>
-              )}
-              <span className="work-label">时间</span>
-              <select className="input work-year" value={year} onChange={(e) => setYear(Number(e.target.value))}>
-                {years.map((y) => <option key={y} value={y}>{y} 年</option>)}
-              </select>
-              <select className="input work-month" value={month} onChange={(e) => setMonth(Number(e.target.value))}>
-                <option value={0}>全年</option>
-                {Array.from({ length: 12 }, (_, i) => i + 1).map((m) => (
-                  <option key={m} value={m}>{m} 月</option>
-                ))}
-              </select>
-            </div>
-            <div className="work-tool-row">
-              <div className="work-period-tabs">
-                {PERIOD_TABS.map(([key, label]) => (
-                  <button
-                    key={key}
-                    className={`work-period-tab ${period === key ? 'on' : ''}`}
-                    onClick={() => setPeriod(key)}
-                  >
-                    {label}
-                    <span>{counts[key]}</span>
-                  </button>
-                ))}
-              </div>
-              {(loading || autoLoading) && <span className="sub" style={{ margin: 0 }}>{autoLoading ? 'AI 正在总结工作内容…' : '正在拉取…'}</span>}
-            </div>
-          </div>
+                    {counts[key]}
+                  </Tag>
+                </Space>
+              ),
+            }))}
+          />
+        </Flex>
+      </Card>
 
-          {error && <div className="work-error">{error}</div>}
-          {autoReports.aiError && (
-            <div className="work-error">AI 总结生成失败，已回退为规则汇总：{autoReports.aiError}</div>
-          )}
-
-          {dimension === 'project' && projects.length === 0 && (
-            <div className="work-empty">
-              <b>没有可选项目</b>
-              <p>技术组件中心没有返回当前账号可见的项目。</p>
-            </div>
-          )}
-
-          {!autoLoading && !loading && !error && !(dimension === 'project' && projects.length === 0) && (
-            <div className="work-list">
-              {period === 'DAY' && (
-                (dayReports.length + autoReports.day.length) > 0
-                  ? <>{autoReports.day.map(renderAutoCard)}{dayReports.map(renderDayCard)}</>
-                  : <div className="work-empty"><p>该时间范围内没有日报，也没有可用于自动生成的任务。</p></div>
-              )}
-              {period === 'WEEK' && (
-                (weekReports.length + autoReports.week.length) > 0
-                  ? <>{autoReports.week.map(renderAutoCard)}{weekReports.map(renderWeekCard)}</>
-                  : <div className="work-empty"><p>该时间范围内没有周报，也没有可用于自动生成的任务。</p></div>
-              )}
-              {period === 'MONTH' && (
-                (monthBlocks.length + autoReports.month.length) > 0
-                  ? <>{autoReports.month.map(renderAutoCard)}{monthBlocks.map((b) => renderSummaryBlock(b, 'MONTH'))}</>
-                  : <div className="work-empty"><p>该时间范围内没有月报数据，也没有可用于自动生成的任务。</p></div>
-              )}
-              {period === 'YEAR' && (
-                (yearBlocks.length + autoReports.year.length) > 0
-                  ? <>{autoReports.year.map(renderAutoCard)}{yearBlocks.map((b) => renderSummaryBlock(b, 'YEAR'))}</>
-                  : <div className="work-empty"><p>该时间范围内没有年报数据，也没有可用于自动生成的任务。</p></div>
-              )}
-            </div>
-          )}
-        </>
+      {notLogged && (
+        <Alert
+          className="work-alert-ant"
+          type="info"
+          showIcon
+          message="未登录技术组件中心"
+          description="当前展示 AI 根据本地任务自动总结的工作内容；登录后可同时查看中心日报/周报并切换到参与项目维度。"
+          action={<Button size="small" onClick={() => void loadInit()}>重新检测登录</Button>}
+        />
       )}
+
+      {loggedIn && error && <Alert className="work-alert-ant" type="error" showIcon message={error} />}
+      {status?.error && <Alert className="work-alert-ant" type="error" showIcon message={status.error} />}
+      {autoReports.aiError && (
+        <Alert
+          className="work-alert-ant"
+          type="warning"
+          showIcon
+          message="AI 总结生成失败，已回退为规则汇总"
+          description={autoReports.aiError}
+        />
+      )}
+
+      <Flex vertical gap={12} className="work-list-ant">
+        {content}
+      </Flex>
     </div>
+  );
+}
+
+export function WorkReportPage({ onToast }: { onToast: (msg: string) => void }) {
+  return (
+    <AntdThemeProvider>
+      <WorkReportPageContent onToast={onToast} />
+    </AntdThemeProvider>
   );
 }

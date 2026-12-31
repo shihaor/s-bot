@@ -95,6 +95,7 @@ interface Props {
   models: ModelInfo[];
   kbs: KbDataset[];
   userId?: string;
+  creatorName?: string;
   onOpen: (id: string) => void;
   onCreate: (input: AgentInput, opts?: { openChat?: boolean }) => Promise<boolean | void>;
   onImportPack: (base64: string) => Promise<{ ok: boolean; duplicate?: boolean; name?: string }>;
@@ -104,6 +105,8 @@ interface Props {
   onDuplicate: (agent: Agent) => Promise<void>;
   onConfirm: (opts: { title: string; message: string; danger?: boolean; onConfirm: () => void }) => void;
   onToast?: (msg: string) => void;
+  /** 发起分身对话：新建一个独立分身会话并跳转到消息列表 */
+  onClone?: (agentId: string) => void | Promise<void>;
 }
 
 function parseTags(text: string): string[] {
@@ -132,6 +135,7 @@ function AgentLibraryCard({
   onDelete,
   onDiagnose,
   onMemory,
+  onClone,
   onConfirm,
 }: {
   agent: Agent;
@@ -145,6 +149,7 @@ function AgentLibraryCard({
   onDelete: (id: string) => Promise<void> | void;
   onDiagnose: (agent: Agent) => void;
   onMemory: (agent: Agent) => void;
+  onClone: (agentId: string) => void | Promise<void>;
   onConfirm: Props['onConfirm'];
 }) {
   const [expanded, setExpanded] = useState(false);
@@ -247,6 +252,13 @@ function AgentLibraryCard({
         </div>
         <div className="agent-card-foot-btns">
           <Button
+            className="agent-memory-btn"
+            title="发起分身对话：新建一个独立会话并跳转到消息列表，可多次点击创建多个分身"
+            onClick={() => void onClone(a.id)}
+          >
+            🧬 分身
+          </Button>
+          <Button
             className="agent-memory-btn diag-btn"
             title="效能诊断与 AI 优化（基于任务 / 评审 / 反馈 / Token 数据）"
             onClick={() => onDiagnose(a)}
@@ -266,7 +278,7 @@ function AgentLibraryCard({
   );
 }
 
-export default function AgentsPage({ agents, models, kbs, userId, onOpen, onCreate, onImportPack, onCreateBatch, onUpdate, onDelete, onDuplicate, onConfirm, onToast }: Props) {
+export default function AgentsPage({ agents, models, kbs, userId, creatorName, onOpen, onCreate, onImportPack, onCreateBatch, onUpdate, onDelete, onDuplicate, onConfirm, onToast, onClone }: Props) {
   const [form, setForm] = useState<FormState | null>(null);
   const [manifestFor, setManifestFor] = useState<Agent | null>(null);
   const [usageFor, setUsageFor] = useState<Agent | null>(null);
@@ -391,7 +403,7 @@ export default function AgentsPage({ agents, models, kbs, userId, onOpen, onCrea
       subagents: a.subagents !== false,
       modelParams: { ...(a.modelParams ?? {}) },
       version: a.version ?? '1.0.0',
-      owner: a.owner ?? '',
+      owner: a.owner || (a.ownerId && a.ownerId === userId ? (creatorName ?? '') : ''),
       skills: a.skills,
       skillsText: a.skills.join('，'),
       systemPrompt: a.systemPrompt,
@@ -468,7 +480,6 @@ export default function AgentsPage({ agents, models, kbs, userId, onOpen, onCrea
       subagents: form.subagents !== false,
       modelParams: form.modelParams ?? {},
       version: (form.version ?? '1.0.0').trim() || '1.0.0',
-      owner: (form.owner ?? '').trim(),
       skills: form.skillsText.split(/[,，]/).map((s) => s.trim()).filter(Boolean),
       systemPrompt: form.systemPrompt.trim(),
       modelId: form.modelId,
@@ -595,7 +606,7 @@ export default function AgentsPage({ agents, models, kbs, userId, onOpen, onCrea
           <Button className="btn" disabled={importing} onClick={() => fileRef.current?.click()}>
             {importing ? '导入中…' : '导入智能体'}
           </Button>
-          <Button type="primary" className="btn primary" data-tour="agents-new" onClick={() => setForm({ ...EMPTY })}>+ 新建智能体</Button>
+          <Button type="primary" className="btn primary" data-tour="agents-new" onClick={() => setForm({ ...EMPTY, owner: creatorName ?? '' })}>+ 新建智能体</Button>
         </div>
       </div>
 
@@ -696,6 +707,7 @@ export default function AgentsPage({ agents, models, kbs, userId, onOpen, onCrea
               onDelete={onDelete}
               onDiagnose={setDiagnosisFor}
               onMemory={setMemoryFor}
+              onClone={onClone ?? (() => {})}
               onConfirm={onConfirm}
             />
           ))}
@@ -965,7 +977,7 @@ export default function AgentsPage({ agents, models, kbs, userId, onOpen, onCrea
               </div>
               <div className="two">
                 <label className="field"><span>版本号（形如 1.0.0）</span><Input className="input" value={form.version ?? '1.0.0'} onChange={(e) => setForm({ ...form, version: e.target.value })} placeholder="1.0.0" /></label>
-                <label className="field"><span>负责人</span><Input className="input" value={form.owner ?? ''} onChange={(e) => setForm({ ...form, owner: e.target.value })} placeholder="比如 张三" /></label>
+                <label className="field"><span>负责人（创建者，不可修改）</span><Input className="input" value={form.owner ?? ''} disabled placeholder="创建者" /></label>
               </div>
               <div className="field"><span>权限（保存后对后续回复生效）</span>
                 <div className="form-row"><div><div className="k">文件读写</div><div className="d">允许读取、搜索和修改工作区文件；关闭后执行引擎会拒绝对应的文件类工具调用</div></div><Switch size="small" checked={!!form.tools.read} onChange={(checked) => setForm({ ...form, tools: { ...form.tools, read: checked } })} /></div>

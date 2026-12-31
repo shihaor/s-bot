@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Agent } from '@sbot/shared';
-import { Button, Input } from 'antd';
+import { Alert, Button, Drawer, Empty, Input, Modal, Tag, Typography } from 'antd';
+import AntdThemeProvider from './AntdThemeProvider';
+import './agentAntd.css';
 import {
   fetchAgentManifest,
   rejectAgentVersion,
@@ -238,16 +240,32 @@ export function AgentManifestDialog({
   }
 
   return (
-    <div className="overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-      <div className="sheet manifest-sheet">
-        <div className="sheet-head">
-          <h3>结构化定义 · {agent.name} <span className="eff-tag">当前 v{agent.version ?? '1.0.0'}</span></h3>
-          <p>
-            System Prompt / 基础信息 / 能力（含技能版本）/ 约束 / 输入输出规范 / 评价标准。
-            保存生成完整配置快照版本（{configHash ? `当前指纹 ${configHash.slice(0, 10)}` : '自动计算配置指纹'}），可对比与回滚。
-          </p>
-        </div>
-
+    <AntdThemeProvider>
+      <Modal
+        open
+        centered
+        width={880}
+        className="manifest-modal-ant"
+        onCancel={onClose}
+        title={
+          <div className="sheet-head modal-sheet-head">
+            <Typography.Title level={4} className="sheet-title">
+              结构化定义 · {agent.name}{' '}
+              <Tag className="eff-tag">当前 v{agent.version ?? '1.0.0'}</Tag>
+            </Typography.Title>
+            <Typography.Paragraph type="secondary" className="sheet-desc">
+              System Prompt / 基础信息 / 能力（含技能版本）/ 约束 / 输入输出规范 / 评价标准。
+              保存生成完整配置快照版本（{configHash ? `当前指纹 ${configHash.slice(0, 10)}` : '自动计算配置指纹'}），可对比与回滚。
+            </Typography.Paragraph>
+          </div>
+        }
+        footer={(
+          <div className="sheet-foot manifest-foot">
+            <Typography.Text type="secondary" className="manifest-foot-hint">每次保存 / 编辑 / 回滚都会生成完整配置快照并记录发布审计；效能中心采纳 AI 优化后会自动写入系统提示词并发布新的补丁版本，可在此查看完整内容与历史版本。</Typography.Text>
+            <Button className="btn" onClick={onClose}>关闭</Button>
+          </div>
+        )}
+      >
         <div className="sheet-body manifest-body">
           <div className="manifest-toolbar">
             <Button className="btn" onClick={() => fileRef.current?.click()}>导入 YAML</Button>
@@ -256,10 +274,10 @@ export function AgentManifestDialog({
             <span className="spacer" />
             <Button className="btn" onClick={autoNote} title="根据和上一版的差异生成备注">自动生成备注</Button>
             <Input className="input manifest-note" value={note} onChange={(e) => setNote(e.target.value)} placeholder="这次改了什么（版本备注）" />
-            <Button type="primary" className="btn primary manifest-save" disabled={busy} onClick={() => void save()}>{busy ? '保存中…' : '保存并生成版本'}</Button>
+            <Button type="primary" className="btn primary manifest-save" disabled={busy} loading={busy} onClick={() => void save()}>{busy ? '保存中…' : '保存并生成版本'}</Button>
           </div>
 
-          {error && <div className="office-error">{error}</div>}
+          {error && <Alert type="error" showIcon message={error} className="agent-alert-ant" />}
 
           <Input.TextArea
             className="manifest-editor"
@@ -269,8 +287,14 @@ export function AgentManifestDialog({
           />
 
           <div className="manifest-versions">
-            <div className="manifest-versions-head">版本历史（完整配置快照 · 点一条看详情与 Diff）</div>
-            {versions.length === 0 && <div className="sub">还没有版本记录，保存一次就会生成。</div>}
+            <Typography.Text type="secondary" className="manifest-versions-head">版本历史（完整配置快照 · 点一条看详情与 Diff）</Typography.Text>
+            {versions.length === 0 && (
+              <Empty
+                image={Empty.PRESENTED_IMAGE_SIMPLE}
+                description="还没有版本记录，保存一次就会生成。"
+                className="manifest-empty-ant"
+              />
+            )}
             {versions.map((v) => {
               const st = v.status ?? 'released';
               const isCandidate = st === 'candidate' || st === 'draft';
@@ -282,10 +306,10 @@ export function AgentManifestDialog({
                   onClick={() => setPreview(v)}
                   title="点击查看该版本的完整定义 / Diff"
                 >
-                  <b>v{v.version}</b>
-                  <span className={`manifest-status ${st}`}>{VERSION_STATUS_LABEL[st] ?? st}</span>
-                  <span className="note">{v.note || '（无备注）'}</span>
-                  <span className="time">{new Date(v.createdAt).toLocaleString('zh-CN', { hour12: false })}</span>
+                  <Typography.Text strong className="manifest-version-no">v{v.version}</Typography.Text>
+                  <Tag className={`manifest-status ${st}`}>{VERSION_STATUS_LABEL[st] ?? st}</Tag>
+                  <Typography.Text type="secondary" className="note">{v.note || '（无备注）'}</Typography.Text>
+                  <Typography.Text type="secondary" className="time">{new Date(v.createdAt).toLocaleString('zh-CN', { hour12: false })}</Typography.Text>
                   {isCandidate ? (
                     <>
                       <Button type="primary"
@@ -312,7 +336,7 @@ export function AgentManifestDialog({
                       回滚
                     </Button>
                   ) : (
-                    <span className="manifest-version-tag">{st === 'released' ? '当前' : st === 'rejected' ? '已拒绝' : ''}</span>
+                    <Typography.Text type="secondary" className="manifest-version-tag">{st === 'released' ? '当前' : st === 'rejected' ? '已拒绝' : ''}</Typography.Text>
                   )}
                 </div>
               );
@@ -320,85 +344,102 @@ export function AgentManifestDialog({
           </div>
 
           <div className="manifest-releases">
-            <div className="manifest-versions-head">发布 / 回滚记录</div>
-            {releases.length === 0 && <div className="sub">暂无发布或回滚记录。</div>}
+            <Typography.Text type="secondary" className="manifest-versions-head">发布 / 回滚记录</Typography.Text>
+            {releases.length === 0 && (
+              <Empty
+                image={Empty.PRESENTED_IMAGE_SIMPLE}
+                description="暂无发布或回滚记录。"
+                className="manifest-empty-ant"
+              />
+            )}
             {releases.slice(0, 12).map((r) => {
               const ver = versions.find((v) => v.id === r.versionId);
               return (
                 <div key={r.id} className="manifest-release-row">
-                  <span className={`manifest-release-action ${r.action}`}>{RELEASE_ACTION_LABEL[r.action] ?? r.action}</span>
-                  <b>v{ver?.version ?? r.versionId.slice(0, 8)}</b>
-                  <span className="note">{r.reason || '—'}</span>
-                  <span className="time">
+                  <Tag className={`manifest-release-action ${r.action}`}>{RELEASE_ACTION_LABEL[r.action] ?? r.action}</Tag>
+                  <Typography.Text strong className="manifest-version-no">v{ver?.version ?? r.versionId.slice(0, 8)}</Typography.Text>
+                  <Typography.Text type="secondary" className="note">{r.reason || '—'}</Typography.Text>
+                  <Typography.Text type="secondary" className="time">
                     {r.actor ? `${r.actor} · ` : ''}{new Date(r.createdAt).toLocaleString('zh-CN', { hour12: false })}
-                  </span>
+                  </Typography.Text>
                 </div>
               );
             })}
           </div>
         </div>
+      </Modal>
 
-        <div className="sheet-foot manifest-foot">
-          <span className="manifest-foot-hint">每次保存 / 编辑 / 回滚都会生成完整配置快照并记录发布审计；效能中心采纳 AI 优化后会自动写入系统提示词并发布新的补丁版本，可在此查看完整内容与历史版本。</span>
-          <Button className="btn" onClick={onClose}>关闭</Button>
-        </div>
-      </div>
-
-      {preview && (
-        <aside className="manifest-drawer" onClick={(e) => e.stopPropagation()}>
+      <Drawer
+        open={!!preview}
+        onClose={() => setPreview(null)}
+        placement="right"
+        size="min(540px, 94vw)"
+        closable={false}
+        rootClassName="manifest-version-drawer-ant"
+        styles={{
+          root: { zIndex: 1100 },
+          header: { padding: 0, borderBottom: '1px solid var(--border-soft)' },
+          body: { padding: 0, display: 'flex', flexDirection: 'column', overflow: 'hidden' },
+        }}
+        title={preview ? (
           <div className="manifest-drawer-head">
             <div>
-              <h3>
+              <Typography.Title level={4} className="manifest-drawer-title">
                 版本 v{preview.version}
-                <span className={`manifest-status ${preview.status ?? 'released'}`}>{VERSION_STATUS_LABEL[preview.status ?? 'released'] ?? preview.status}</span>
-              </h3>
-              <p>
+                <Tag className={`manifest-status ${preview.status ?? 'released'}`}>{VERSION_STATUS_LABEL[preview.status ?? 'released'] ?? preview.status}</Tag>
+              </Typography.Title>
+              <Typography.Paragraph type="secondary" className="manifest-drawer-desc">
                 {preview.note || '（无备注）'} · {new Date(preview.createdAt).toLocaleString('zh-CN', { hour12: false })}
                 {preview.author ? ` · ${preview.author}` : ''}
                 {preview.source ? ` · 来源 ${preview.source}` : ''}
                 {preview.configHash ? ` · 指纹 ${preview.configHash.slice(0, 10)}` : ''}
-              </p>
+              </Typography.Paragraph>
             </div>
-            <Button className="icon-btn" title="收起" onClick={() => setPreview(null)}>×</Button>
+            <Button className="icon-btn" type="text" title="收起" onClick={() => setPreview(null)}>×</Button>
           </div>
-          <div className="manifest-drawer-actions">
-            <Button
-              className="btn"
-              onClick={() => {
-                setYaml(preview.yaml ?? '');
-                onToast('已载入编辑器，检查后点「保存并生成版本」');
-              }}
-            >
-              载入编辑器
-            </Button>
-            <Button type="primary" className={`btn ${diffMode ? 'primary' : ''}`} onClick={() => setDiffMode((v) => !v)}>
-              {diffMode ? '查看完整 YAML' : '与当前对比'}
-            </Button>
-            {(preview.status === 'candidate' || preview.status === 'draft') && (
-              <>
-                <Button type="primary" className="btn primary" disabled={busy} onClick={() => void release(preview)}>发布此候选</Button>
-                <Button className="btn" disabled={busy} onClick={() => void reject(preview)}>拒绝</Button>
-              </>
-            )}
-            {preview.status !== 'released' && preview.status !== 'candidate' && preview.status !== 'draft' && preview.status !== 'rejected' && (
-              <Button type="primary" className="btn primary" disabled={busy} onClick={() => void rollback(preview)}>回滚到此版本</Button>
-            )}
-          </div>
-          {diffMode ? (
-            <div className="manifest-drawer-body manifest-diff">
-              <div className="manifest-diff-hint">左侧红 `-` 为版本 v{preview.version}，右侧绿 `+` 为当前编辑器内容</div>
-              {previewDiff.map((line, idx) => (
-                <div key={idx} className={`mdiff-line ${line.type === '+' ? 'add' : line.type === '-' ? 'del' : 'eq'}`}>
-                  <span className="mdiff-sign">{line.type === ' ' ? ' ' : line.type}</span>
-                  <span className="mdiff-text">{line.text || ' '}</span>
-                </div>
-              ))}
+        ) : null}
+      >
+        {preview && (
+          <>
+            <div className="manifest-drawer-actions">
+              <Button
+                className="btn"
+                onClick={() => {
+                  setYaml(preview.yaml ?? '');
+                  onToast('已载入编辑器，检查后点「保存并生成版本」');
+                }}
+              >
+                载入编辑器
+              </Button>
+              <Button type="primary" className={`btn ${diffMode ? 'primary' : ''}`} onClick={() => setDiffMode((v) => !v)}>
+                {diffMode ? '查看完整 YAML' : '与当前对比'}
+              </Button>
+              {(preview.status === 'candidate' || preview.status === 'draft') && (
+                <>
+                  <Button type="primary" className="btn primary" disabled={busy} onClick={() => void release(preview)}>发布此候选</Button>
+                  <Button className="btn" disabled={busy} onClick={() => void reject(preview)}>拒绝</Button>
+                </>
+              )}
+              {preview.status !== 'released' && preview.status !== 'candidate' && preview.status !== 'draft' && preview.status !== 'rejected' && (
+                <Button type="primary" className="btn primary" disabled={busy} onClick={() => void rollback(preview)}>回滚到此版本</Button>
+              )}
             </div>
-          ) : (
-            <pre className="manifest-drawer-body">{preview.yaml ?? JSON.stringify(preview.manifest, null, 2)}</pre>
-          )}
-        </aside>
-      )}
-    </div>
+            {diffMode ? (
+              <div className="manifest-drawer-body manifest-diff">
+                <div className="manifest-diff-hint">左侧红 `-` 为版本 v{preview.version}，右侧绿 `+` 为当前编辑器内容</div>
+                {previewDiff.map((line, idx) => (
+                  <div key={idx} className={`mdiff-line ${line.type === '+' ? 'add' : line.type === '-' ? 'del' : 'eq'}`}>
+                    <span className="mdiff-sign">{line.type === ' ' ? ' ' : line.type}</span>
+                    <span className="mdiff-text">{line.text || ' '}</span>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <pre className="manifest-drawer-body">{preview.yaml ?? JSON.stringify(preview.manifest, null, 2)}</pre>
+            )}
+          </>
+        )}
+      </Drawer>
+    </AntdThemeProvider>
   );
 }

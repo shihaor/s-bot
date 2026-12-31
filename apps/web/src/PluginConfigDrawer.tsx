@@ -1,4 +1,28 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import {
+  Alert,
+  Button,
+  Drawer,
+  Flex,
+  Form,
+  Input,
+  InputNumber,
+  Select,
+  Space,
+  Switch,
+  Tag,
+  Tooltip,
+  Typography,
+} from 'antd';
+import {
+  CheckCircleOutlined,
+  CloudUploadOutlined,
+  DeleteOutlined,
+  ExperimentOutlined,
+  LinkOutlined,
+  PoweroffOutlined,
+  SaveOutlined,
+} from '@ant-design/icons';
 import {
   savePluginConfig,
   sharePluginToCenter,
@@ -29,12 +53,24 @@ function buildForm(plugin: PluginSummary): Record<string, FormValue> {
   return values;
 }
 
+function drawerStatus(plugin: PluginSummary): { text: string; color: string } {
+  if (!plugin.enabled) {
+    return plugin.configured ? { text: '已停用', color: 'default' } : { text: '待配置', color: 'warning' };
+  }
+  return plugin.configured ? { text: '已启用', color: 'success' } : { text: '待补全配置', color: 'warning' };
+}
+
 /** 插件配置抽屉：在插件面板点击本地插件卡片/配置按钮后从右侧滑出，动态渲染 plugin.json 配置项 */
 export function PluginConfigDrawer({ plugin, onClose, onUpdated, onRemoved, onToast, onConfirm }: Props) {
   const [form, setForm] = useState<Record<string, FormValue>>({});
   const [busy, setBusy] = useState('');
   const [testMsg, setTestMsg] = useState('');
   const [shareMsg, setShareMsg] = useState('');
+
+  // 关闭动画期间保留上一次的插件信息，避免抽屉内容瞬间变空
+  const lastPluginRef = useRef<PluginSummary | null>(null);
+  if (plugin) lastPluginRef.current = plugin;
+  const view = plugin ?? lastPluginRef.current;
 
   useEffect(() => {
     if (plugin) {
@@ -44,11 +80,7 @@ export function PluginConfigDrawer({ plugin, onClose, onUpdated, onRemoved, onTo
     }
   }, [plugin?.id, plugin?.updatedAt]);
 
-  if (!plugin) return null;
-
-  const status = !plugin.enabled
-    ? (plugin.configured ? { text: '已停用', cls: 'off' } : { text: '待配置', cls: 'warn' })
-    : (plugin.configured ? { text: '已启用', cls: 'on' } : { text: '待补全配置', cls: 'warn' });
+  const status = view ? drawerStatus(view) : null;
 
   function setValue(key: string, value: FormValue) {
     setForm((prev) => ({ ...prev, [key]: value }));
@@ -56,7 +88,7 @@ export function PluginConfigDrawer({ plugin, onClose, onUpdated, onRemoved, onTo
 
   async function save(enable?: boolean) {
     if (!plugin || busy) return;
-    setBusy(enable === false ? 'disable' : 'save');
+    setBusy(enable === false ? 'disable' : enable === true ? 'enable' : 'save');
     try {
       const next = await savePluginConfig(plugin.id, {
         values: form,
@@ -137,139 +169,259 @@ export function PluginConfigDrawer({ plugin, onClose, onUpdated, onRemoved, onTo
     });
   }
 
-  function renderField(f: PluginConfigField) {
-    if (!plugin) return null;
+  function renderField(f: PluginConfigField, p: PluginSummary) {
     const val = form[f.key] ?? (f.secret ? '' : f.type === 'switch' ? false : String(f.default ?? ''));
+    const extra = f.help ? (
+      <Typography.Text type="secondary" className="plugin-field-help">{f.help}</Typography.Text>
+    ) : undefined;
+
     if (f.type === 'switch') {
       return (
-        <div className="field plugin-field-switch" key={f.key}>
-          <label className="plugin-toggle">
-            <span className={`sw ${val === true ? 'on' : ''}`} onClick={() => setValue(f.key, val !== true)} />
-            <span>{f.label}</span>
-            {f.required && <em className="plugin-required">*</em>}
-          </label>
-          {f.help && <p className="sub plugin-field-help">{f.help}</p>}
-        </div>
+        <Form.Item
+          key={f.key}
+          className="plugin-field-switch"
+          label={f.label}
+          required={!!f.required}
+          extra={extra}
+        >
+          <Switch checked={val === true} onChange={(checked) => setValue(f.key, checked)} />
+        </Form.Item>
       );
     }
     if (f.type === 'select') {
       return (
-        <div className="field" key={f.key}>
-          <span>{f.label}{f.required && <em className="plugin-required"> *</em>}</span>
-          <select className="input" value={String(val)} onChange={(e) => setValue(f.key, e.target.value)}>
-            {(f.options ?? []).map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
-          </select>
-          {f.help && <p className="sub plugin-field-help">{f.help}</p>}
-        </div>
+        <Form.Item key={f.key} label={f.label} required={!!f.required} extra={extra}>
+          <Select
+            value={String(val)}
+            options={(f.options ?? []).map((o) => ({ label: o.label, value: o.value }))}
+            onChange={(v) => setValue(f.key, v)}
+            placeholder={f.placeholder || '请选择'}
+            showSearch
+            optionFilterProp="label"
+          />
+        </Form.Item>
       );
     }
     if (f.type === 'textarea') {
       return (
-        <div className="field" key={f.key}>
-          <span>{f.label}{f.required && <em className="plugin-required"> *</em>}</span>
-          <textarea
-            className="input"
-            rows={3}
+        <Form.Item key={f.key} label={f.label} required={!!f.required} extra={extra}>
+          <Input.TextArea
+            autoSize={{ minRows: 3, maxRows: 8 }}
             value={String(val)}
             onChange={(e) => setValue(f.key, e.target.value)}
             placeholder={f.placeholder || ''}
           />
-          {f.help && <p className="sub plugin-field-help">{f.help}</p>}
-        </div>
+        </Form.Item>
       );
     }
+    if (f.type === 'number') {
+      return (
+        <Form.Item key={f.key} label={f.label} required={!!f.required} extra={extra}>
+          <InputNumber
+            style={{ width: '100%' }}
+            stringMode
+            value={String(val) === '' ? null : String(val)}
+            onChange={(v) => setValue(f.key, v == null ? '' : String(v))}
+            placeholder={f.placeholder || ''}
+          />
+        </Form.Item>
+      );
+    }
+
     const isSecret = f.secret === true || f.type === 'password';
+    const secretSaved = isSecret && p.secretsSet[f.key];
+    const fieldExtra = (secretSaved || f.help) ? (
+      <>
+        {secretSaved && (
+          <Typography.Text type="secondary" className="plugin-field-help">
+            密钥已加密保存，界面不会回显；留空表示不修改。
+          </Typography.Text>
+        )}
+        {f.help && (
+          <Typography.Text type="secondary" className="plugin-field-help">{f.help}</Typography.Text>
+        )}
+      </>
+    ) : undefined;
+
     return (
-      <div className="field" key={f.key}>
-        <span>{f.label}{f.required && <em className="plugin-required"> *</em>}</span>
-        <input
-          className="input"
-          type={isSecret ? 'password' : f.type === 'number' ? 'number' : 'text'}
-          value={String(val)}
-          onChange={(e) => setValue(f.key, e.target.value)}
-          placeholder={isSecret && plugin.secretsSet[f.key] ? '已设置（不回显，留空保持不变）' : (f.placeholder || '')}
-          autoComplete={isSecret ? 'new-password' : 'off'}
-        />
-        {isSecret && plugin.secretsSet[f.key] && <p className="sub plugin-field-help">密钥已加密保存，界面不会回显；留空表示不修改。</p>}
-        {f.help && <p className="sub plugin-field-help">{f.help}</p>}
-      </div>
+      <Form.Item key={f.key} label={f.label} required={!!f.required} extra={fieldExtra}>
+        {isSecret ? (
+          <Input.Password
+            value={String(val)}
+            onChange={(e) => setValue(f.key, e.target.value)}
+            placeholder={secretSaved ? '已设置（不回显，留空保持不变）' : (f.placeholder || '')}
+            autoComplete="new-password"
+          />
+        ) : (
+          <Input
+            type={f.type === 'url' ? 'url' : 'text'}
+            value={String(val)}
+            onChange={(e) => setValue(f.key, e.target.value)}
+            placeholder={f.placeholder || ''}
+            autoComplete="off"
+            prefix={f.type === 'url' ? <LinkOutlined /> : undefined}
+          />
+        )}
+      </Form.Item>
     );
   }
 
   return (
-    <div className="overlay plugin-drawer-mask" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-      <div className="plugin-drawer">
-        <div className="plugin-drawer-head">
-          <div className="plugin-title">
-            <span className="plugin-icon">{plugin.icon || '🧩'}</span>
-            <div>
-              <div className="plugin-name-row">
-                <b>{plugin.name}</b>
-                <span className="plugin-version">v{plugin.version}</span>
-                <span className={`plugin-status ${status.cls}`}>{status.text}</span>
-              </div>
-              <div className="plugin-desc">{plugin.description || '（插件没有填写描述）'}</div>
-              <div className="plugin-tags">
-                {plugin.builtin && <i>默认插件</i>}
-                {plugin.author && <i>作者 {plugin.author}</i>}
-                {plugin.agents.length > 0 && <i>智能体 {plugin.agents.length}</i>}
-                {plugin.skills.length > 0 && <i>技能 {plugin.skills.length}</i>}
-                {plugin.mcpServers.length > 0 && <i>MCP {plugin.mcpServers.length}</i>}
-              </div>
+    <Drawer
+      open={!!plugin}
+      onClose={onClose}
+      width="min(520px, 96vw)"
+      classNames={{ root: 'plugin-drawer-ant' }}
+      styles={{
+        root: { top: 'var(--titlebar-h)' },
+        header: { padding: '14px 18px', borderBottom: '1px solid var(--border-soft)' },
+        body: { padding: '14px 18px', display: 'flex', flexDirection: 'column', gap: 12 },
+        footer: { padding: '12px 16px', borderTop: '1px solid var(--border-soft)', background: 'var(--bg-soft)' },
+      }}
+      title={view ? (
+        <div className="plugin-title">
+          <span className="plugin-icon">{view.icon || '🧩'}</span>
+          <div className="plugin-drawer-title-main">
+            <div className="plugin-name-row">
+              <Typography.Text strong className="plugin-drawer-name">{view.name}</Typography.Text>
+              <Tag className="plugin-mini-tag">v{view.version}</Tag>
+              {status && <Tag color={status.color} className="plugin-status-tag">{status.text}</Tag>}
             </div>
+            <Typography.Paragraph type="secondary" className="plugin-desc" ellipsis={{ rows: 2 }}>
+              {view.description || '（插件没有填写描述）'}
+            </Typography.Paragraph>
+            <Flex className="plugin-tags" gap={4} wrap>
+              {view.builtin && <Tag className="plugin-mini-tag">默认插件</Tag>}
+              {view.author && <Tag className="plugin-mini-tag">作者 {view.author}</Tag>}
+              {view.agents.length > 0 && <Tag className="plugin-mini-tag">智能体 {view.agents.length}</Tag>}
+              {view.skills.length > 0 && <Tag className="plugin-mini-tag">技能 {view.skills.length}</Tag>}
+              {view.mcpServers.length > 0 && <Tag className="plugin-mini-tag">MCP {view.mcpServers.length}</Tag>}
+            </Flex>
           </div>
-          <button className="plugin-drawer-close" onClick={onClose} title="关闭" aria-label="关闭">✕</button>
         </div>
-
-        <div className="plugin-drawer-body">
-          {plugin.agents.length > 0 && (
-            <div className="plugin-agents">
-              <span className="sub">自带智能体：</span>
-              {plugin.agents.map((a) => (
-                <span key={a.id} className="plugin-agent-chip" title={a.description || a.role}>
-                  {a.name}<em>{a.role}</em>
-                </span>
-              ))}
-            </div>
-          )}
-
-          {plugin.fields.length > 0 ? (
-            <div className="plugin-form plugin-drawer-form">
-              {plugin.fields.map((f) => renderField(f))}
-            </div>
-          ) : (
-            <p className="sub plugin-no-config">该插件没有需要填写的配置项，点击「保存并启用」即可生效。</p>
-          )}
-
-          {!plugin.configured && (
-            <p className="plugin-missing">待填写必填配置：{plugin.missingFields.join('、')}</p>
-          )}
-          {shareMsg && <p className={`plugin-test ${shareMsg.startsWith('已共享') ? 'ok' : 'bad'}`}>{shareMsg}</p>}
-          {testMsg && <p className={`plugin-test ${testMsg.startsWith('检测通过') ? 'ok' : 'bad'}`}>{testMsg}</p>}
-
-          <p className="sub plugin-drawer-foot-note">
-            安装于 {new Date(plugin.installedAt).toLocaleString('zh-CN')} · 更新于 {new Date(plugin.updatedAt).toLocaleString('zh-CN')}
-          </p>
-        </div>
-
-        <div className="plugin-drawer-foot">
-          <div className="plugin-drawer-foot-actions">
-            <button className="btn" disabled={!!busy} onClick={runTest}>{busy === 'test' ? '检测中…' : '测试'}</button>
-            <button className="btn" disabled={!!busy} onClick={share}>{busy === 'share' ? '共享中…' : '共享到中心'}</button>
-            {!plugin.builtin && (
-              <button className="btn danger" disabled={!!busy} onClick={remove}>{busy === 'remove' ? '卸载中…' : '卸载'}</button>
+      ) : null}
+      extra={view ? (
+        <Tooltip title="共享插件到技术组件中心">
+          <Button
+            className="plugin-share-btn"
+            icon={<CloudUploadOutlined />}
+            loading={busy === 'share'}
+            disabled={!!busy && busy !== 'share'}
+            onClick={() => void share()}
+          >
+            {busy === 'share' ? '共享中…' : '共享到中心'}
+          </Button>
+        </Tooltip>
+      ) : null}
+      footer={view ? (
+        <Flex className="plugin-drawer-foot" justify="space-between" align="center" gap={8} wrap="nowrap">
+          <Space size={6} wrap={false} className="plugin-drawer-foot-actions">
+            <Button
+              icon={<ExperimentOutlined />}
+              loading={busy === 'test'}
+              disabled={!!busy && busy !== 'test'}
+              onClick={() => void runTest()}
+            >
+              {busy === 'test' ? '检测中…' : '测试'}
+            </Button>
+            {!view.builtin && (
+              <Button
+                danger
+                icon={<DeleteOutlined />}
+                loading={busy === 'remove'}
+                disabled={!!busy && busy !== 'remove'}
+                onClick={remove}
+              >
+                {busy === 'remove' ? '卸载中…' : '卸载'}
+              </Button>
             )}
-          </div>
-          <div className="plugin-drawer-foot-actions main">
-            <button className="btn" disabled={!!busy} onClick={() => void save()}>{busy === 'save' ? '保存中…' : '保存配置'}</button>
-            {plugin.enabled ? (
-              <button className="btn" disabled={!!busy} onClick={() => void save(false)}>{busy === 'disable' ? '处理中…' : '停用'}</button>
+          </Space>
+          <Space size={6} wrap={false} className="plugin-drawer-foot-actions main">
+            <Button
+              icon={<SaveOutlined />}
+              loading={busy === 'save'}
+              disabled={!!busy && busy !== 'save'}
+              onClick={() => void save()}
+            >
+              {busy === 'save' ? '保存中…' : '保存配置'}
+            </Button>
+            {view.enabled ? (
+              <Button
+                icon={<PoweroffOutlined />}
+                loading={busy === 'disable'}
+                disabled={!!busy && busy !== 'disable'}
+                onClick={() => void save(false)}
+              >
+                {busy === 'disable' ? '处理中…' : '停用'}
+              </Button>
             ) : (
-              <button className="btn primary" disabled={!!busy} onClick={() => void save(true)}>保存并启用</button>
+              <Button
+                type="primary"
+                icon={<CheckCircleOutlined />}
+                loading={busy === 'enable'}
+                disabled={!!busy && busy !== 'enable'}
+                onClick={() => void save(true)}
+              >
+                保存并启用
+              </Button>
             )}
-          </div>
-        </div>
-      </div>
-    </div>
+          </Space>
+        </Flex>
+      ) : null}
+    >
+      {view && (
+        <>
+          {view.agents.length > 0 && (
+            <div className="plugin-agents">
+              <Typography.Text type="secondary">自带智能体：</Typography.Text>
+              <Flex wrap gap={6} className="plugin-agent-list">
+                {view.agents.map((a) => (
+                  <Tooltip key={a.id} title={a.description || a.role}>
+                    <Tag className="plugin-agent-tag">
+                      {a.name}
+                      <Typography.Text type="secondary" className="plugin-agent-role">{a.role}</Typography.Text>
+                    </Tag>
+                  </Tooltip>
+                ))}
+              </Flex>
+            </div>
+          )}
+
+          {view.fields.length > 0 ? (
+            <Form layout="vertical" className="plugin-form-ant" requiredMark>
+              {view.fields.map((f) => renderField(f, view))}
+            </Form>
+          ) : (
+            <Alert type="info" showIcon message="该插件没有需要填写的配置项，点击「保存并启用」即可生效。" />
+          )}
+
+          {!view.configured && view.missingFields.length > 0 && (
+            <Alert type="warning" showIcon message={`待填写必填配置：${view.missingFields.join('、')}`} />
+          )}
+          {shareMsg && (
+            <Alert
+              type={shareMsg.startsWith('已共享') ? 'success' : 'error'}
+              showIcon
+              message={shareMsg}
+              closable
+              onClose={() => setShareMsg('')}
+            />
+          )}
+          {testMsg && (
+            <Alert
+              type={testMsg === '检测中…' ? 'info' : testMsg.startsWith('检测通过') ? 'success' : 'error'}
+              showIcon
+              message={testMsg}
+              closable={testMsg !== '检测中…'}
+              onClose={() => setTestMsg('')}
+            />
+          )}
+
+          <Typography.Text type="secondary" className="plugin-drawer-foot-note">
+            安装于 {new Date(view.installedAt).toLocaleString('zh-CN')} · 更新于 {new Date(view.updatedAt).toLocaleString('zh-CN')}
+          </Typography.Text>
+        </>
+      )}
+    </Drawer>
   );
 }

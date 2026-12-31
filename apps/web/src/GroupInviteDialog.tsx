@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { Alert, Button, Input, Modal, Select, Spin, Typography } from 'antd';
 import type { Conversation } from '@sbot/shared';
 import {
   createP2PInviteLink,
@@ -9,6 +10,8 @@ import {
   type MattermostChannel,
   type MattermostMeta,
 } from './api';
+import AntdThemeProvider from './AntdThemeProvider';
+import './dialog-antd.css';
 
 function fmtExpire(ts?: number | null): string {
   if (!ts) return '';
@@ -18,6 +21,22 @@ function fmtExpire(ts?: number | null): string {
 }
 
 export function GroupInviteDialog({
+  conversation,
+  onClose,
+  onToast,
+}: {
+  conversation: Conversation;
+  onClose: () => void;
+  onToast: (msg: string) => void;
+}) {
+  return (
+    <AntdThemeProvider>
+      <GroupInviteDialogContent conversation={conversation} onClose={onClose} onToast={onToast} />
+    </AntdThemeProvider>
+  );
+}
+
+function GroupInviteDialogContent({
   conversation,
   onClose,
   onToast,
@@ -125,116 +144,145 @@ export function GroupInviteDialog({
     }
   }
 
+  const channelOptions = Object.entries(grouped).map(([team, list]) => ({
+    label: team,
+    options: list.map((c) => ({
+      value: c.id,
+      label: `#${c.displayName}${c.type === 'P' ? '（私有）' : ''}`,
+    })),
+  }));
+
   return (
-    <div className="overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-      <div className="sheet group-invite-sheet">
-        <div className="sheet-head">
-          <h3>邀请到 Mattermost</h3>
-          <p>
+    <Modal
+      open
+      centered
+      width={600}
+      onCancel={onClose}
+      title={(
+        <div>
+          <Typography.Title level={5} className="sbot-dialog-title">邀请到 Mattermost</Typography.Title>
+          <Typography.Text type="secondary" className="sbot-dialog-desc">
             把「{conversation.title}」的群邀请卡片发送到 Mattermost 频道；频道里的同事点击链接即可唤起 S-BOT，确认后加入这个群聊。
-          </p>
+          </Typography.Text>
         </div>
-        <div className="sheet-body">
-          <div className="colleague-note">
-            只有群主能发送邀请；链接 7 天内有效，频道内成员均可点击加入。接收方需要安装并启动新版 S-BOT，并与你网络互通。
-          </div>
-
-          {status?.mock && (
-            <div className="colleague-note">
-              当前使用服务端模拟 Mattermost：邀请会记录在模拟频道里，不会真的发到 Mattermost。
-            </div>
-          )}
-          {status && !status.mock && !status.configured && (
-            <div className="colleague-note warn">
-              还没配置 Mattermost。请先在设置里完成 Mattermost 单点登录或配置 Token，才能发送频道邀请。
-            </div>
-          )}
-          {status?.configured && !status.ok && (
-            <div className="colleague-note warn">Mattermost 连接失败：{status.error ?? '请检查配置'}</div>
-          )}
-
-          {loading ? (
-            <div className="sub">正在读取 Mattermost 频道…</div>
-          ) : channels.length === 0 ? (
-            <div className="colleague-note warn">
-              没有可用频道。请确认 Mattermost 已连接，并且当前账号已加入要发送邀请的频道，然后再打开此窗口。
-            </div>
-          ) : (
-            <label className="field">
-              <span>发送到频道</span>
-              <select className="input" value={channelId} onChange={(e) => { setChannelId(e.target.value); setSent(null); setError(''); }}>
-                {Object.entries(grouped).map(([team, list]) => (
-                  <optgroup key={team} label={team}>
-                    {list.map((c) => (
-                      <option key={c.id} value={c.id}>
-                        #{c.displayName}{c.type === 'P' ? '（私有）' : ''}
-                      </option>
-                    ))}
-                  </optgroup>
-                ))}
-              </select>
-            </label>
-          )}
-
-          <label className="field">
-            <span>邀请附言（可选）</span>
-            <textarea
-              className="input"
-              rows={3}
-              value={message}
-              onChange={(e) => { setMessage(e.target.value); setSent(null); }}
-              placeholder={`例如：来 S-BOT 一起讨论「${conversation.title}」。不填会自动生成标准邀请卡片。`}
-            />
-          </label>
-
-          {channel?.url && (
-            <p className="sub" style={{ margin: 0 }}>
-              将发送到 <b>{channel.teamName} / #{channel.name}</b>
-            </p>
-          )}
-
-          {link && (
-            <div className="field">
-              <span>邀请链接{link.expiresAt ? `（有效期至 ${fmtExpire(link.expiresAt)}）` : ''}</span>
-              <div className="group-invite-link-row">
-                <input className="input" readOnly value={link.url} onFocus={(e) => e.currentTarget.select()} />
-                <button
-                  type="button"
-                  className="btn"
-                  onClick={() => {
-                    navigator.clipboard.writeText(link.url)
-                      .then(() => onToast('已复制群邀请链接'))
-                      .catch(() => window.prompt('复制群邀请链接', link.url));
-                  }}
-                >
-                  复制
-                </button>
-              </div>
-            </div>
-          )}
-
-          {error && <div className="colleague-note warn">{error}</div>}
-          {sent && (
-            <div className="colleague-note">
-              邀请已发送{sent.mock ? '（模拟模式，仅记录在服务端）' : ''}
-              {sent.channel ? ` 到 #${sent.channel.displayName ?? sent.channel.name}` : ''}，可在频道里点击卡片链接加入。
-            </div>
-          )}
-        </div>
-        <div className="sheet-foot">
-          <button className="btn" onClick={onClose}>{sent ? '关闭' : '取消'}</button>
-          <button className="btn" disabled={busyLink} onClick={() => void copyLink()}>
+      )}
+      footer={(
+        <div className="sbot-dialog-foot">
+          <Button onClick={onClose}>{sent ? '关闭' : '取消'}</Button>
+          <Button disabled={busyLink} loading={busyLink} onClick={() => void copyLink()}>
             {busyLink ? '生成中…' : '复制邀请链接'}
-          </button>
-          <button
-            className="btn primary"
+          </Button>
+          <Button
+            type="primary"
             disabled={busySend || loading || !channelId}
+            loading={busySend}
             onClick={() => void send()}
           >
             {busySend ? '发送中…' : '发送到 Mattermost 频道'}
-          </button>
+          </Button>
         </div>
+      )}
+    >
+      <div className="sbot-dialog-stack">
+        <Alert
+          type="info"
+          showIcon
+          title="只有群主能发送邀请；链接 7 天内有效，频道内成员均可点击加入。接收方需要安装并启动新版 S-BOT，并与你网络互通。"
+        />
+
+        {status?.mock && (
+          <Alert
+            type="info"
+            showIcon
+            title="当前使用服务端模拟 Mattermost：邀请会记录在模拟频道里，不会真的发到 Mattermost。"
+          />
+        )}
+        {status && !status.mock && !status.configured && (
+          <Alert
+            type="warning"
+            showIcon
+            title="还没配置 Mattermost。请先在设置里完成 Mattermost 单点登录或配置 Token，才能发送频道邀请。"
+          />
+        )}
+        {status?.configured && !status.ok && (
+          <Alert
+            type="warning"
+            showIcon
+            title={`Mattermost 连接失败：${status.error ?? '请检查配置'}`}
+          />
+        )}
+
+        {loading ? (
+          <div className="sbot-dialog-loading">
+            <Spin />
+            <Typography.Text type="secondary">正在读取 Mattermost 频道…</Typography.Text>
+          </div>
+        ) : channels.length === 0 ? (
+          <Alert
+            type="warning"
+            showIcon
+            title="没有可用频道。请确认 Mattermost 已连接，并且当前账号已加入要发送邀请的频道，然后再打开此窗口。"
+          />
+        ) : (
+          <label className="field sbot-dialog-field" style={{ marginBottom: 0 }}>
+            <span>发送到频道</span>
+            <Select
+              value={channelId || undefined}
+              options={channelOptions}
+              placeholder="选择要发送到的频道"
+              onChange={(value: string) => { setChannelId(value); setSent(null); setError(''); }}
+            />
+          </label>
+        )}
+
+        <label className="field sbot-dialog-field" style={{ marginBottom: 0 }}>
+          <span>邀请附言（可选）</span>
+          <Input.TextArea
+            rows={3}
+            value={message}
+            onChange={(e) => { setMessage(e.target.value); setSent(null); }}
+            placeholder={`例如：来 S-BOT 一起讨论「${conversation.title}」。不填会自动生成标准邀请卡片。`}
+          />
+        </label>
+
+        {channel?.url && (
+          <Typography.Text type="secondary" style={{ display: 'block', fontSize: 11.5 }}>
+            将发送到 <b>{channel.teamName} / #{channel.name}</b>
+          </Typography.Text>
+        )}
+
+        {link && (
+          <div className="field sbot-dialog-field" style={{ marginBottom: 0 }}>
+            <span>邀请链接{link.expiresAt ? `（有效期至 ${fmtExpire(link.expiresAt)}）` : ''}</span>
+            <div className="sbot-dialog-link-row">
+              <Input readOnly value={link.url} onFocus={(e) => e.currentTarget.select()} />
+              <Button
+                onClick={() => {
+                  navigator.clipboard.writeText(link.url)
+                    .then(() => onToast('已复制群邀请链接'))
+                    .catch(() => window.prompt('复制群邀请链接', link.url));
+                }}
+              >
+                复制
+              </Button>
+            </div>
+          </div>
+        )}
+
+        {error && <Alert type="error" showIcon title={error} />}
+        {sent && (
+          <Alert
+            type="success"
+            showIcon
+            title={(
+              <>
+                邀请已发送{sent.mock ? '（模拟模式，仅记录在服务端）' : ''}
+                {sent.channel ? ` 到 #${sent.channel.displayName ?? sent.channel.name}` : ''}，可在频道里点击链接加入。
+              </>
+            )}
+          />
+        )}
       </div>
-    </div>
+    </Modal>
   );
 }

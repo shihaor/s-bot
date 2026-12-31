@@ -1,5 +1,8 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { Button, Tooltip } from 'antd';
+import { CloseOutlined } from '@ant-design/icons';
+import AntdThemeProvider from './AntdThemeProvider';
 
 export type TourAction = 'settings' | 'agents' | 'chat' | 'new-group';
 export const ONBOARDING_STORAGE_KEY = 'sbot.onboarding.v1.done';
@@ -269,6 +272,7 @@ export function OnboardingTour({
   } : null;
 
   return createPortal(
+    <AntdThemeProvider>
     <div className="tour-root" role="dialog" aria-label="新手引导">
       {!rect && <div className="tour-dim" />}
       {spot && (
@@ -288,7 +292,9 @@ export function OnboardingTour({
             <b>{step.title}</b>
             <span>步骤 {idx + 1} / {total}</span>
           </div>
-          <button className="tour-close" title="关闭引导" onClick={finish}>✕</button>
+          <Tooltip title="关闭引导">
+            <Button type="text" size="small" className="tour-close" aria-label="关闭引导" icon={<CloseOutlined />} onClick={finish} />
+          </Tooltip>
         </div>
         <p className="tour-tip-desc">{step.desc}</p>
         {!!step.tips?.length && (
@@ -299,23 +305,27 @@ export function OnboardingTour({
         <div className="tour-tip-foot">
           <div className="tour-dots">
             {STEPS.map((s, i) => (
-              <button
-                key={s.id}
-                className={i === idx ? 'on' : ''}
-                title={s.title}
-                aria-label={s.title}
-                onClick={() => setIdx(i)}
-              />
+              <Tooltip key={s.id} title={s.title}>
+                <Button
+                  type={i === idx ? 'primary' : 'text'}
+                  shape="circle"
+                  size="small"
+                  className={`tour-dot ${i === idx ? 'on' : ''}`}
+                  aria-label={s.title}
+                  onClick={() => setIdx(i)}
+                />
+              </Tooltip>
             ))}
           </div>
           <div className="tour-btns">
-            {idx > 0 && <button className="btn" onClick={prev}>上一步</button>}
-            {!isLast && <button className="btn tour-skip" onClick={finish}>跳过引导</button>}
-            <button className="btn primary" onClick={next}>{step.buttonLabel ?? (isLast ? '开始使用' : '下一步')}</button>
+            {idx > 0 && <Button onClick={prev}>上一步</Button>}
+            {!isLast && <Button type="text" className="tour-skip" onClick={finish}>跳过引导</Button>}
+            <Button type="primary" onClick={next}>{step.buttonLabel ?? (isLast ? '开始使用' : '下一步')}</Button>
           </div>
         </div>
       </div>
-    </div>,
+    </div>
+    </AntdThemeProvider>,
     document.body,
   );
 }

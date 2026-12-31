@@ -1,0 +1,663 @@
+/* Ant Design shells for agent dialogs / drawer, keeping the original sheet layout classes. */
+.manifest-modal-ant.manifest-modal-ant .ant-modal-content,
+.coach-modal-ant.coach-modal-ant .ant-modal-content,
+.diagnosis-modal-ant.diagnosis-modal-ant .ant-modal-content,
+.memory-modal-ant.memory-modal-ant .ant-modal-content {
+  padding: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+.manifest-modal-ant.manifest-modal-ant .ant-modal-header,
+.coach-modal-ant.coach-modal-ant .ant-modal-header,
+.diagnosis-modal-ant.diagnosis-modal-ant .ant-modal-header,
+.memory-modal-ant.memory-modal-ant .ant-modal-header {
+  margin: 0;
+  padding: 0;
+  border-bottom: 0;
+  flex: 0 0 auto;
+  background: transparent;
+}
+.manifest-modal-ant.manifest-modal-ant .ant-modal-body,
+.coach-modal-ant.coach-modal-ant .ant-modal-body,
+.diagnosis-modal-ant.diagnosis-modal-ant .ant-modal-body,
+.memory-modal-ant.memory-modal-ant .ant-modal-body {
+  padding: 0;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.manifest-modal-ant.manifest-modal-ant .ant-modal-footer,
+.coach-modal-ant.coach-modal-ant .ant-modal-footer,
+.diagnosis-modal-ant.diagnosis-modal-ant .ant-modal-footer,
+.memory-modal-ant.memory-modal-ant .ant-modal-footer {
+  margin: 0;
+  padding: 0;
+  flex: 0 0 auto;
+}
+.manifest-modal-ant.manifest-modal-ant .ant-modal-close,
+.coach-modal-ant.coach-modal-ant .ant-modal-close,
+.diagnosis-modal-ant.diagnosis-modal-ant .ant-modal-close,
+.memory-modal-ant.memory-modal-ant .ant-modal-close {
+  top: 12px;
+  inset-inline-end: 12px;
+}
+
+/* Modal header typography */
+.sheet-head.modal-sheet-head {
+  padding-right: 44px;
+}
+.sheet-head .sheet-title.ant-typography {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--text);
+  line-height: 1.5;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.sheet-head .sheet-desc.ant-typography {
+  margin: 4px 0 0;
+  font-size: 11.5px;
+  color: var(--text-faint);
+  line-height: 1.6;
+}
+.eff-tag.ant-tag {
+  margin-inline-end: 0;
+  font-size: 10px;
+  line-height: 1.4;
+  padding: 3px 8px;
+  color: #8fa7c8;
+  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.02);
+  border-radius: 999px;
+  white-space: nowrap;
+  font-weight: 400;
+}
+[data-theme="light"] .eff-tag.ant-tag {
+  color: #59657c;
+  background: var(--bg-soft);
+  border-color: var(--border-soft);
+}
+.sheet-title .eff-tag.ant-tag {
+  padding: 2px 7px;
+}
+.agent-alert-ant.ant-alert {
+  margin: 0;
+}
+
+/* ---------- AgentManifestDialog ---------- */
+.manifest-modal-ant.manifest-modal-ant .ant-modal-content {
+  max-height: 88vh;
+}
+.manifest-modal-ant.manifest-modal-ant .manifest-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+.manifest-versions-head {
+  display: block;
+}
+.manifest-version .manifest-version-no,
+.manifest-release-row .manifest-version-no {
+  flex: none;
+  color: #8fc2ff;
+  font-weight: 600;
+}
+.manifest-status.ant-tag {
+  margin-inline-end: 0;
+  font-size: 9.5px;
+  line-height: 1.4;
+  padding: 2px 6px;
+  border-radius: 999px;
+  font-weight: 400;
+}
+.manifest-release-action.ant-tag {
+  margin-inline-end: 0;
+  border: 0;
+  font-size: 9.5px;
+  line-height: 1.4;
+  padding: 1px 6px;
+  border-radius: 999px;
+}
+.manifest-version .note.ant-typography,
+.manifest-release-row .note.ant-typography {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-dim);
+  font-size: 11.5px;
+}
+.manifest-version .time.ant-typography,
+.manifest-release-row .time.ant-typography {
+  flex: none;
+  color: var(--text-faint);
+  font-size: 10.5px;
+}
+.manifest-version-tag.ant-typography {
+  font-size: 10px;
+  color: var(--text-faint);
+  flex: none;
+  min-width: 40px;
+  text-align: center;
+}
+.manifest-foot-hint.ant-typography {
+  font-size: 11.5px;
+  color: var(--text-faint);
+  line-height: 1.5;
+}
+.manifest-empty-ant.ant-empty {
+  margin: 6px 0;
+}
+.manifest-empty-ant .ant-empty-image {
+  height: 28px;
+  margin-bottom: 2px;
+}
+.manifest-empty-ant .ant-empty-description {
+  font-size: 11px;
+  color: var(--text-faint);
+}
+.manifest-version-drawer-ant.manifest-version-drawer-ant .ant-drawer-header {
+  padding: 0;
+  border-bottom: 1px solid var(--border-soft);
+}
+.manifest-version-drawer-ant.manifest-version-drawer-ant .ant-drawer-body {
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.manifest-version-drawer-ant .manifest-drawer-head {
+  border-bottom: 0;
+}
+.manifest-drawer-title.ant-typography {
+  margin: 0;
+  font-size: 14px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  color: var(--text);
+}
+.manifest-drawer-desc.ant-typography {
+  margin: 4px 0 0;
+  font-size: 11.5px;
+  color: var(--text-faint);
+  line-height: 1.5;
+}
+.manifest-version-drawer-ant .manifest-drawer-actions {
+  flex-wrap: wrap;
+}
+
+/* ---------- AgentCoach ---------- */
+.coach-modal-ant.coach-modal-ant .ant-modal-content {
+  height: min(88vh, 920px);
+  max-height: calc(100vh - 48px);
+}
+.coach-modal-ant.coach-modal-ant .coach-body {
+  flex: 1;
+  min-height: 120px;
+}
+.coach-hero.ant-typography {
+  margin: 0 0 8px;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--text);
+}
+.coach-empty-desc.ant-typography {
+  margin: 0;
+  font-size: 12px;
+  color: var(--text-dim);
+  line-height: 1.75;
+  max-width: 600px;
+}
+.coach-modal-ant .coach-draft,
+.coach-modal-ant .coach-composer,
+.coach-modal-ant .coach-foot {
+  flex: 0 0 auto;
+}
+.coach-draft-tag .ant-tag {
+  margin-inline-end: 0;
+  font-size: 10.5px;
+  line-height: 1.5;
+}
+.coach-thinking .ant-typography {
+  font-size: 12px;
+  color: var(--text-faint);
+}
+.coach-error-ant.ant-alert {
+  padding: 6px 10px;
+}
+.coach-foot-hint.ant-typography {
+  font-size: 10.5px;
+  color: var(--text-faint);
+}
+.agent-draft-tags .ant-tag {
+  margin-inline-end: 0;
+  font-size: 9.5px;
+  line-height: 1.5;
+  padding: 1px 6px;
+  border-radius: 4px;
+}
+.agent-draft-tags .tag-tag.ant-tag {
+  color: #b9ccff;
+  background: rgba(91, 140, 255, 0.1);
+  border-color: rgba(91, 140, 255, 0.24);
+}
+.agent-draft-tags .skill-tag.ant-tag {
+  color: #8fe9c4;
+  background: rgba(61, 220, 151, 0.08);
+  border-color: rgba(61, 220, 151, 0.22);
+}
+
+/* ---------- AgentDiagnosisDialog ---------- */
+.diagnosis-modal-ant.diagnosis-modal-ant .ant-modal-content {
+  max-height: 90vh;
+}
+.diagnosis-modal-ant.diagnosis-modal-ant .diagnosis-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+.diag-section-title.ant-typography {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin: 4px 0 0;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text);
+}
+.diag-section-title .diag-section-meta.ant-typography {
+  font-size: 10.5px;
+  font-weight: 400;
+  color: var(--text-faint);
+}
+.diag-sev.ant-tag,
+.diag-fb.ant-tag,
+.diag-prop-status.ant-tag,
+.diag-candidate.ant-tag,
+.diag-dim.ant-tag {
+  margin-inline-end: 0;
+  border: 0;
+  line-height: 1.4;
+  font-size: 9.5px;
+  padding: 2px 6px;
+  border-radius: 999px;
+}
+.diag-dim.ant-tag {
+  font-size: 10px;
+  color: var(--text-faint);
+  background: transparent;
+  border: 1px solid var(--border-soft);
+  border-radius: 6px;
+  padding: 1px 6px;
+}
+.diag-issue-title.ant-typography {
+  font-size: 12.5px;
+  color: var(--text);
+}
+.diag-count.ant-typography {
+  margin-left: auto;
+  font-size: 10.5px;
+  color: var(--text-faint);
+  font-variant-numeric: tabular-nums;
+}
+.diag-empty-ant.ant-empty {
+  margin: 0;
+  padding: 14px;
+  border: 1px dashed var(--border-soft);
+  border-radius: 10px;
+}
+.diag-empty-ant .ant-empty-image {
+  height: 32px;
+  margin-bottom: 4px;
+}
+.diag-empty-ant .ant-empty-description {
+  font-size: 11.5px;
+  color: var(--text-faint);
+  line-height: 1.6;
+  max-width: 620px;
+}
+.diag-empty-loading {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.diag-empty-loading .ant-typography {
+  font-size: 11.5px;
+  color: var(--text-faint);
+  line-height: 1.6;
+}
+.diag-proposal-title.ant-typography {
+  font-size: 12.5px;
+  color: var(--text);
+}
+.diag-proposal-time.ant-typography {
+  margin-left: auto;
+  font-size: 10px;
+  color: var(--text-faint);
+}
+.diag-feedback-row .diag-feedback-note.ant-typography {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-dim);
+  font-size: 11px;
+}
+.diag-feedback-row .src.ant-typography,
+.diag-feedback-row .time.ant-typography {
+  flex: none;
+  font-size: 10px;
+  color: var(--text-faint);
+}
+.diag-proposal-block .diag-block-label.ant-typography {
+  display: block;
+  font-size: 10px;
+  color: var(--text-faint);
+  letter-spacing: 0.3px;
+  margin-bottom: 3px;
+}
+.diag-metric > span.ant-typography {
+  font-size: 10.5px;
+  color: var(--text-faint);
+}
+.diag-metric > em.ant-typography {
+  font-style: normal;
+  font-size: 10px;
+  color: var(--text-faint);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ---------- AgentMemoryDialog ---------- */
+.memory-modal-ant.memory-modal-ant .ant-modal-content {
+  height: min(82vh, 720px);
+  max-height: calc(100vh - 80px);
+}
+.memory-modal-ant.memory-modal-ant .mem-body {
+  flex: 1;
+  min-height: 0;
+}
+.mem-who.ant-typography {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--accent);
+}
+.mem-time.ant-typography {
+  font-size: 10.5px;
+  color: var(--text-faint);
+}
+.mem-tag.ant-tag {
+  margin-inline-end: 0;
+  margin-left: auto;
+  font-size: 10px;
+  line-height: 1.4;
+  padding: 1px 6px;
+  border-radius: 999px;
+}
+.mem-search-clear.ant-btn {
+  position: absolute;
+  right: 8px;
+  width: 20px;
+  height: 20px;
+  min-width: 20px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text-faint);
+  font-size: 12px;
+  box-shadow: none;
+}
+.mem-search-clear.ant-btn:hover {
+  color: var(--text);
+  background: transparent;
+}
+.mem-search-busy {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.mem-search-busy .ant-typography {
+  font-size: 10.5px;
+  color: var(--text-faint);
+}
+.mem-loading {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 24px 0;
+}
+.mem-loading .ant-typography {
+  font-size: 12px;
+  color: var(--text-faint);
+}
+.mem-empty.ant-empty {
+  margin-top: 16px;
+}
+.mem-empty .ant-empty-image {
+  height: 36px;
+  margin-bottom: 6px;
+}
+.mem-empty .ant-empty-description {
+  font-size: 11.5px;
+  color: var(--text-faint);
+  line-height: 1.6;
+}
+.mem-error-ant.ant-alert {
+  margin: 0;
+}
+.mem-body > .mem-error-ant.ant-alert,
+.mem-body > .mem-loading {
+  flex: 0 0 auto;
+}
+
+/* ---------- AgentUsageDrawer ---------- */
+.agent-usage-drawer-ant.agent-usage-drawer-ant .ant-drawer-content {
+  background: linear-gradient(180deg, #101824, #0b111a);
+  border-left: 1px solid #2a3850;
+}
+[data-theme="light"] .agent-usage-drawer-ant.agent-usage-drawer-ant .ant-drawer-content {
+  background: #fff;
+  border-left-color: var(--border);
+}
+.agent-usage-drawer-inner {
+  height: 100%;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.agent-drawer-head .agent-drawer-title.ant-typography {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 600;
+  color: var(--text);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.agent-drawer-head .agent-drawer-desc.ant-typography {
+  margin: 4px 0 0;
+  font-size: 11.5px;
+  color: var(--text-faint);
+  line-height: 1.5;
+}
+.agent-drawer-actions .ant-btn.eff-primary,
+.agent-drawer-actions .ant-btn.eff-ghost {
+  display: inline-flex;
+  align-items: center;
+  height: 30px;
+  padding: 0 12px;
+  font-size: 11.5px;
+}
+.eff-drawer-close.ant-btn {
+  width: 28px;
+  height: 28px;
+  min-width: 28px;
+  padding: 0;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--bg-soft);
+  color: var(--text-dim);
+  font-size: 16px;
+  line-height: 1;
+}
+.eff-drawer-close.ant-btn:hover {
+  color: var(--text);
+  border-color: #425573;
+  background: var(--bg-soft);
+}
+.eff-seg .ant-btn {
+  border: 0;
+  background: transparent;
+  color: var(--text-dim);
+  font-size: 11.5px;
+  padding: 5px 11px;
+  border-radius: 7px;
+  height: auto;
+  box-shadow: none;
+}
+.eff-seg .ant-btn:hover {
+  color: var(--text);
+  background: transparent;
+}
+.eff-seg .ant-btn.on {
+  background: var(--accent-soft);
+  color: #a9c3ff;
+  box-shadow: inset 0 0 0 1px rgba(91, 140, 255, 0.32);
+}
+[data-theme="light"] .eff-seg .ant-btn.on {
+  color: #1f4fbf;
+  background: #e6eeff;
+  box-shadow: inset 0 0 0 1px rgba(59, 110, 240, 0.28);
+}
+.usage-toolbar-heading.ant-typography {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 650;
+  color: var(--text);
+}
+.usage-local-tag.ant-tag {
+  margin-inline-end: 0;
+  font-size: 10px;
+  line-height: 1.4;
+  color: #ffc46b;
+  border-color: rgba(255, 196, 107, 0.3);
+  background: rgba(255, 196, 107, 0.08);
+  border-radius: 999px;
+  padding: 2px 7px;
+}
+[data-theme="light"] .usage-local-tag.ant-tag {
+  color: #a86b00;
+  border-color: rgba(200, 140, 20, 0.3);
+  background: rgba(245, 196, 81, 0.14);
+}
+.usage-loading {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.usage-loading .ant-typography {
+  font-size: 10.5px;
+  color: var(--text-faint);
+}
+.usage-error-ant.ant-alert {
+  margin-bottom: 10px;
+}
+.agent-drawer-loading {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+.agent-drawer-loading .ant-typography {
+  font-size: 12px;
+  color: var(--text-faint);
+}
+.usage-sec-title.ant-typography {
+  margin: 0;
+  font-size: 12.5px;
+  font-weight: 650;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  color: var(--text);
+}
+.usage-sec-title .sub.ant-typography {
+  font-size: 10px;
+  color: var(--text-faint);
+  font-weight: 400;
+}
+.usage-empty-ant.ant-empty {
+  margin: 0;
+  padding: 18px 12px;
+  border: 1px dashed var(--border-soft);
+  border-radius: 10px;
+}
+.usage-empty-ant .ant-empty-image {
+  height: 32px;
+  margin-bottom: 4px;
+}
+.usage-empty-ant .ant-empty-description {
+  font-size: 11px;
+  color: var(--text-faint);
+}
+.usage-chip.ant-tag {
+  margin-inline-end: 0;
+  font-size: 9px;
+  line-height: 1.5;
+  padding: 1px 6px;
+  border-radius: 999px;
+  color: #9db9ff;
+  background: rgba(91, 140, 255, 0.1);
+  border: 1px solid rgba(91, 140, 255, 0.22);
+}
+.usage-chip.group.ant-tag {
+  color: #c9b0ff;
+  background: rgba(179, 140, 255, 0.1);
+  border-color: rgba(179, 140, 255, 0.25);
+}
+.usage-chip.task.ant-tag {
+  color: #7fe3b8;
+  background: rgba(61, 220, 151, 0.08);
+  border-color: rgba(61, 220, 151, 0.22);
+}
+[data-theme="light"] .usage-chip.ant-tag {
+  color: #2f5bbf;
+  background: rgba(59, 110, 240, 0.08);
+  border-color: rgba(59, 110, 240, 0.2);
+}
+[data-theme="light"] .usage-chip.group.ant-tag {
+  color: #6a4bb8;
+  background: rgba(124, 92, 220, 0.08);
+  border-color: rgba(124, 92, 220, 0.2);
+}
+[data-theme="light"] .usage-chip.task.ant-tag {
+  color: #0f8a5b;
+  background: rgba(17, 160, 106, 0.08);
+  border-color: rgba(17, 160, 106, 0.22);
+}
+.usage-note.ant-typography {
+  display: block;
+  margin: 16px 0 0;
+  padding-top: 10px;
+  border-top: 1px dashed var(--border-soft);
+  font-size: 10px;
+  color: var(--text-faint);
+  line-height: 1.65;
+}

@@ -118,6 +118,8 @@ export interface Conversation {
   p2pPeerCount?: number;
   /** 会话绑定的外部代码目录（拖入仓库目录时设置）；空表示默认工作区 */
   workspaceDir?: string;
+  /** 非空表示这是某个智能体的分身会话（同一智能体的多个独立并发会话） */
+  cloneOfAgentId?: string | null;
   members: Member[];
   lastMessage: LastMessage | null;
 }

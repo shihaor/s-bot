@@ -254,7 +254,7 @@ You can also add models directly in **Settings → Model Services**. Once config
 ## 🛠️ Tech Stack
 
 - **Desktop**: Electron + TypeScript, Windows installer (NSIS)
-- **Frontend**: React + Vite, on-demand Monaco Editor, custom Markdown / code panel / task management / workflow UI
+- **Frontend**: React + Vite, on-demand Monaco Editor, Markdown rendered with `@ant-design/x-markdown`, custom code panel / task management / workflow UI
 - **Backend**: Node.js + Hono + SQLite (`node:sqlite`) + SSE, local-first single process
 - **Execution engine**: opencode (Coding Agent) sidecar with MCP tools, permission approval and multi-turn tool calls
 - **Integrations**: Mattermost (SSO / API / MCP), RAGFlow (retrieval augmentation), Seafile (knowledge sync), GitLab (MR / repositories), Component Center (tasks / reports / notices), JMeter (load-testing MCP), Penpot (design MCP), LAN P2P

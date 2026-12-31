@@ -135,6 +135,18 @@ export async function fetchLiveRun(conversationId: string): Promise<LiveRunData>
   return r.data;
 }
 
+/** 停止某会话当前正在执行的一轮；不依赖原来的 SSE 连接，刷新后的页面也能用 */
+export async function stopConversationRun(conversationId: string): Promise<boolean> {
+  const res = await apiFetch(`/api/conversations/${encodeURIComponent(conversationId)}/stop`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: '{}',
+  });
+  const body = await res.json().catch(() => ({} as any));
+  if (!res.ok) throw new Error(body?.error || `停止失败（HTTP ${res.status}）`);
+  return !!body?.data?.stopped;
+}
+
 export async function fetchRuntime(): Promise<{ mode: string; label: string }> {
   return getJson('/api/runtime');
 }
@@ -377,6 +389,31 @@ export async function ensureHumanDm(humanId: string): Promise<Conversation> {
   });
   if (!res.ok) throw new Error('打开真人单聊失败');
   const r = (await res.json()) as { data: Conversation };
+  return r.data;
+}
+
+/* ---------- 智能体分身：同一智能体的多个独立会话 ---------- */
+
+export interface AgentCloneResult {
+  agentId: string;
+  agentName: string;
+  clones: Conversation[];
+}
+
+/** 为智能体创建分身会话（默认 1 个），每个分身有独立上下文与工作区 */
+export async function createAgentClones(agentId: string, count = 1): Promise<Conversation[]> {
+  const res = await apiFetch(`/api/agents/${encodeURIComponent(agentId)}/clones`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ count }),
+  });
+  const body = (await res.json().catch(() => ({}))) as { data?: AgentCloneResult; error?: string };
+  if (!res.ok || !body.data) throw new Error(body.error || `创建分身失败（HTTP ${res.status}）`);
+  return body.data.clones;
+}
+
+export async function fetchAgentClones(agentId: string): Promise<Conversation[]> {
+  const r = await getJson<{ data: Conversation[] }>(`/api/agents/${encodeURIComponent(agentId)}/clones`);
   return r.data;
 }
 
@@ -1554,6 +1591,8 @@ export async function createTask(input: {
   archivedAt?: number | null;
   parentTaskId?: string | null;
   checklist?: Task['checklist'];
+  /** 关联服务器：服务端会自动把任务指派给该服务器的关联智能体 */
+  serverId?: string;
 }): Promise<Task> {
   const res = await apiFetch('/api/tasks', {
     method: 'POST',
@@ -3750,8 +3789,13 @@ export interface ServerInfo {
   username: string;
   keyPath: string;
   keyName: string;
+  /** 私钥是否由智能体配置密钥流程自动生成 */
+  keyGenerated: boolean;
   hasPassword: boolean;
   hasPassphrase: boolean;
+  /** 关联智能体：该服务器产生的任务默认指派给它 */
+  agentId: string;
+  agentName: string;
   note: string;
   createdAt: number;
   updatedAt: number;
@@ -3772,6 +3816,7 @@ export async function createServer(input: {
   keyContent?: string;
   password?: string;
   passphrase?: string;
+  agentId?: string;
 }): Promise<ServerInfo> {
   const res = await apiFetch('/api/servers', {
     method: 'POST',
@@ -3798,6 +3843,7 @@ export async function updateServer(
     passphrase?: string;
     clearPassword?: boolean;
     clearPassphrase?: boolean;
+    agentId?: string;
   },
 ): Promise<ServerInfo> {
   const res = await apiFetch(`/api/servers/${encodeURIComponent(id)}`, {
@@ -3849,6 +3895,49 @@ export interface ServerTerminalAiPlan {
   warning?: string;
 }
 
+export type ServerConnectionStatus = 'connecting' | 'connected' | 'closed' | 'error';
+
+export interface ServerConnectionInfo {
+  id: string;
+  serverId: string;
+  host: string;
+  port: number;
+  username: string;
+  operator: string;
+  source: string;
+  status: ServerConnectionStatus;
+  closeReason: string;
+  startedAt: number;
+  connectedAt: number | null;
+  endedAt: number | null;
+  commandCount: number;
+}
+
+export interface ServerConnectionCommand {
+  id: string;
+  connectionId: string;
+  command: string;
+  source: string;
+  executedAt: number;
+}
+
+export interface ServerConnectionDetail {
+  connection: ServerConnectionInfo;
+  commands: ServerConnectionCommand[];
+}
+
+export async function fetchServerConnections(serverId: string, limit = 100): Promise<ServerConnectionInfo[]> {
+  const r = await getJson<{ data: ServerConnectionInfo[] }>(`/api/servers/${encodeURIComponent(serverId)}/connections?limit=${limit}`);
+  return r.data ?? [];
+}
+
+export async function fetchServerConnectionDetail(serverId: string, connectionId: string): Promise<ServerConnectionDetail> {
+  const r = await getJson<{ data: ServerConnectionDetail }>(
+    `/api/servers/${encodeURIComponent(serverId)}/connections/${encodeURIComponent(connectionId)}`,
+  );
+  return r.data;
+}
+
 export async function openServerTerminal(serverId: string, cols: number, rows: number): Promise<ServerTerminalSession> {
   const res = await apiFetch(`/api/servers/${encodeURIComponent(serverId)}/terminal`, {
     method: 'POST',
@@ -3860,11 +3949,16 @@ export async function openServerTerminal(serverId: string, cols: number, rows: n
   return body.data;
 }
 
-export async function writeServerTerminal(serverId: string, sessionId: string, data: string): Promise<void> {
+export async function writeServerTerminal(
+  serverId: string,
+  sessionId: string,
+  data: string,
+  source: 'keyboard' | 'ai' = 'keyboard',
+): Promise<void> {
   const res = await apiFetch(`/api/servers/${encodeURIComponent(serverId)}/terminal/${encodeURIComponent(sessionId)}/input`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ data }),
+    body: JSON.stringify({ data, source }),
   });
   if (!res.ok) {
     const body = (await res.json().catch(() => ({}))) as { error?: string };

@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { Agent } from '@sbot/shared';
-import { Button, Input } from 'antd';
+import { Alert, Button, Empty, Input, Modal, Spin, Tag, Typography } from 'antd';
 import { fetchAgentMemory, type AgentMemory } from './api';
-import { LogoLoading } from './LogoLoading';
+import AntdThemeProvider from './AntdThemeProvider';
+import './agentAntd.css';
 
 function fmtWhen(ts: number): string {
   if (!ts) return '';
@@ -52,14 +53,6 @@ export function AgentMemoryDialog({ agent, onClose }: { agent: Agent; onClose: (
     return () => window.clearTimeout(timer);
   }, [load, query]);
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [onClose]);
-
   const messages = data?.messages ?? [];
   const totalAll = data?.totalMessages ?? messages.length;
   const shown = messages.length;
@@ -68,14 +61,30 @@ export function AgentMemoryDialog({ agent, onClose }: { agent: Agent; onClose: (
   const crossSet = useMemo(() => new Set(data?.crossMemoryIds ?? []), [data]);
 
   return (
-    <div className="overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-      <div className="sheet memory-sheet">
-        <div className="sheet-head">
-          <h3>🧠 {agent.name} 的记忆</h3>
-          <p>
-            智能体在私聊里记住的对话内容；在群聊等其他会话里发言时，会参考最近 {data?.crossMemoryCount ?? 0} 条作为跨会话记忆。
-          </p>
-        </div>
+    <AntdThemeProvider>
+      <Modal
+        open
+        centered
+        width={780}
+        className="memory-modal-ant"
+        onCancel={onClose}
+        title={
+          <div className="sheet-head modal-sheet-head">
+            <Typography.Title level={4} className="sheet-title">🧠 {agent.name} 的记忆</Typography.Title>
+            <Typography.Paragraph type="secondary" className="sheet-desc">
+              智能体在私聊里记住的对话内容；在群聊等其他会话里发言时，会参考最近 {data?.crossMemoryCount ?? 0} 条作为跨会话记忆。
+            </Typography.Paragraph>
+          </div>
+        }
+        footer={(
+          <div className="sheet-foot">
+            <Button className="btn" loading={loading} disabled={loading} onClick={() => void load(query.trim())}>
+              {loading ? '刷新中…' : '刷新'}
+            </Button>
+            <Button type="primary" className="btn primary" onClick={onClose}>关闭</Button>
+          </div>
+        )}
+      >
         <div className="sheet-body mem-body">
           <div className="mem-search">
             <span className="mem-search-ico">🔍</span>
@@ -87,15 +96,23 @@ export function AgentMemoryDialog({ agent, onClose }: { agent: Agent; onClose: (
               autoFocus
             />
             {query && (
-              <Button className="mem-search-clear" title="清空搜索" onClick={() => setQuery('')}>✕</Button>
+              <Button type="text" size="small" className="mem-search-clear" title="清空搜索" onClick={() => setQuery('')}>✕</Button>
             )}
-            {loading && data && <LogoLoading inline size="xs" text="搜索中…" className="mem-search-busy" />}
+            {loading && data && (
+              <span className="mem-search-busy">
+                <Spin size="small" />
+                <Typography.Text type="secondary">搜索中…</Typography.Text>
+              </span>
+            )}
           </div>
 
           {loading && !data ? (
-            <LogoLoading className="cp-empty" text="正在读取记忆…" />
+            <div className="cp-empty mem-loading">
+              <Spin />
+              <Typography.Text type="secondary">正在读取记忆…</Typography.Text>
+            </div>
           ) : error && !data ? (
-            <div className="cp-empty mem-error">{error}</div>
+            <Alert type="error" showIcon message={error} className="mem-error-ant" />
           ) : (
             <>
               <div className="mem-summary">
@@ -117,13 +134,15 @@ export function AgentMemoryDialog({ agent, onClose }: { agent: Agent; onClose: (
                   ))}
                 </div>
               )}
-              {error && <div className="mem-error">{error}</div>}
+              {error && <Alert type="error" showIcon message={error} className="mem-error-ant" />}
               {shown === 0 ? (
-                <div className="cp-empty mem-empty">
-                  {searching
+                <Empty
+                  image={Empty.PRESENTED_IMAGE_SIMPLE}
+                  description={searching
                     ? `没有找到包含「${query.trim()}」的记忆，换个关键词试试`
                     : '还没有记忆内容。先和它私聊几句，或者导入一个带记忆的智能体包。'}
-                </div>
+                  className="mem-empty"
+                />
               ) : (
                 <div className="mem-list">
                   {messages.map((m) => {
@@ -131,12 +150,12 @@ export function AgentMemoryDialog({ agent, onClose }: { agent: Agent; onClose: (
                     return (
                       <div key={m.id} className={`mem-item ${isUser ? 'user' : 'agent'}`}>
                         <div className="mem-head">
-                          <span className="mem-who" style={isUser ? undefined : { color: agent.color }}>
+                          <Typography.Text strong className="mem-who" style={isUser ? undefined : { color: agent.color }}>
                             {isUser ? '我' : (m.authorName || agent.name)}
-                          </span>
-                          <span className="mem-time">{fmtWhen(m.createdAt)}</span>
+                          </Typography.Text>
+                          <Typography.Text type="secondary" className="mem-time">{fmtWhen(m.createdAt)}</Typography.Text>
                           {crossSet.has(m.id) && (
-                            <span className="mem-tag" title="这条记忆会在群聊等其他会话中被参考">跨会话</span>
+                            <Tag color="blue" className="mem-tag" title="这条记忆会在群聊等其他会话中被参考">跨会话</Tag>
                           )}
                         </div>
                         <div className="mem-text">{highlightText(m.text, terms)}</div>
@@ -148,13 +167,7 @@ export function AgentMemoryDialog({ agent, onClose }: { agent: Agent; onClose: (
             </>
           )}
         </div>
-        <div className="sheet-foot">
-          <Button className="btn" disabled={loading} onClick={() => void load(query.trim())}>
-            {loading ? '刷新中…' : '刷新'}
-          </Button>
-          <Button type="primary" className="btn primary" onClick={onClose}>关闭</Button>
-        </div>
-      </div>
-    </div>
+      </Modal>
+    </AntdThemeProvider>
   );
 }

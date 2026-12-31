@@ -1,4 +1,8 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { MouseEvent as ReactMouseEvent } from 'react';
+import { Button, Input, Segmented, Tooltip } from 'antd';
+import { ReloadOutlined, SearchOutlined } from '@ant-design/icons';
+import AntdThemeProvider from './AntdThemeProvider';
 import type { TopologyData, TopologyNode } from './api';
 import {
   fetchModelCapabilities, fetchTopology, probeModel, setDefaultModel,
@@ -9,6 +13,7 @@ import mattermostIcon from './icons/mattermost.svg';
 import ragflowIcon from './icons/ragflow.svg';
 import qwenIcon from './icons/qwen.svg';
 import deepseekIcon from './icons/deepseek.svg';
+import { LogoLoading } from './LogoLoading';
 
 /**
  * 连接拓扑：以客户端为中心，展示设置面板里配置的各服务/模型连接情况。
@@ -155,6 +160,62 @@ function Glyph({ icon }: { icon: string }) {
   return <svg viewBox="0 0 24 24" {...common}><path d="M12 2.6 14.5 9l6.5 2.4-6.5 2.4L12 20.4 9.5 13.8 3 11.4 9.5 9z" /><circle cx="12" cy="11.4" r="1.8" /></svg>;
 }
 
+interface TopoNodeCardProps {
+  n: TopologyNode;
+  x: number;
+  y: number;
+  selected: boolean;
+  dim: boolean;
+  onPointerDown: (e: ReactMouseEvent, n: TopologyNode) => void;
+  onClick: (e: ReactMouseEvent, id: string) => void;
+  onEnter: (e: ReactMouseEvent, n: TopologyNode) => void;
+  onMove: (e: ReactMouseEvent) => void;
+  onLeave: () => void;
+}
+
+/** 单个节点卡片：memo 后拖拽时只重渲染被拖的那个节点，其余节点跳过 */
+const TopoNodeCard = memo(function TopoNodeCard({
+  n, x, y, selected, dim, onPointerDown, onClick, onEnter, onMove, onLeave,
+}: TopoNodeCardProps) {
+  return (
+    <div
+      className={`topo-node ${n.status} ${n.id === 'client' ? 'core' : ''} ${selected ? 'sel' : ''} ${dim ? 'dim' : ''}`}
+      style={{ left: x, top: y }}
+      onPointerDown={(e) => onPointerDown(e, n)}
+      onClick={(e) => onClick(e, n.id)}
+      onMouseEnter={(e) => onEnter(e, n)}
+      onMouseMove={onMove}
+      onMouseLeave={onLeave}
+    >
+      <i className="topo-led" />
+      <div className="topo-glyph"><Glyph icon={n.icon} /></div>
+      <b>{n.name}</b>
+      <div className="topo-node-subrow">
+        <small>{n.sub}</small>
+        {n.kind === 'model' && (() => {
+          const c = n.meta.caps as { tools?: boolean; long?: boolean | null; format?: boolean | null; fast?: boolean } | null;
+          if (!c) return null;
+          const chips: Array<[string, string]> = [];
+          if (c.tools) chips.push(['工具', 'good']);
+          if (c.long) chips.push(['长文', 'good']);
+          if (c.format) chips.push(['格式', 'good']);
+          if (c.fast) chips.push(['快', 'good']);
+          if (c.tools === false) chips.push(['无工具', 'bad']);
+          if (chips.length === 0) return null;
+          return (
+            <span className="topo-caps-chips">
+              {chips.slice(0, 3).map(([t, k]) => <i key={t} className={k}>{t}</i>)}
+            </span>
+          );
+        })()}
+      </div>
+      {typeof n.meta.purpose === 'string' && n.meta.purpose ? (
+        <p className="topo-node-purpose">{String(n.meta.purpose)}</p>
+      ) : null}
+    </div>
+  );
+});
+
 export function ModelTopology({
   onToast,
   onOpenSettings,
@@ -176,24 +237,33 @@ export function ModelTopology({
   const [size, setSize] = useState({ w: 900, h: 560 });
   /** 点「重置布局」时自增，触发重新计算 */
   const [layoutEpoch, setLayoutEpoch] = useState(0);
-  const [tip, setTip] = useState<{ x: number; y: number; node: TopologyNode } | null>(null);
+  /** 悬浮摘要：只把节点存进 state，位置直接改 DOM，鼠标移动时不再触发整页重渲染 */
+  const [tipNode, setTipNode] = useState<TopologyNode | null>(null);
+  const tipRef = useRef<HTMLDivElement | null>(null);
+  const tipPosRef = useRef({ x: 0, y: 0 });
   const [probing, setProbing] = useState<{ id: string; full: boolean } | null>(null);
   const [caps, setCaps] = useState<Record<string, ModelCapabilityReport | null>>({});
   const [capsLoading, setCapsLoading] = useState<string | null>(null);
 
   const canvasRef = useRef<HTMLDivElement | null>(null);
   const dragRef = useRef<{ id: string; dx: number; dy: number; moved: boolean } | null>(null);
+  /** onToast 每次父组件渲染都会变；用 ref 持有，避免 load 跟着变导致反复重新拉取拓扑 */
+  const onToastRef = useRef(onToast);
+  onToastRef.current = onToast;
+  const loadSeqRef = useRef(0);
 
   const load = useCallback(async (refresh = false) => {
+    const seq = ++loadSeqRef.current;
     try {
       const d = await fetchTopology(refresh);
-      setData(d);
+      // 只采纳最后一次请求的结果，避免慢请求覆盖新数据
+      if (seq === loadSeqRef.current) setData(d);
     } catch (e) {
-      onToast(String((e as Error).message ?? e));
+      if (seq === loadSeqRef.current) onToastRef.current(String((e as Error).message ?? e));
     } finally {
-      setLoading(false);
+      if (seq === loadSeqRef.current) setLoading(false);
     }
-  }, [onToast]);
+  }, []);
 
   useEffect(() => { void load(true); }, [load]);
 
@@ -274,7 +344,12 @@ export function ModelTopology({
         localStorage.removeItem(TOPO_POS_LEGACY_KEY);
       } catch { /* ignore */ }
     }
-    setPos(next);
+    // 位置没变就复用原对象，避免 20 秒轮询刷新时多一次整图重渲染
+    setPos((prev) => {
+      const ok = Object.keys(next).length === Object.keys(prev).length
+        && Object.keys(next).every((id) => prev[id] && prev[id].x === next[id].x && prev[id].y === next[id].y && !!prev[id].manual === !!next[id].manual);
+      return ok ? prev : next;
+    });
   }, [data, size.w, size.h, layoutEpoch]);
 
   // 拖动
@@ -293,6 +368,7 @@ export function ModelTopology({
     const up = () => {
       const d = dragRef.current;
       dragRef.current = null;
+      canvasRef.current?.classList.remove('is-dragging');
       if (!d) return;
       if (d.moved) {
         setPos((prev) => {
@@ -321,6 +397,40 @@ export function ModelTopology({
     setLayoutEpoch((e) => e + 1);
     onToast('已重置拓扑布局');
   }
+
+  // 稳定的事件回调：节点卡片 memo 依赖它们不随渲染变化
+  const posRef = useRef(pos);
+  posRef.current = pos;
+
+  const onNodePointerDown = useCallback((e: ReactMouseEvent, n: TopologyNode) => {
+    const el = canvasRef.current;
+    const p = posRef.current[n.id];
+    if (!el || !p) return;
+    e.preventDefault();
+    const r = el.getBoundingClientRect();
+    dragRef.current = { id: n.id, dx: e.clientX - r.left - p.x, dy: e.clientY - r.top - p.y, moved: false };
+    el.classList.add('is-dragging');
+  }, []);
+
+  const onNodeClick = useCallback((e: ReactMouseEvent, id: string) => {
+    e.stopPropagation();
+    setSelectedId(id);
+  }, []);
+
+  const onNodeEnter = useCallback((e: ReactMouseEvent, n: TopologyNode) => {
+    tipPosRef.current = { x: e.clientX, y: e.clientY };
+    setTipNode(n);
+  }, []);
+
+  const onNodeMove = useCallback((e: ReactMouseEvent) => {
+    tipPosRef.current = { x: e.clientX, y: e.clientY };
+    const el = tipRef.current;
+    if (!el) return;
+    el.style.left = `${Math.min(e.clientX + 16, window.innerWidth - 280)}px`;
+    el.style.top = `${Math.min(e.clientY + 12, window.innerHeight - 170)}px`;
+  }, []);
+
+  const onNodeLeave = useCallback(() => setTipNode(null), []);
 
   const visible = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -396,6 +506,7 @@ export function ModelTopology({
   }
 
   return (
+    <AntdThemeProvider>
     <div className="page topo-page">
       <div className="topo-head">
         <div>
@@ -406,14 +517,29 @@ export function ModelTopology({
           </p>
         </div>
         <div className="topo-tools">
-          <input className="topo-search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="搜索节点（名称 / 地址）" />
-          {(['all', 'model', 'service', 'data', 'infra'] as const).map((k) => (
-            <button key={k} className={filter === k ? 'on' : ''} onClick={() => setFilter(k)}>
-              {k === 'all' ? '全部' : KIND_TEXT[k]}
-            </button>
-          ))}
-          <button className="topo-reset" onClick={resetLayout} title="恢复自动排布（清除手动拖拽位置）">重置布局</button>
-          <button className="topo-refresh" disabled={loading} onClick={() => void load(true)}>{loading ? '刷新中…' : '刷新'}</button>
+          <Input
+            className="topo-search"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="搜索节点（名称 / 地址）"
+            prefix={<SearchOutlined />}
+            allowClear
+          />
+          <Segmented
+            size="small"
+            value={filter}
+            onChange={(v) => setFilter(v as typeof filter)}
+            options={(['all', 'model', 'service', 'data', 'infra'] as const).map((k) => ({
+              label: k === 'all' ? '全部' : KIND_TEXT[k],
+              value: k,
+            }))}
+          />
+          <Tooltip title="恢复自动排布（清除手动拖拽位置）">
+            <Button size="small" onClick={resetLayout}>重置布局</Button>
+          </Tooltip>
+          <Button size="small" icon={<ReloadOutlined />} loading={loading} onClick={() => void load(true)}>
+            {loading ? '刷新中…' : '刷新'}
+          </Button>
         </div>
       </div>
 
@@ -421,6 +547,7 @@ export function ModelTopology({
         <div className="topo-canvas" ref={canvasRef} onClick={(e) => { if (e.target === e.currentTarget) setSelectedId(null); }}>
           <div className="topo-grid" />
           <div className="topo-hint">拖拽节点可调整位置 · 悬浮看摘要 · 点击看详情；光带方向：模型/数据服务 → 客户端，工具类由客户端发起；绿色连线为 Seafile → RAGFlow 文件同步</div>
+          {loading && !data && <LogoLoading className="topo-loading" text="正在读取各服务连接状态…" />}
           <svg className="topo-links" width={size.w} height={size.h}>
             <defs>
               <marker id="topo-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
@@ -480,57 +607,35 @@ export function ModelTopology({
             const p = pos[n.id];
             if (!p) return null;
             return (
-              <div
+              <TopoNodeCard
                 key={n.id}
-                className={`topo-node ${n.status} ${n.id === 'client' ? 'core' : ''} ${selectedId === n.id ? 'sel' : ''} ${selectedId && n.id !== selectedId ? 'dim' : ''}`}
-                style={{ left: p.x, top: p.y }}
-                onPointerDown={(e) => {
-                  const el = canvasRef.current;
-                  if (!el) return;
-                  e.preventDefault();
-                  const r = el.getBoundingClientRect();
-                  dragRef.current = { id: n.id, dx: e.clientX - r.left - p.x, dy: e.clientY - r.top - p.y, moved: false };
-                }}
-                onClick={(e) => { e.stopPropagation(); setSelectedId(n.id); }}
-                onMouseEnter={(e) => setTip({ x: e.clientX, y: e.clientY, node: n })}
-                onMouseMove={(e) => setTip((prev) => (prev?.node.id === n.id ? { ...prev, x: e.clientX, y: e.clientY } : prev))}
-                onMouseLeave={() => setTip(null)}
-              >
-                <i className="topo-led" />
-                <div className="topo-glyph"><Glyph icon={n.icon} /></div>
-                <b>{n.name}</b>
-                <div className="topo-node-subrow">
-                  <small>{n.sub}</small>
-                  {n.kind === 'model' && (() => {
-                    const c = n.meta.caps as { tools?: boolean; long?: boolean | null; format?: boolean | null; fast?: boolean } | null;
-                    if (!c) return null;
-                    const chips: Array<[string, string]> = [];
-                    if (c.tools) chips.push(['工具', 'good']);
-                    if (c.long) chips.push(['长文', 'good']);
-                    if (c.format) chips.push(['格式', 'good']);
-                    if (c.fast) chips.push(['快', 'good']);
-                    if (c.tools === false) chips.push(['无工具', 'bad']);
-                    if (chips.length === 0) return null;
-                    return (
-                      <span className="topo-caps-chips">
-                        {chips.slice(0, 3).map(([t, k]) => <i key={t} className={k}>{t}</i>)}
-                      </span>
-                    );
-                  })()}
-                </div>
-                {typeof n.meta.purpose === 'string' && n.meta.purpose ? (
-                  <p className="topo-node-purpose">{String(n.meta.purpose)}</p>
-                ) : null}
-              </div>
+                n={n}
+                x={p.x}
+                y={p.y}
+                selected={selectedId === n.id}
+                dim={!!selectedId && n.id !== selectedId}
+                onPointerDown={onNodePointerDown}
+                onClick={onNodeClick}
+                onEnter={onNodeEnter}
+                onMove={onNodeMove}
+                onLeave={onNodeLeave}
+              />
             );
           })}
 
-          {tip && (
-            <div className="topo-tip" style={{ left: Math.min(tip.x + 16, window.innerWidth - 280), top: Math.min(tip.y + 12, window.innerHeight - 170) }}>
-              <strong>{tip.node.name}</strong>
-              <p>{tip.node.detail}</p>
-              <span className={`topo-status ${tip.node.status}`}>● {STATUS_TEXT[tip.node.status]}</span>
-              {tip.node.address && <em>{tip.node.address}</em>}
+          {tipNode && (
+            <div
+              ref={tipRef}
+              className="topo-tip"
+              style={{
+                left: Math.min(tipPosRef.current.x + 16, window.innerWidth - 280),
+                top: Math.min(tipPosRef.current.y + 12, window.innerHeight - 170),
+              }}
+            >
+              <strong>{tipNode.name}</strong>
+              <p>{tipNode.detail}</p>
+              <span className={`topo-status ${tipNode.status}`}>● {STATUS_TEXT[tipNode.status]}</span>
+              {tipNode.address && <em>{tipNode.address}</em>}
             </div>
           )}
         </div>
@@ -567,11 +672,14 @@ export function ModelTopology({
                   <div className="topo-peer-head">
                     <span>在线同事 {lanPeers.length} 人</span>
                     {lanPeers.length > 6 && (
-                      <input
+                      <Input
+                        size="small"
                         className="topo-peer-search"
                         value={peerQuery}
                         onChange={(e) => setPeerQuery(e.target.value)}
                         placeholder="搜索同事 / IP"
+                        prefix={<SearchOutlined />}
+                        allowClear
                       />
                     )}
                   </div>
@@ -587,7 +695,7 @@ export function ModelTopology({
                             <div className="nm">{p.name}</div>
                             <div className="ip">{p.host}:{p.port}{p.role ? ` · ${p.role}` : ''}</div>
                           </div>
-                          <button className="btn" onClick={() => onOpenPeer?.(p)}>去聊天</button>
+                          <Button size="small" onClick={() => onOpenPeer?.(p)}>去聊天</Button>
                         </div>
                       ))
                     )}
@@ -612,16 +720,16 @@ export function ModelTopology({
                     <div className="topo-kv"><span>今日成本</span><b>${Number(selected.meta.todayCost ?? 0).toFixed(4)}</b></div>
                     <div className="topo-kv"><span>延迟</span><b>{report?.latencyMs ? `${report.latencyMs}ms` : selected.meta.latencyMs ? `${selected.meta.latencyMs}ms` : '未测评'}</b></div>
                     <div className="topo-actions">
-                      <button className="btn" disabled={!!isProbing} onClick={() => void probeModelNode(selected, false)}>
+                      <Button disabled={!!isProbing} loading={isProbing && !probing?.full} onClick={() => void probeModelNode(selected, false)}>
                         {isProbing && !probing?.full ? '测评中…' : '快速测评'}
-                      </button>
-                      <button className="btn primary" disabled={!!isProbing} onClick={() => void probeModelNode(selected, true)}>
+                      </Button>
+                      <Button type="primary" disabled={!!isProbing} loading={isProbing && !!probing?.full} onClick={() => void probeModelNode(selected, true)}>
                         {isProbing && probing?.full ? '完整测评中…' : '完整测评'}
-                      </button>
-                      {selected.meta.isDefault !== true && <button className="btn" onClick={() => void makeDefault(selected)}>设为默认</button>}
+                      </Button>
+                      {selected.meta.isDefault !== true && <Button onClick={() => void makeDefault(selected)}>设为默认</Button>}
                     </div>
 
-                    {loadingCaps && <div className="sub">正在读取能力画像…</div>}
+                    {loadingCaps && <LogoLoading inline size="xs" text="正在读取能力画像…" />}
                     {!loadingCaps && !report?.probedAt && (
                       <div className="topo-caps-empty">
                         还没测评过。点「完整测评」会用几轮小对话测出：能不能调工具、能不能读长文本、能不能按格式输出，以及模型自述的强项和短板。
@@ -706,9 +814,9 @@ export function ModelTopology({
               {selected.kind !== 'model' && (selected.id.startsWith('plugin:') ? onOpenPlugins : onOpenSettings) && (
                 <div className="topo-actions">
                   {selected.id.startsWith('plugin:') ? (
-                    <button className="btn" onClick={onOpenPlugins}>去插件面板配置</button>
+                    <Button onClick={onOpenPlugins}>去插件面板配置</Button>
                   ) : (
-                    <button className="btn" onClick={onOpenSettings}>去设置</button>
+                    <Button onClick={onOpenSettings}>去设置</Button>
                   )}
                 </div>
               )}
@@ -722,5 +830,6 @@ export function ModelTopology({
         </aside>
       </div>
     </div>
+    </AntdThemeProvider>
   );
 }

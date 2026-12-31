@@ -1,0 +1,232 @@
+/* Ant Design list/layout adjustments for the skill pages. */
+.coach-msg-list .ant-list-items {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.coach-msg-list .ant-list-item {
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+  border: 0;
+}
+
+/* ---------- 技能页：页头 + 分组 ---------- */
+.page.skills .page-head.skill-page-head {
+  max-width: none;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 12px 16px;
+  margin-bottom: 20px;
+}
+
+.skill-page-title {
+  flex: 1 1 260px;
+  min-width: 0;
+}
+
+.skill-page-title .ant-typography {
+  line-height: 1.5;
+}
+
+.skill-head-actions.ant-flex {
+  flex: 0 1 auto;
+  justify-content: flex-end;
+}
+
+.page.skills .skill-search.ant-input-affix-wrapper {
+  width: 200px;
+  height: 32px;
+  font-size: 12.5px;
+}
+
+.skill-head-actions .ant-btn {
+  height: 32px;
+  font-size: 12.5px;
+}
+
+.page.skills .skill-group {
+  margin-bottom: 24px;
+}
+
+.page.skills .skill-group-head {
+  max-width: none;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.skill-group-title.ant-typography {
+  margin: 0 !important;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--text);
+}
+
+.skill-group-count.ant-tag {
+  margin: 0;
+  padding: 0 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  line-height: 18px;
+  color: var(--text-dim);
+  background: var(--bg-soft);
+  border-color: var(--border-soft);
+}
+
+.skill-group-hint.ant-typography {
+  font-size: 11px;
+  color: var(--text-faint);
+  word-break: break-all;
+}
+
+/* ---------- 技能页：卡片网格 ---------- */
+.page.skills .skill-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(272px, 1fr));
+  gap: 14px;
+  align-items: stretch;
+}
+
+.page.skills .skill-card.ant-card {
+  height: 100%;
+  border-radius: 14px;
+  border-color: var(--border-soft);
+  background: var(--bg-elev);
+  transition: transform 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease;
+}
+
+.page.skills .skill-card.ant-card:hover,
+.page.skills .skill-card.ant-card:focus-visible {
+  transform: translateY(-2px);
+  border-color: rgba(91, 140, 255, 0.55);
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.22);
+  outline: none;
+}
+
+.page.skills .skill-card .ant-card-body {
+  height: 100%;
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.skill-card-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.skill-card-avatar {
+  width: 40px;
+  height: 40px;
+  flex: 0 0 40px;
+  border-radius: 12px;
+  display: grid;
+  place-items: center;
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--accent);
+  background: linear-gradient(135deg, rgba(91, 140, 255, 0.2), rgba(91, 140, 255, 0.05));
+  border: 1px solid rgba(91, 140, 255, 0.3);
+}
+
+.skill-card-title-wrap {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.page.skills .skill-card-title.ant-typography {
+  display: block;
+  max-width: 100%;
+  margin: 0 !important;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.page.skills .skill-card-id.ant-typography {
+  display: block;
+  max-width: 100%;
+  font-size: 11px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  line-height: 1.4;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.page.skills .skill-card-desc.ant-typography {
+  margin: 0 !important;
+  min-height: 41px;
+  font-size: 12.5px;
+  line-height: 1.65;
+  color: var(--text-dim);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  word-break: break-word;
+}
+
+.skill-card-foot {
+  margin-top: auto;
+  padding-top: 10px;
+  border-top: 1px solid var(--border-soft);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.skill-card-status.ant-tag {
+  flex: none;
+  margin: 0;
+  font-size: 11px;
+  line-height: 20px;
+  border-radius: 999px;
+}
+
+.page.skills .skill-card-path.ant-typography {
+  flex: 1;
+  min-width: 0;
+  font-size: 11px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  color: var(--text-faint);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+@media (max-width: 720px) {
+  .skill-head-actions.ant-flex {
+    width: 100%;
+    justify-content: flex-start;
+  }
+
+  .page.skills .skill-search.ant-input-affix-wrapper {
+    flex: 1 1 160px;
+    width: auto;
+  }
+}
+
+.manifest-version-list .ant-list-item {
+  display: block;
+  padding: 0;
+  border: 0;
+}
+
+.manifest-version-list .ant-list-item:nth-child(even) .manifest-version {
+  background: var(--bg-soft);
+}

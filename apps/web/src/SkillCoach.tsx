@@ -1,6 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { Alert, Button, Empty, Form, Input, List, Modal, Select, Spin, Tag, Typography } from 'antd';
 import { coachSkill, createSkill, type SkillDraft } from './api';
+import AntdThemeProvider from './AntdThemeProvider';
 import { Markdown } from './markdown';
+import './skills-antd.css';
 
 interface Turn {
   role: 'user' | 'assistant';
@@ -165,103 +168,150 @@ export default function SkillCoach({ onClose, onSaved, onToast }: Props) {
   const visibleText = lastAssistant ? stripBlocks(lastAssistant.content) : '';
 
   return (
-    <div className="overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-      <div className="sheet coach-sheet">
-        <div className="sheet-head">
-          <h3>新增技能</h3>
-          <p>描述你的需求，技能教练会追问细节、做连通性验证，最后生成 SKILL.md 草案。你确认后才写入执行引擎。</p>
-        </div>
-
+    <AntdThemeProvider>
+      <Modal
+        open
+        onCancel={onClose}
+        footer={null}
+        width={860}
+        centered
+        destroyOnHidden
+        title={(
+          <div>
+            <Typography.Title level={5} style={{ margin: 0, fontSize: 15 }}>新增技能</Typography.Title>
+            <Typography.Paragraph type="secondary" style={{ margin: '4px 0 0', fontSize: 11.5 }}>
+              描述你的需求，技能教练会追问细节、做连通性验证，最后生成 SKILL.md 草案。你确认后才写入执行引擎。
+            </Typography.Paragraph>
+          </div>
+        )}
+        styles={{
+          header: { marginBottom: 0, padding: '16px 20px 12px', borderBottom: '1px solid var(--border-soft)' },
+          body: { padding: 0, display: 'flex', flexDirection: 'column', height: 'min(76vh, 820px)' },
+        }}
+      >
         <div className="coach-body" ref={bodyRef}>
           {messages.length === 0 && (
             <div className="coach-empty">
-              <div className="coach-hero">说说你想让智能体学会做什么</div>
-              <p>
-                比如：通过堡垒机连到内网某台服务器，先验证地址和端口，再把巡检步骤写成技能。
-                密码不要直接写进技能文档，教练会用环境变量占位符。
-              </p>
+              <Empty
+                image={Empty.PRESENTED_IMAGE_SIMPLE}
+                description={(
+                  <div>
+                    <Typography.Title level={5} style={{ margin: '0 0 8px', fontSize: 15 }}>说说你想让智能体学会做什么</Typography.Title>
+                    <Typography.Paragraph type="secondary" style={{ margin: 0, fontSize: 12, lineHeight: 1.75 }}>
+                      比如：通过堡垒机连到内网某台服务器，先验证地址和端口，再把巡检步骤写成技能。
+                      密码不要直接写进技能文档，教练会用环境变量占位符。
+                    </Typography.Paragraph>
+                  </div>
+                )}
+              />
               <div className="coach-starters">
                 {STARTERS.map((s) => (
-                  <button key={s} className="sugg" onClick={() => void send(s)}>{s}</button>
+                  <Button key={s} className="sugg" onClick={() => void send(s)}>{s}</Button>
                 ))}
               </div>
             </div>
           )}
 
-          {messages.map((m, i) => {
-            const isSystem = m.role === 'user' && m.content.startsWith('[系统]');
-            if (isSystem) {
-              return <div key={i} className="coach-note">{m.content.replace(/^\[系统\]\s*/, '')}</div>;
-            }
-            if (m.role === 'user') {
+          <List
+            className="coach-msg-list"
+            split={false}
+            dataSource={messages}
+            renderItem={(m, i) => {
+              const isSystem = m.role === 'user' && m.content.startsWith('[系统]');
+              if (isSystem) {
+                return (
+                  <List.Item key={i}>
+                    <Typography.Text type="secondary" className="coach-note">{m.content.replace(/^\[系统\]\s*/, '')}</Typography.Text>
+                  </List.Item>
+                );
+              }
+              if (m.role === 'user') {
+                return (
+                  <List.Item key={i}>
+                    <div className="coach-msg user">
+                      <div className="coach-bubble">{m.content}</div>
+                    </div>
+                  </List.Item>
+                );
+              }
+              const text = stripBlocks(m.content);
               return (
-                <div key={i} className="coach-msg user">
-                  <div className="coach-bubble">{m.content}</div>
-                </div>
+                <List.Item key={i}>
+                  <div className="coach-msg assistant">
+                    <div className="coach-avatar">S</div>
+                    <div className="coach-bubble">
+                      {text ? <Markdown text={text} /> : '已生成技能草案，见下方。'}
+                      {skillBlocks(m.content).length > 0 && i === messages.length - 1 && (
+                        <Tag color="success" className="coach-draft-tag">✓ 草案已生成，确认后才会写入</Tag>
+                      )}
+                    </div>
+                  </div>
+                </List.Item>
               );
-            }
-            const text = stripBlocks(m.content);
-            return (
-              <div key={i} className="coach-msg assistant">
-                <div className="coach-avatar">S</div>
-                <div className="coach-bubble">
-                  {text ? <Markdown text={text} /> : '已生成技能草案，见下方。'}
-                  {skillBlocks(m.content).length > 0 && i === messages.length - 1 && (
-                    <div className="coach-draft-tag">✓ 草案已生成，确认后才会写入</div>
-                  )}
-                </div>
-              </div>
-            );
-          })}
+            }}
+          />
 
           {busy && (
             <div className="coach-msg assistant">
               <div className="coach-avatar">S</div>
-              <div className="coach-bubble coach-thinking"><span className="dots"><i /><i /><i /></span>正在整理…</div>
+              <div className="coach-bubble coach-thinking">
+                <Spin size="small" />
+                <Typography.Text type="secondary">正在整理…</Typography.Text>
+              </div>
             </div>
           )}
 
           {error && (
-            <div className="coach-error">
-              {error}
-              <button className="btn" onClick={() => void send('继续')}>重试</button>
-            </div>
+            <Alert
+              type="error"
+              showIcon
+              title={error}
+              action={<Button className="btn" onClick={() => void send('继续')}>重试</Button>}
+            />
           )}
         </div>
 
         {edit && (
           <div className="coach-draft">
             <div className="coach-draft-head">
-              <b>技能草案</b>
-              <span>确认后写入执行引擎，智能体会自动发现它</span>
+              <Typography.Text strong>技能草案</Typography.Text>
+              <Typography.Text type="secondary">确认后写入执行引擎，智能体会自动发现它</Typography.Text>
             </div>
-            <div className="coach-fields">
-              <label className="field"><span>技能 ID</span>
-                <input className="input" value={edit.id} onChange={(e) => setEdit({ ...edit, id: e.target.value })} placeholder="bastion-inspect" />
-              </label>
-              <label className="field"><span>显示名称</span>
-                <input className="input" value={edit.name} onChange={(e) => setEdit({ ...edit, name: e.target.value })} />
-              </label>
-            </div>
-            <label className="field"><span>描述（模型靠它判断什么时候加载）</span>
-              <input className="input" value={edit.description} onChange={(e) => setEdit({ ...edit, description: e.target.value })} />
-            </label>
-            <label className="field"><span>写入位置</span>
-              <select className="dselect coach-scope" value={scope} onChange={(e) => setScope(e.target.value as 'global' | 'project')}>
-                <option value="global">全局 · ~/.config/opencode/skills</option>
-                <option value="project">项目 · .opencode/skills</option>
-              </select>
-            </label>
-            <label className="field"><span>SKILL.md 正文</span>
-              <textarea
-                className="input coach-content"
-                value={edit.content}
-                onChange={(e) => setEdit({ ...edit, content: e.target.value })}
-                rows={12}
-              />
-            </label>
+            <Form layout="vertical" style={{ marginBottom: 0 }}>
+              <div className="coach-fields">
+                <Form.Item label="技能 ID" style={{ marginBottom: 10 }}>
+                  <Input className="input" value={edit.id} onChange={(e) => setEdit({ ...edit, id: e.target.value })} placeholder="bastion-inspect" />
+                </Form.Item>
+                <Form.Item label="显示名称" style={{ marginBottom: 10 }}>
+                  <Input className="input" value={edit.name} onChange={(e) => setEdit({ ...edit, name: e.target.value })} />
+                </Form.Item>
+              </div>
+              <Form.Item label="描述（模型靠它判断什么时候加载）" style={{ marginBottom: 10 }}>
+                <Input className="input" value={edit.description} onChange={(e) => setEdit({ ...edit, description: e.target.value })} />
+              </Form.Item>
+              <Form.Item label="写入位置" style={{ marginBottom: 10 }}>
+                <Select
+                  className="coach-scope"
+                  style={{ width: '100%' }}
+                  value={scope}
+                  onChange={(value) => setScope(value as 'global' | 'project')}
+                  options={[
+                    { value: 'global', label: '全局 · ~/.config/opencode/skills' },
+                    { value: 'project', label: '项目 · .opencode/skills' },
+                  ]}
+                />
+              </Form.Item>
+              <Form.Item label="SKILL.md 正文" style={{ marginBottom: 12 }}>
+                <Input.TextArea
+                  className="coach-content"
+                  value={edit.content}
+                  onChange={(e) => setEdit({ ...edit, content: e.target.value })}
+                  rows={12}
+                />
+              </Form.Item>
+            </Form>
             <div className="coach-actions">
-              <button
+              <Button
                 className="btn"
                 onClick={async () => {
                   try {
@@ -273,16 +323,16 @@ export default function SkillCoach({ onClose, onSaved, onToast }: Props) {
                 }}
               >
                 {copied ? '已复制' : '复制正文'}
-              </button>
-              <button className="btn primary" disabled={saving} onClick={() => void save()}>
+              </Button>
+              <Button type="primary" className="btn primary" disabled={saving} onClick={() => void save()}>
                 {saving ? '写入中…' : '确认并同步到执行引擎'}
-              </button>
+              </Button>
             </div>
           </div>
         )}
 
         <div className="coach-composer">
-          <textarea
+          <Input.TextArea
             className="coach-input"
             value={input}
             disabled={busy}
@@ -296,23 +346,23 @@ export default function SkillCoach({ onClose, onSaved, onToast }: Props) {
             }}
             rows={2}
           />
-          <button className="btn primary coach-send" disabled={busy || !input.trim()} onClick={() => void send()}>
+          <Button type="primary" className="btn primary coach-send" disabled={busy || !input.trim()} onClick={() => void send()}>
             {busy ? '…' : '发送'}
-          </button>
+          </Button>
         </div>
 
         <div className="coach-foot">
-          <span>密码/密钥只用于本轮验证，不要写进技能文档；教练会改成环境变量占位符。</span>
+          <Typography.Text type="secondary">密码/密钥只用于本轮验证，不要写进技能文档；教练会改成环境变量占位符。</Typography.Text>
           <div>
             {messages.length > 0 && !edit && (
-              <button className="btn" disabled={busy} onClick={() => void send('信息够了，请现在输出完整的 SKILL.md 草案。')}>
+              <Button className="btn" disabled={busy} onClick={() => void send('信息够了，请现在输出完整的 SKILL.md 草案。')}>
                 生成草案
-              </button>
+              </Button>
             )}
-            <button className="btn" onClick={onClose}>关闭</button>
+            <Button className="btn" onClick={onClose}>关闭</Button>
           </div>
         </div>
-      </div>
-    </div>
+      </Modal>
+    </AntdThemeProvider>
   );
 }

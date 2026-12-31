@@ -25,6 +25,8 @@ import {
   upsertP2PAgent,
   upsertP2PHuman,
   createGroup,
+  createAgentClone,
+  listAgentClones,
   createModel,
   createTask,
   deleteAgent,
@@ -44,6 +46,7 @@ import {
   getAgent,
   getOrCreateInstanceId,
   getServer,
+  getServerConnectionDetail,
   getServerCredentials,
   getConversation,
   getDefaultModel,
@@ -63,6 +66,7 @@ import {
   listMessages,
   searchAll,
   listServers,
+  listServerConnections,
   listModels,
   listTasks,
   listTaskChains,
@@ -1224,12 +1228,21 @@ function validServerInput(b: any): { host: string; port: number; username: strin
   return { host, port, username };
 }
 
+function validServerAgentId(raw: unknown): string | { error: string } {
+  const id = typeof raw === 'string' ? raw.trim() : '';
+  if (!id) return '';
+  if (!getAgent(id)) return { error: '关联智能体不存在' };
+  return id;
+}
+
 app.get('/api/servers', (c) => c.json({ data: listServers() }));
 
 app.post('/api/servers', async (c) => {
   const b = await c.req.json().catch(() => ({} as any));
   const v = validServerInput(b);
   if ('error' in v) return c.json({ error: v.error }, 400);
+  const agentV = validServerAgentId(b?.agentId);
+  if (typeof agentV !== 'string') return c.json({ error: agentV.error }, 400);
   let keyPath = '';
   let keyName = '';
   if (typeof b?.keyContent === 'string' && b.keyContent.trim()) {
@@ -1248,8 +1261,10 @@ app.post('/api/servers', async (c) => {
     username: v.username,
     keyPath,
     keyName,
+    keyGenerated: false,
     password: typeof b?.password === 'string' ? b.password : undefined,
     passphrase: typeof b?.passphrase === 'string' ? b.passphrase : undefined,
+    agentId: agentV,
     note: String(b?.note ?? ''),
   });
   return c.json({ data: server }, 201);
@@ -1277,6 +1292,12 @@ app.patch('/api/servers/:id', async (c) => {
     keyPath = '';
     keyName = '';
   }
+  let agentId: string | undefined;
+  if (b?.agentId !== undefined) {
+    const av = validServerAgentId(b.agentId);
+    if (typeof av !== 'string') return c.json({ error: av.error }, 400);
+    agentId = av;
+  }
 
   updateServer(id, {
     name: typeof b?.name === 'string' ? b.name.trim() || v.host : undefined,
@@ -1286,8 +1307,10 @@ app.patch('/api/servers/:id', async (c) => {
     note: typeof b?.note === 'string' ? b.note : undefined,
     keyPath,
     keyName,
+    keyGenerated: keyPath !== undefined ? false : undefined,
     password: b?.clearPassword === true ? '' : typeof b?.password === 'string' && b.password ? b.password : undefined,
     passphrase: b?.clearPassphrase === true ? '' : typeof b?.passphrase === 'string' && b.passphrase ? b.passphrase : undefined,
+    agentId,
   });
   if (keyPath && old.keyPath && old.keyPath !== keyPath && old.keyPath.startsWith(sshKeyDir)) {
     try { unlinkSync(old.keyPath); } catch { /* ignore */ }
@@ -1360,7 +1383,7 @@ async function installAgentKeyForServer(id: string): Promise<{ ok: true; server:
     return { ok: false, status: 502, error: '公钥已写入，但用新私钥连接失败：' + (check.error || '未知错误') };
   }
 
-  updateServer(id, { keyPath: file, keyName: `${server.host}_agent_ed25519` });
+  updateServer(id, { keyPath: file, keyName: `${server.host}_agent_ed25519`, keyGenerated: true });
   return { ok: true, server: getServer(id)! };
 }
 
@@ -1411,11 +1434,35 @@ app.post('/api/ssh/test', async (c) => {
 
 /* ---------- 服务器维护：页面内嵌 SSH 终端（xterm.js + ssh2） ---------- */
 
+function serverConnectionOperator(c: any): string {
+  const uid = String(c.req.header('x-sbot-user') ?? '').trim();
+  if (uid) {
+    const human = getHuman(uid);
+    if (human?.name) return human.name;
+  }
+  return '本机用户';
+}
+
+app.get('/api/servers/:id/connections', (c) => {
+  const id = c.req.param('id');
+  if (!getServer(id)) return c.json({ error: '服务器不存在' }, 404);
+  const limit = Number(c.req.query('limit')) || 100;
+  return c.json({ data: listServerConnections(id, limit) });
+});
+
+app.get('/api/servers/:id/connections/:cid', (c) => {
+  const id = c.req.param('id');
+  if (!getServer(id)) return c.json({ error: '服务器不存在' }, 404);
+  const detail = getServerConnectionDetail(id, c.req.param('cid'));
+  if (!detail) return c.json({ error: '连接记录不存在' }, 404);
+  return c.json({ data: detail });
+});
+
 app.post('/api/servers/:id/terminal', async (c) => {
   const id = c.req.param('id');
   const b = await c.req.json().catch(() => ({} as any));
   try {
-    const info = await createTerminalSession(id, b?.cols, b?.rows);
+    const info = await createTerminalSession(id, b?.cols, b?.rows, serverConnectionOperator(c));
     return c.json({ data: info }, 201);
   } catch (e) {
     return c.json({ error: String((e as Error)?.message ?? e) }, 400);
@@ -1480,7 +1527,8 @@ app.post('/api/servers/:id/terminal/:sid/input', async (c) => {
   if (!getTerminalSessionInfo(sid, serverId)) return c.json({ error: '终端会话不存在或已关闭' }, 404);
   const b = await c.req.json().catch(() => ({} as any));
   const data = typeof b?.data === 'string' ? b.data : '';
-  const ok = writeTerminalInput(sid, data);
+  const source = b?.source === 'ai' ? 'ai' : 'keyboard';
+  const ok = writeTerminalInput(sid, data, source);
   if (!ok) return c.json({ error: '写入终端失败，会话可能已断开' }, 404);
   return c.json({ data: { ok: true } });
 });
@@ -3790,6 +3838,8 @@ app.get('/api/usage/summary', async (c) => {
 /** ---------- 连接拓扑（客户端 → 各服务/模型） ---------- */
 
 let topologyCache: { at: number; data: unknown } | null = null;
+/** 正在探测中的拓扑请求：并发到达的请求共享同一次结果，避免重复等 Mattermost / RAGFlow 超时 */
+let topologyInFlight: Promise<unknown> | null = null;
 
 /**
  * 各服务在「S-BOT 作为内网大脑」里的定位：
@@ -3894,7 +3944,8 @@ app.get('/api/topology', async (c) => {
   if (!force && topologyCache && Date.now() - topologyCache.at < 20_000) {
     return c.json({ data: topologyCache.data });
   }
-
+  if (topologyInFlight) return c.json({ data: await topologyInFlight });
+  const pending = (async () => {
   const s = getSettings();
   const withTimeout = <T,>(p: Promise<T>, ms: number): Promise<T | null> =>
     Promise.race([p.catch(() => null), new Promise<null>((res) => setTimeout(() => res(null), ms))]);
@@ -4173,7 +4224,14 @@ app.get('/api/topology', async (c) => {
     },
   };
   topologyCache = { at: Date.now(), data };
-  return c.json({ data });
+  return data;
+  })().finally(() => { topologyInFlight = null; });
+  topologyInFlight = pending;
+  try {
+    return c.json({ data: await pending });
+  } catch (e) {
+    return c.json({ error: String((e as Error)?.message ?? e) }, 500);
+  }
 });
 
 /** 汇总一个模型的能力画像：是什么 / 能干什么 / 不能干什么 / 适合什么任务 */
@@ -4611,11 +4669,19 @@ function agentExperienceFields(raw: any) {
   };
 }
 
+/** 创建者身份：负责人固定为该创建者的显示名，不允许在编辑时修改 */
+function agentCreatorFromRequest(c: any): { id: string; name: string } {
+  const id = String(c.req.header('x-sbot-user') ?? '').trim();
+  const human = id ? getHuman(id) : null;
+  return { id, name: human?.name || id };
+}
+
 app.post('/api/agents', async (c) => {
   const b = await c.req.json().catch(() => ({} as any));
   const name = String(b?.name ?? '').trim();
   const role = String(b?.role ?? '').trim();
   if (!name || !role) return c.json({ error: 'name and role required' }, 400);
+  const creator = agentCreatorFromRequest(c);
 
   const agent = createAgent({
     name,
@@ -4625,7 +4691,7 @@ app.post('/api/agents', async (c) => {
     avatar: typeof b?.avatar === 'string' ? b.avatar.slice(0, 400_000) : '',
     systemPrompt: String(b?.systemPrompt ?? ''),
     description: String(b?.description ?? ''),
-    ...agentExperienceFields(b),
+    ...agentExperienceFields({ ...b, owner: creator.name }),
     visibility: b?.visibility === 'private' ? 'private' : 'team',
     tools: normalizeAgentTools(b?.tools),
     modelId: b?.modelId ? String(b.modelId) : null,
@@ -4636,7 +4702,7 @@ app.post('/api/agents', async (c) => {
           .map((s) => s.trim())
           .filter(Boolean),
     kbIds: Array.isArray(b?.kbIds) ? b.kbIds.map((s: unknown) => String(s)) : [],
-    ownerId: c.req.header('x-sbot-user') || null,
+    ownerId: creator.id || null,
     group: String(b?.group ?? '').trim(),
     tags: Array.isArray(b?.tags) ? b.tags.map((s: unknown) => String(s).trim()).filter(Boolean) : [],
     shared: b?.shared === true,
@@ -4681,7 +4747,6 @@ app.patch('/api/agents/:id', async (c) => {
       ? (b.modelParams && typeof b.modelParams === 'object' ? normalizeModelParams(b.modelParams) : {})
       : undefined,
     version: typeof b?.version === 'string' ? normalizeAgentVersion(b.version) : undefined,
-    owner: typeof b?.owner === 'string' ? normalizeAgentOwner(b.owner) : undefined,
     visibility: b?.visibility === 'private' ? 'private' : b?.visibility === 'team' ? 'team' : undefined,
     tools: typeof b?.tools === 'object' && b.tools ? normalizeAgentTools(b.tools) : undefined,
     modelId: b?.modelId === null ? null : typeof b?.modelId === 'string' ? b.modelId : undefined,
@@ -4783,7 +4848,7 @@ app.put('/api/agents/:id/manifest', async (c) => {
   const author = String(b?.author ?? '');
   const beforeVersion = agent.version || '1.0.0';
   const prevReleasedId = listAgentVersions(id).find((x) => x.status === 'released')?.id ?? '';
-  updateAgent(id, manifestAgentPatch(m) as any);
+  updateAgent(id, { ...manifestAgentPatch(m), owner: agent.owner } as any);
   const updatedAgent = getAgent(id)!;
   const snap = buildAgentSnapshot(updatedAgent);
   const v = recordAgentVersion(id, {
@@ -5157,8 +5222,9 @@ app.post('/api/agents/import', async (c) => {
     return c.json({ error: `已存在同名智能体「${m.basic.name}」，传 overwrite: true 覆盖` }, 409);
   }
   let agentId: string;
+  const creator = agentCreatorFromRequest(c);
   if (existing) {
-    updateAgent(existing.id, manifestAgentPatch(m) as any);
+    updateAgent(existing.id, { ...manifestAgentPatch(m), owner: existing.owner } as any);
     agentId = existing.id;
   } else {
     const created = createAgent({
@@ -5186,7 +5252,8 @@ app.post('/api/agents/import', async (c) => {
       tags: [],
       shared: false,
       version: m.basic.version,
-      owner: m.basic.owner ?? '',
+      owner: creator.name || m.basic.owner || '',
+      ownerId: creator.id || null,
       manifest: m as unknown as Record<string, unknown>,
     });
     agentId = created.id;
@@ -5225,7 +5292,7 @@ app.get('/api/agents/:id/memory', (c) => {
   const q = String(c.req.query('q') ?? '').trim();
   const convs = listConversations().filter((cv) => cv.members.some((m) => m.memberType === 'agent' && m.memberId === id));
   const dm = convs
-    .filter((cv) => cv.type === 'dm')
+    .filter((cv) => cv.type === 'dm' && !cv.cloneOfAgentId)
     .sort((a, b) => b.updatedAt - a.updatedAt)[0] ?? null;
   const meta = dm ? agentMemoryMeta(dm.id, 6) : { total: 0, crossIds: [] as string[] };
   const source = dm
@@ -5291,7 +5358,7 @@ app.get('/api/agents/:id/export', (c) => {
   let conversationId: string | null = null;
   if (withMemory) {
     const dm = listConversations()
-      .filter((cv) => cv.type === 'dm' && cv.members.some((m) => m.memberId === id))
+      .filter((cv) => cv.type === 'dm' && !cv.cloneOfAgentId && cv.members.some((m) => m.memberId === id))
       .sort((a, b) => b.updatedAt - a.updatedAt)[0];
     const messages = dm
       ? listMessages(dm.id, 2000).filter((m) => m.status === 'done' && (m.role === 'user' || m.role === 'assistant'))
@@ -5758,13 +5825,23 @@ app.post('/api/tasks', async (c) => {
   const b = await c.req.json().catch(() => ({} as any));
   const title = String(b?.title ?? '').trim();
   if (!title) return c.json({ error: 'title required' }, 400);
+  const serverId = b?.serverId ? String(b.serverId).trim() : '';
+  const boundServer = serverId ? getServer(serverId) : null;
+  if (serverId && !boundServer) return c.json({ error: '服务器不存在' }, 404);
+  let assigneeId = b?.assigneeId ? String(b.assigneeId) : null;
+  // 从服务器维护页产生的任务：未显式指定时自动指派给服务器的关联智能体
+  if (!assigneeId && boundServer?.agentId) assigneeId = boundServer.agentId;
+  const serverLine = boundServer
+    ? `---\n关联服务器：${boundServer.name || boundServer.host}（${boundServer.username ? `${boundServer.username}@` : ''}${boundServer.host}:${boundServer.port}）`
+    : '';
+  const description = [String(b?.description ?? '').trim(), serverLine].filter(Boolean).join('\n\n');
   const task = createTask({
     title,
-    description: String(b?.description ?? ''),
+    description,
     conversationId: b?.conversationId ? String(b.conversationId) : null,
-    creatorName: String(b?.creatorName ?? '未知'),
+    creatorName: String(b?.creatorName ?? (boundServer ? '服务器维护' : '未知')),
     priority: ['high', 'mid', 'low'].includes(b?.priority) ? b.priority : 'mid',
-    assigneeId: b?.assigneeId ? String(b.assigneeId) : null,
+    assigneeId,
     dueDate: b?.dueDate !== undefined && b?.dueDate !== null && Number.isFinite(Number(b.dueDate)) && Number(b.dueDate) > 0
       ? Number(b.dueDate)
       : null,
@@ -6454,6 +6531,37 @@ function homeStatsSentence(stats: HomeGreetingStats): string {
   return `目前还有 ${parts.join('、')}。`;
 }
 
+/** 各时段打气词开头的正能量图标，让打字机问候更明亮、更有元气 */
+const HOME_CHEER_ICON: Record<HomeGreetingMoment['period'], string> = {
+  early: '🌅',
+  morning: '☀️',
+  noon: '🍀',
+  afternoon: '✨',
+  evening: '🌈',
+  late: '🌙',
+};
+
+/** 各时段打气词末尾附带的能量颜文字，让打字机问候更轻松、更有元气 */
+const HOME_CHEER_KAOMOJI: Record<HomeGreetingMoment['period'], string> = {
+  early: '(๑•̀ㅂ•́)و✧',
+  morning: '٩(ˊᗜˋ*)و',
+  noon: '(*´▽｀*)',
+  afternoon: '(ง •̀_•́)ง',
+  evening: '(*^▽^*)',
+  late: '♡( ◡‿◡ )',
+};
+
+/** 确保 AI / 兜底生成的问候语都以时段能量图标开头、以能量颜文字结尾 */
+function decorateHomeGreetingSub(raw: string, period: HomeGreetingMoment['period']): string {
+  let s = cleanHomeGreetingText(raw);
+  const icon = HOME_CHEER_ICON[period];
+  const kaomoji = HOME_CHEER_KAOMOJI[period];
+  if (!/^\p{Extended_Pictographic}/u.test(s)) s = `${icon} ${s}`;
+  const hasKaomoji = /\([^()]{1,16}\)|♡|٩|✧|๑|و/u.test(s);
+  if (!hasKaomoji) s = `${s} ${kaomoji}`;
+  return s;
+}
+
 function buildHomeGreetingFallback(name: string, stats: HomeGreetingStats, moment: HomeGreetingMoment): HomeGreetingResult {
   const greetMap: Record<HomeGreetingMoment['period'], string> = {
     early: '早上好',
@@ -6487,6 +6595,7 @@ function buildHomeGreetingFallback(name: string, stats: HomeGreetingStats, momen
     sub += festivalText;
     if (stats.activeCount > 0) sub += `还有 ${stats.activeCount} 件待办不着急，我们明天一件件来。`;
   }
+  sub = decorateHomeGreetingSub(sub, moment.period);
   return {
     greet,
     sub,
@@ -6540,7 +6649,7 @@ const HOME_GREETING_PROMPT = `你是 S-BOT 首页的问候与陪伴助手，要�
    - 下午（14:00-18:00）：稳住节奏、正向鼓励，别太赶；
    - 晚上（18:00-23:00）：肯定今天的付出，提醒吃晚饭、放松；
    - 深夜（23:00-5:00）：温柔劝休息、别熬夜，不要催任务。
-2. sub：1~2 句，50~95 个汉字，温暖、具体、有正向激励，可带最多 1 个 emoji，不要换行，不要用引号包住整句。如果 facts 中提供了 previousSub，请换一个全新的角度和说法写 sub，不要与 previousSub 相同或雷同（用户会每隔一分钟看到一条新的关心）。
+2. sub：1~2 句，50~95 个汉字，温暖、具体、有正向激励；句首必须带 1 个贴合时段的能量图标（如早上 ☀️/🌅、中午 🍀、下午 ✨、晚上 🌈、深夜 🌙，也可用 💪🌱🌟），句末必须带 1 个正能量颜文字（如 (๑•̀ㅂ•́)و✧、٩(ˊᗜˋ*)و、(ง •̀_•́)ง、(*^▽^*)、♡( ◡‿◡ )，可再带最多 1 个 emoji），不要换行，不要用引号包住整句。如果 facts 中提供了 previousSub，请换一个全新的角度和说法写 sub，不要与 previousSub 相同或雷同（用户会每隔一分钟看到一条新的关心）。
 3. 节日：只能使用 <facts> 中 festivals 提供的节日、daysUntil 和 restDays。若有 daysUntil <= 15 的节日，自然提一句“再过 N 天就是 XX，预计可以连休 X 天左右”；restDays 为 1 或未提供时可以不提假期天数；措辞可用“预计/左右”。不要编造任何未提供的节日、公历日期或放假安排；若没有临近节日，不要硬提。
 4. 任务：结合 stats 轻轻带一句任务节奏（有任务时鼓励一件件推进，没任务时鼓励放松），不要机械罗列所有数字，不要虚构任务内容。
 5. 不要编造天气、日程、新闻或用户个人信息。若 name 为空或“同事”，可用“你”或不带称呼。
@@ -6606,7 +6715,8 @@ app.post('/api/home-greeting', async (c) => {
       if (match) {
         const json = JSON.parse(match[0]) as Record<string, unknown>;
         const greet = cleanHomeGreetingPrefix(String(json.greet ?? json.greeting ?? ''), name);
-        const sub = cleanHomeGreetingSub(String(json.sub ?? json.subtitle ?? ''));
+        const subRaw = cleanHomeGreetingSub(String(json.sub ?? json.subtitle ?? ''));
+        const sub = subRaw ? decorateHomeGreetingSub(subRaw, moment.period).slice(0, 260) : '';
         if (greet && sub) {
           result = {
             greet,
@@ -7514,6 +7624,28 @@ app.post('/api/home/actions/:id/cancel', (c) => {
   return c.json({ ok: true });
 });
 
+/** 提示词里提到某台维护中的服务器时，返回它绑定的关联智能体（名称 / 地址匹配，优先最长名称） */
+function findServerBoundAgentForText(text: string): { serverId: string; agentId: string; agentName: string; serverName: string } | null {
+  const normalized = String(text ?? '').toLowerCase();
+  if (!normalized.trim()) return null;
+  const candidates = listServers()
+    .filter((s) => s.agentId && s.agentName)
+    .filter((s) => {
+      const name = (s.name || '').trim().toLowerCase();
+      const host = (s.host || '').trim().toLowerCase();
+      return (name.length >= 2 && normalized.includes(name)) || (host.length >= 4 && normalized.includes(host));
+    })
+    .sort((a, b) => (b.name || '').length - (a.name || '').length);
+  const picked = candidates[0];
+  if (!picked) return null;
+  return {
+    serverId: picked.id,
+    agentId: picked.agentId,
+    agentName: picked.agentName,
+    serverName: picked.name || picked.host,
+  };
+}
+
 app.post('/api/task-chains', async (c) => {
   const b = await c.req.json().catch(() => ({} as any));
   const parts = Array.isArray(b?.parts) ? b.parts : [];
@@ -7685,8 +7817,13 @@ app.post('/api/task-chains', async (c) => {
     }];
   }
 
-  // 第二步：专门把任务步骤指派给专业对口的智能体（独立调用，避免规划时随手乱选）
-  if (steps.length && agents.length) {
+  // 若需求明确提到某台服务器，且该服务器已关联智能体：产生的任务统一属于这个智能体
+  const boundServer = findServerBoundAgentForText(`${prompt}\n${title}`);
+  if (steps.length && boundServer) {
+    steps = steps.map((s) => ({ ...s, agentId: boundServer.agentId, agentName: boundServer.agentName }));
+    summary = `已拆分为 ${steps.length} 个任务，并统一指派给服务器「${boundServer.serverName}」的关联智能体「${boundServer.agentName}」`;
+  } else if (steps.length && agents.length) {
+    // 第二步：专门把任务步骤指派给专业对口的智能体（独立调用，避免规划时随手乱选）
     const assignments = await assignAgentsForSteps(steps, agents, creatorName);
     steps = steps.map((s, i) => ({ ...s, ...assignments[i] }));
   }
@@ -8121,6 +8258,26 @@ app.post('/api/conversations/dm', async (c) => {
   const agentId = String(b?.agentId ?? '');
   if (!getAgent(agentId)) return c.json({ error: 'agent not found' }, 404);
   return c.json({ data: ensureDm(agentId) });
+});
+
+/* ---------- 智能体分身：同一智能体的多个独立会话 ---------- */
+
+app.get('/api/agents/:id/clones', (c) => {
+  const id = c.req.param('id');
+  if (!getAgent(id)) return c.json({ error: '智能体不存在' }, 404);
+  return c.json({ data: listAgentClones(id) });
+});
+
+/** 给智能体新建一个或多个分身会话（各自独立引擎会话与工作区），返回新建的分身会话 */
+app.post('/api/agents/:id/clones', async (c) => {
+  const agentId = c.req.param('id');
+  const agent = getAgent(agentId);
+  if (!agent) return c.json({ error: '智能体不存在' }, 404);
+  const b = await c.req.json().catch(() => ({} as any));
+  const count = Math.max(1, Math.min(Number(b?.count) || 1, 16));
+  const clones = Array.from({ length: count }, () => createAgentClone(agentId));
+  for (const cl of clones) broadcast('conversations', cl);
+  return c.json({ data: { agentId, agentName: agent.name, clones } }, 201);
 });
 
 app.get('/api/conversations/:id', (c) => {
@@ -9505,6 +9662,8 @@ function senderName(conv: Conversation, m: { authorId: string | null; authorName
 
 /** 智能体的跨会话记忆：把它在私聊里的最近发言带进来，让它在群里也记得之前聊过什么 */
 function crossConversationMemory(agentId: string, currentConvId: string, limit = 6): string {
+  // 分身会话要求上下文彼此隔离，不注入默认私聊的跨会话记忆
+  if (getConversation(currentConvId)?.cloneOfAgentId) return '';
   const msgs = agentCrossMemory(agentId, currentConvId, limit);
   if (!msgs.length) return '';
   const lines = msgs.map((m) => {
@@ -9515,12 +9674,15 @@ function crossConversationMemory(agentId: string, currentConvId: string, limit =
 }
 
 /** 已维护的服务器：让智能体知道有哪些机器、用什么命令非交互连接 */
-function serversContext(): string {
+function serversContext(currentAgentId = ''): string {
   const list = listServers().filter((s) => s.keyPath && s.host);
   if (!list.length) return '';
   const lines = list.map((s) => {
     const target = `${s.username ? `${s.username}@` : ''}${s.host}`;
-    return `- ${s.name || s.host}：ssh -i "${s.keyPath}" -o StrictHostKeyChecking=accept-new -o BatchMode=yes -p ${s.port} ${target} "<要执行的命令>"`;
+    const owner = s.agentId && s.agentName
+      ? `（关联智能体：${s.agentName}${s.agentId === currentAgentId ? '，即你' : ''}；涉及该服务器的任务归该关联智能体负责）`
+      : '';
+    return `- ${s.name || s.host}${owner}：ssh -i "${s.keyPath}" -o StrictHostKeyChecking=accept-new -o BatchMode=yes -p ${s.port} ${target} "<要执行的命令>"`;
   });
   return [
     '【可连接的服务器（用 shell 工具非交互执行；不要用需要输入密码的交互式 ssh）】',
@@ -9631,7 +9793,7 @@ function buildOpencodePrompt(
   ].filter(Boolean).join('\n');
 
   const memory = crossConversationMemory(agent.id, conv.id);
-  const servers = serversContext();
+  const servers = serversContext(agent.id);
 
   // 浏览器 MCP：告诉模型直接用 playwright 工具，别去跑 npm/npx 安装
   const browserKit = getSettings().browserEnabled ? browserMcpLauncher() : null;
@@ -10149,7 +10311,7 @@ async function runExecution(plan: ExecutionPlanPart, allowTools: boolean): Promi
     authorId: agent.id,
     role: 'assistant',
     text: allowTools
-      ? `开始实现：${plan.title}。本次任务已允许工具操作，我直接写文件。`
+      ? `开始实现：${plan.title}。本次任务已允许使用工具，将按当前会话的权限设置执行。`
       : `开始实现：${plan.title}。先产出可预览的单文件版本。`,
   });
 
@@ -10189,9 +10351,23 @@ async function runExecution(plan: ExecutionPlanPart, allowTools: boolean): Promi
               sessionId: session.sessionId,
               prompt,
               signal: new AbortController().signal,
-              autoApprove: true,
+              permissionMode: conv.permissionMode ?? 'supervised',
             })) {
-              if (ev.type === 'error' || ev.type === 'loop-stop') break;
+              if (ev.type === 'permission') {
+                // 后台“原型实现”同样遵守会话权限模式：需要审批时走全局待处理列表 + 广播，前端弹审批卡片
+                const payload = {
+                  agentId: agent.id,
+                  messageId: '',
+                  requestID: ev.requestID,
+                  action: ev.action,
+                  resources: ev.resources,
+                  conversationId: plan.conversationId,
+                };
+                pendingPermissions.set(ev.requestID, { ...payload, at: Date.now() });
+                broadcast('permission.ask', payload, plan.conversationId);
+              } else if (ev.type === 'error' || ev.type === 'loop-stop') {
+                break;
+              }
             }
           },
         );
@@ -11789,7 +11965,18 @@ app.post('/api/conversations/:id/messages', async (c) => {
 
   return streamSSE(c, async (stream) => {
     let aborted = false;
+    let clientClosed = false;
     const abortCtl = new AbortController();
+    // SSE 只是视图：页面刷新/断开后不再中止后台生成，只停止继续向旧连接写事件
+    const writeSSE = async (payload: { event: string; data: string }) => {
+      if (clientClosed) return;
+      try {
+        await stream.writeSSE(payload);
+      } catch {
+        clientClosed = true;
+      }
+    };
+    const runStream = { writeSSE };
 
     // 同一条会话还在一轮里：先等它收尾（最多 90 秒），等不到才把它掐掉接管。
     // 之前这里没有保护，新消息会直接打进还在执行/等审批的会话，几秒内空着失败。
@@ -11797,7 +11984,8 @@ app.post('/api/conversations/:id/messages', async (c) => {
     const runCtl = {
       abort: () => {
         aborted = true;
-        liveRuns.delete(id);
+        // 不在这里立刻删 liveRuns：等这一轮把已生成内容落库、finally 清理时再删，
+        // 刷新后的客户端才能看到 running 直到最终消息保存完成。
         abortCtl.abort();
         resolveHumanWait(runId, 'skip');
       },
@@ -11811,7 +11999,8 @@ app.post('/api/conversations/:id/messages', async (c) => {
     activeRuns.set(id, runCtl);
 
     stream.onAbort(() => {
-      runCtl.abort();
+      // 页面刷新/切走后浏览器会断开 SSE，但后台回答继续跑；只停止继续写 SSE
+      clientClosed = true;
     });
 
     let opencodeOn = false;
@@ -11827,7 +12016,7 @@ app.post('/api/conversations/:id/messages', async (c) => {
       }
     }
 
-    await stream.writeSSE({
+    await writeSSE({
       event: 'run.start',
       data: JSON.stringify({
         runId,
@@ -11843,13 +12032,13 @@ app.post('/api/conversations/:id/messages', async (c) => {
     console.log('[run]', JSON.stringify({ conv: conv.title, mode: conv.discussionMode, targets, suppressRun, opencodeOn, p2pHost: p2pGroup?.hostId ?? null, selfId: getLanIdentity().id }));
     if (p2pGroup && p2pGroup.hostId && p2pGroup.hostId !== getLanIdentity().id) {
       console.log('[run] 本机不是 P2P 群主，转发给群主，不本地跑');
-      await stream.writeSSE({ event: 'run.end', data: '{}' });
+      await writeSSE({ event: 'run.end', data: '{}' });
       return;
     }
 
     // 群聊如果配了聊天逻辑图，按图执行
     if (autoTask) {
-      await stream.writeSSE({
+      await writeSSE({
         event: 'task.bound',
         data: JSON.stringify({ task: autoTask }),
       });
@@ -11871,7 +12060,19 @@ app.post('/api/conversations/:id/messages', async (c) => {
         opencodeOn,
         aborted: () => aborted,
         signal: abortCtl.signal,
-        stream,
+        stream: runStream,
+        onPermission: (agentId, ev) => {
+          const payload = {
+            agentId,
+            messageId: '',
+            requestID: ev.requestID,
+            action: ev.action,
+            resources: ev.resources,
+            conversationId: id,
+          };
+          pendingPermissions.set(ev.requestID, { ...payload, at: Date.now() });
+          broadcast('permission.ask', payload, id);
+        },
       });
 
       // P2P 群：把流程里产生的智能体发言转发给远端真人
@@ -11894,7 +12095,7 @@ app.post('/api/conversations/:id/messages', async (c) => {
                 text: `任务「${pendingTask.title}」看起来已经完成，@${pendingTask.creatorName === '我' || pendingTask.creatorName === '未知' ? '你' : pendingTask.creatorName} 确认一下？`,
                 parts: [{ type: 'task-confirm', taskId: pendingTask.id, title: pendingTask.title }],
               });
-              await stream.writeSSE({
+              await writeSSE({
                 event: 'task.confirm',
                 data: JSON.stringify({ message: confirmMessage, task: getTask(pendingTask.id) }),
               });
@@ -11905,7 +12106,7 @@ app.post('/api/conversations/:id/messages', async (c) => {
         }
       }
 
-      await stream.writeSSE({ event: 'run.end', data: '{}' });
+      await writeSSE({ event: 'run.end', data: '{}' });
       return;
     }
 
@@ -11933,17 +12134,17 @@ app.post('/api/conversations/:id/messages', async (c) => {
       let citations: Array<{ n: number; kb: string; doc: string; score: number; text: string }> = [];
       let retrievalWarning = '';
       if (agent.kbIds.length) {
-        await stream.writeSSE({ event: 'retrieval.start', data: JSON.stringify({ agentId }) });
+        await writeSSE({ event: 'retrieval.start', data: JSON.stringify({ agentId }) });
         citations = await retrieve(text, agent.kbIds);
         if (!citations.length) retrievalWarning = ragflowLastError();
-        await stream.writeSSE({ event: 'retrieval.done', data: JSON.stringify({ agentId, count: citations.length }) });
+        await writeSSE({ event: 'retrieval.done', data: JSON.stringify({ agentId, count: citations.length }) });
       }
 
       const route = pickModelFor(agent, conv, text);
       const picked = route.model;
 
       const messageId = `tmp_${agentId}_${Date.now().toString(36)}`;
-      await stream.writeSSE({
+      await writeSSE({
         event: 'message.start',
         data: JSON.stringify({
           id: messageId,
@@ -11960,6 +12161,17 @@ app.post('/api/conversations/:id/messages', async (c) => {
       let full = '';
       let failed = false;
       let usedOpencode = false;
+      // 无论走执行引擎还是普通模型，都先建立本轮实时快照，刷新后可以恢复正在回复的气泡
+      liveRuns.set(id, {
+        agentId,
+        agentName: agent.name,
+        agentRole: agent.role,
+        agentColor: agent.color,
+        agentInitial: agent.initial,
+        text: '',
+        tools: [],
+        startedAt: Date.now(),
+      });
       let usedModelId: string | null = picked?.id ?? null;
       /** 效能中心：记录本次智能体执行过程（耗时、工具调用、步骤），落库到 agent_runs */
       const effStartedAt = Date.now();
@@ -11991,6 +12203,7 @@ app.post('/api/conversations/:id/messages', async (c) => {
         const reply = await p2pRequestAgentTurn(conv, agentId, localAgentId, roundText, history);
         if (reply?.text) {
           full = reply.text;
+          { const lr = liveRuns.get(id); if (lr) lr.text = full; }
         } else {
           full = '（对方机器暂时没有响应，稍后再试一次）';
           failed = true;
@@ -12042,7 +12255,7 @@ app.post('/api/conversations/:id/messages', async (c) => {
               full += ev.text;
               const lr = liveRuns.get(id);
               if (lr) lr.text = full;
-              await stream.writeSSE({ event: 'message.delta', data: JSON.stringify({ id: messageId, delta: ev.text }) });
+              await writeSSE({ event: 'message.delta', data: JSON.stringify({ id: messageId, delta: ev.text }) });
             } else if (ev.type === 'tool') {
               sawEvent = true;
               const existing = tools.find((t) => t.toolId === ev.id);
@@ -12068,7 +12281,7 @@ app.post('/api/conversations/:id/messages', async (c) => {
               }
               const lr = liveRuns.get(id);
               if (lr) lr.tools = tools.map((t) => ({ toolId: t.toolId, name: t.name, detail: t.detail, status: t.status, output: t.output, durationMs: t.durationMs }));
-              await stream.writeSSE({
+              await writeSSE({
                 event: 'tool',
                 data: JSON.stringify({
                   id: messageId,
@@ -12102,7 +12315,7 @@ app.post('/api/conversations/:id/messages', async (c) => {
                 writeSuccess.push(f);
                 broadcast('workspace.changed', { file: f, name: wrote.name }, id);
               }
-              await stream.writeSSE({
+              await writeSSE({
                 event: 'tool',
                 data: JSON.stringify({
                   id: messageId,
@@ -12114,7 +12327,7 @@ app.post('/api/conversations/:id/messages', async (c) => {
               });
             } else if (ev.type === 'compacting') {
               // 执行引擎在整理记忆：让界面显示「正在整理记忆…」
-              await stream.writeSSE({
+              await writeSSE({
                 event: 'compacting',
                 data: JSON.stringify({ id: messageId, agentId, on: ev.on }),
               });
@@ -12130,7 +12343,7 @@ app.post('/api/conversations/:id/messages', async (c) => {
               };
               pendingPermissions.set(ev.requestID, { ...payload, at: Date.now() });
               broadcast('permission.ask', payload, id);
-              await stream.writeSSE({ event: 'permission.ask', data: JSON.stringify(payload) });
+              await writeSSE({ event: 'permission.ask', data: JSON.stringify(payload) });
             } else if (ev.type === 'form') {
               effSteps.push({ name: '等待人工确认', detail: String(ev.title ?? '需要填写确认表单').slice(0, 120), status: 'warn', at: Date.now() });
               const payload = {
@@ -12143,7 +12356,7 @@ app.post('/api/conversations/:id/messages', async (c) => {
               };
               pendingForms.set(ev.formID, { ...payload, at: Date.now() });
               broadcast('form.ask', payload, id);
-              await stream.writeSSE({ event: 'form.ask', data: JSON.stringify(payload) });
+              await writeSSE({ event: 'form.ask', data: JSON.stringify(payload) });
             } else if (ev.type === 'loop-stop') {
               // 循环保护：重复输出 / 工具循环 / 超时 / 输出过长，引擎已中断当前会话
               loopStopped = true;
@@ -12152,7 +12365,7 @@ app.post('/api/conversations/:id/messages', async (c) => {
               const lr = liveRuns.get(id);
               if (lr) lr.text = full;
               effSteps.push({ name: '循环保护', detail: `${ev.reason || '模型重复输出'}，已自动停止`, status: 'warn', at: Date.now() });
-              await stream.writeSSE({ event: 'message.delta', data: JSON.stringify({ id: messageId, delta: notice }) });
+              await writeSSE({ event: 'message.delta', data: JSON.stringify({ id: messageId, delta: notice }) });
               break;
             } else if (ev.type === 'error') {
               if (!full && !sawEvent) {
@@ -12167,7 +12380,7 @@ app.post('/api/conversations/:id/messages', async (c) => {
               } else {
                 failed = true;
                 if (picked?.id) markModelFailure(picked.id);
-                await stream.writeSSE({ event: 'message.error', data: JSON.stringify({ id: messageId, error: ev.message }) });
+                await writeSSE({ event: 'message.error', data: JSON.stringify({ id: messageId, error: ev.message }) });
               }
               break;
             } else if (ev.type === 'done') {
@@ -12183,20 +12396,20 @@ app.post('/api/conversations/:id/messages', async (c) => {
             claimNudge = true;
             const sep = full ? '\n\n' : '';
             full += sep;
-            if (sep) await stream.writeSSE({ event: 'message.delta', data: JSON.stringify({ id: messageId, delta: sep }) });
+            if (sep) await writeSSE({ event: 'message.delta', data: JSON.stringify({ id: messageId, delta: sep }) });
             continue;
           }
           if (attempt === 0 && !failed && !aborted && tools.length === toolsBefore && looksLikePromise(attemptText)) {
             const sep = '\n\n';
             full += sep;
-            await stream.writeSSE({ event: 'message.delta', data: JSON.stringify({ id: messageId, delta: sep }) });
+            await writeSSE({ event: 'message.delta', data: JSON.stringify({ id: messageId, delta: sep }) });
             continue;
           }
           if (fakeFileClaim) {
             // 纠正一轮后仍只说不做：追加明确警告，避免用户被误导
             const warn = '\n\n> ⚠️ 系统校验：本轮没有检测到实际写入文件的工具调用，声称生成的文件不存在，内容并未真正保存到磁盘。请重新要求它生成，或检查目标目录权限。';
             full += warn;
-            await stream.writeSSE({ event: 'message.delta', data: JSON.stringify({ id: messageId, delta: warn }) });
+            await writeSSE({ event: 'message.delta', data: JSON.stringify({ id: messageId, delta: warn }) });
           }
           break;
           }
@@ -12219,7 +12432,7 @@ app.post('/api/conversations/:id/messages', async (c) => {
           } else {
             failed = true;
             if (picked?.id) markModelFailure(picked.id);
-            await stream.writeSSE({ event: 'message.error', data: JSON.stringify({ id: messageId, error: String(err) }) });
+            await writeSSE({ event: 'message.error', data: JSON.stringify({ id: messageId, error: String(err) }) });
           }
         }
       }
@@ -12276,7 +12489,8 @@ app.post('/api/conversations/:id/messages', async (c) => {
             )) {
               if (aborted) break;
               full += delta;
-              await stream.writeSSE({ event: 'message.delta', data: JSON.stringify({ id: messageId, delta }) });
+              { const lr = liveRuns.get(id); if (lr) lr.text = full; }
+              await writeSSE({ event: 'message.delta', data: JSON.stringify({ id: messageId, delta }) });
             }
             if (cand.id !== picked?.id) {
               recordRouteEvent({
@@ -12307,14 +12521,14 @@ app.post('/api/conversations/:id/messages', async (c) => {
         if (lastErr) {
           failed = true;
           if (!full) full = '这次没生成成功，稍后再试。';
-          await stream.writeSSE({ event: 'message.error', data: JSON.stringify({ id: messageId, error: String(lastErr) }) });
+          await writeSSE({ event: 'message.error', data: JSON.stringify({ id: messageId, error: String(lastErr) }) });
         }
         // 普通对话模型没有写文件工具：如果它声称已生成文件，明确提示内容并未落盘，并附上回退原因
         if (!failed && !aborted && full && unverifiedFileClaim(full, workspaceDirFor(id), 0)) {
           const why = opencodeFallbackReason ? `（原因：${opencodeFallbackReason.slice(0, 180)}）` : '';
           const warn = `\n\n> ⚠️ 系统校验：本次未启用执行引擎写文件工具${why}，以上“已生成文件”的内容并未保存到磁盘。请到「设置 → 执行引擎」检查引擎状态后重试。`;
           full += warn;
-          await stream.writeSSE({ event: 'message.delta', data: JSON.stringify({ id: messageId, delta: warn }) });
+          await writeSSE({ event: 'message.delta', data: JSON.stringify({ id: messageId, delta: warn }) });
         }
       }
 
@@ -12384,7 +12598,7 @@ app.post('/api/conversations/:id/messages', async (c) => {
       // P2P 群：把智能体发言转发给远端真人
       void forwardGroupMessage(conv, saved);
 
-      await stream.writeSSE({
+      await writeSSE({
         event: 'message.end',
         data: JSON.stringify({
           id: messageId,
@@ -12432,7 +12646,7 @@ app.post('/api/conversations/:id/messages', async (c) => {
           text: '技术评审结束，确认后可以开始实现。',
           parts: [planPart],
         });
-        await stream.writeSSE({ event: 'execution.plan', data: JSON.stringify({ message: card }) });
+        await writeSSE({ event: 'execution.plan', data: JSON.stringify({ message: card }) });
       }
     }
 
@@ -12451,7 +12665,7 @@ app.post('/api/conversations/:id/messages', async (c) => {
               text: `任务「${pendingTask.title}」看起来已经完成，@${pendingTask.creatorName === '我' || pendingTask.creatorName === '未知' ? '你' : pendingTask.creatorName} 确认一下？`,
               parts: [{ type: 'task-confirm', taskId: pendingTask.id, title: pendingTask.title }],
             });
-            await stream.writeSSE({
+            await writeSSE({
               event: 'task.confirm',
               data: JSON.stringify({ message: confirmMessage, task: getTask(pendingTask.id) }),
             });
@@ -12462,12 +12676,21 @@ app.post('/api/conversations/:id/messages', async (c) => {
       }
     }
 
-    await stream.writeSSE({ event: 'run.end', data: '{}' });
+    await writeSSE({ event: 'run.end', data: '{}' });
     activeAgentSessions.delete(id);
     liveRuns.delete(id);
     finishRun();
     if (activeRuns.get(id) === runCtl) activeRuns.delete(id);
   });
+});
+
+/** 停止某个会话当前正在执行的一轮（刷新后的页面也能用，不依赖原来的 SSE 连接） */
+app.post('/api/conversations/:id/stop', (c) => {
+  const id = c.req.param('id');
+  const run = activeRuns.get(id);
+  if (!run) return c.json({ data: { stopped: false } });
+  run.abort();
+  return c.json({ data: { stopped: true } });
 });
 
 /** 软等待：手动继续 / 跳过 */

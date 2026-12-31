@@ -1,5 +1,33 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Alert,
+  Button,
+  Card,
+  Descriptions,
+  Empty,
+  Flex,
+  Input,
+  List,
+  Modal,
+  Space,
+  Tag,
+  Tooltip,
+  Typography,
+} from 'antd';
+import {
+  DownloadOutlined,
+  InboxOutlined,
+  LinkOutlined,
+  ReloadOutlined,
+  SearchOutlined,
+  SettingOutlined,
+  SyncOutlined,
+  UploadOutlined,
+} from '@ant-design/icons';
+import AntdThemeProvider from './AntdThemeProvider';
+import { LogoLoading, LogoSpin } from './LogoLoading';
+import { Markdown } from './markdown';
+import {
   downloadSamplePluginZip,
   fetchPluginMarket,
   fetchPlugins,
@@ -72,7 +100,14 @@ function versionRelationText(rel: PluginVersionRelation): string {
   return '已是最新';
 }
 
-export default function PluginMarketPage({ onToast, onInstalled, onOpenSettings, onConfirm }: Props) {
+function pluginStatus(p: PluginSummary): { text: string; color: string } {
+  if (!p.enabled) {
+    return p.configured ? { text: '已停用', color: 'default' } : { text: '待配置', color: 'warning' };
+  }
+  return p.configured ? { text: '已启用', color: 'success' } : { text: '待补全配置', color: 'warning' };
+}
+
+function PluginMarketPageContent({ onToast, onInstalled, onOpenSettings, onConfirm }: Props) {
   const [market, setMarket] = useState<PluginMarketIndex | null>(null);
   const [localPlugins, setLocalPlugins] = useState<PluginSummary[]>([]);
   const [loading, setLoading] = useState(false);
@@ -233,16 +268,25 @@ export default function PluginMarketPage({ onToast, onInstalled, onOpenSettings,
     }
   }
 
-  const current = selected ? installedById.get(selected.id) : null;
-  const currentRelation = current && selected ? pluginVersionRelation(current.version, selected.version) : 'same';
+  // 关闭动画期间保留上一次的内容，避免弹窗/抽屉内容闪烁为空
+  const lastDetailRef = useRef<PluginSummary | null>(null);
+  if (detailPlugin) lastDetailRef.current = detailPlugin;
+  const detailView = detailPlugin ?? lastDetailRef.current;
+  const lastSelectedRef = useRef<MarketPluginItem | null>(null);
+  if (selected) lastSelectedRef.current = selected;
+  const selectedView = selected ?? lastSelectedRef.current;
+
+  const current = selectedView ? installedById.get(selectedView.id) : null;
+  const currentRelation = current && selectedView ? pluginVersionRelation(current.version, selectedView.version) : 'same';
   const currentMismatch = !!current && currentRelation !== 'same';
-  const detailRemote = detailPlugin ? marketById.get(detailPlugin.id) ?? null : null;
-  const detailRelation = detailPlugin && detailRemote ? pluginVersionRelation(detailPlugin.version, detailRemote.version) : 'same';
+  const detailRemote = detailView ? marketById.get(detailView.id) ?? null : null;
+  const detailRelation = detailView && detailRemote ? pluginVersionRelation(detailView.version, detailRemote.version) : 'same';
+  const detailHasUpdate = !!detailRemote && detailRelation !== 'same';
   const marketReady = market?.configured === true && !market.error && !market.urlError;
 
   return (
     <div
-      className={`page plugin-market-page${dragOver ? ' drag-over' : ''}`}
+      className={`page plugin-market-page plugin-ui-page${dragOver ? ' drag-over' : ''}`}
       onDragEnter={onPageDragEnter}
       onDragOver={onPageDragOver}
       onDragLeave={onPageDragLeave}
@@ -251,32 +295,34 @@ export default function PluginMarketPage({ onToast, onInstalled, onOpenSettings,
       {dragOver && (
         <div className="plugin-drop-overlay">
           <div className="plugin-drop-card">
-            <div className="plugin-drop-icon">📦</div>
-            <h3>松开立即导入插件包</h3>
-            <p>支持同时拖入一个或多个插件 .zip；导入后插件卡片会直接显示在「已加载插件」区域</p>
+            <InboxOutlined className="plugin-drop-icon" />
+            <Typography.Title level={4}>松开立即导入插件包</Typography.Title>
+            <Typography.Paragraph>
+              支持同时拖入一个或多个插件 .zip；导入后插件卡片会直接显示在「已加载插件」区域
+            </Typography.Paragraph>
           </div>
         </div>
       )}
+
       <div className="market-head">
         <div>
-          <h2>插件</h2>
-          <p>
+          <Typography.Title level={4}>插件</Typography.Title>
+          <Typography.Text type="secondary" className="market-head-sub">
             {market?.configured
               ? (market.name || '插件市场')
               : '还没有配置插件市场地址，请到「设置 → 扩展插件」配置'}
-          </p>
+          </Typography.Text>
         </div>
-        <div className="market-head-actions">
-          <label className="settings-search market-search">
-            <span aria-hidden="true">🔍</span>
-            <input
-              className="input"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder="搜索插件名称 / 作者 / 标签"
-              aria-label="搜索插件"
-            />
-          </label>
+        <Flex className="market-head-actions" gap={8} wrap align="center">
+          <Input
+            className="market-search"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="搜索插件名称 / 作者 / 标签"
+            aria-label="搜索插件"
+            prefix={<SearchOutlined />}
+            allowClear
+          />
           <input
             ref={fileRef}
             type="file"
@@ -284,42 +330,57 @@ export default function PluginMarketPage({ onToast, onInstalled, onOpenSettings,
             style={{ display: 'none' }}
             onChange={(e) => void handleUpload(e.target.files?.[0])}
           />
-          <button className="btn" onClick={() => void downloadSample()}>下载示例插件</button>
-          <button className="btn" disabled={uploading} onClick={() => fileRef.current?.click()} title="也可以把插件 .zip 直接拖到本页面导入">
-            {uploading ? '导入中…' : '上传插件包'}
-          </button>
-          <button className="btn" disabled={loading} onClick={() => void loadMarket(true)}>{loading ? '刷新中…' : '刷新'}</button>
-        </div>
+          <Button icon={<DownloadOutlined />} onClick={() => void downloadSample()}>下载示例插件</Button>
+          <Tooltip title="也可以把插件 .zip 直接拖到本页面导入">
+            <Button icon={<UploadOutlined />} loading={uploading} onClick={() => fileRef.current?.click()}>
+              {uploading ? '导入中…' : '上传插件包'}
+            </Button>
+          </Tooltip>
+          <Button icon={<ReloadOutlined />} loading={loading} onClick={() => void loadMarket(true)}>
+            {loading ? '刷新中…' : '刷新'}
+          </Button>
+        </Flex>
       </div>
-      <p className="plugin-drag-hint">提示：把本地插件包（.zip）直接拖到这个页面任意位置即可导入，导入后点击卡片上的「配置」完成配置。</p>
+
+      <Alert
+        className="plugin-drag-hint"
+        type="info"
+        showIcon
+        message="提示：把本地插件包（.zip）直接拖到这个页面任意位置即可导入，导入后点击卡片上的「配置」完成配置。"
+      />
 
       {market && (market.urlError || market.error) && (
-        <div className="cloud-error">
-          {market.urlError || `读取插件市场失败：${market.error}。请检查市场地址或网络后点刷新重试。`}
-        </div>
+        <Alert
+          className="plugin-market-error"
+          type="error"
+          showIcon
+          message={market.urlError || '读取插件市场失败'}
+          description={market.urlError ? undefined : `${market.error}。请检查市场地址或网络后点刷新重试。`}
+        />
       )}
 
       {localPlugins.length > 0 && (
         <section className="market-local-section">
           <div className="market-section-head">
             <div>
-              <h3>已加载插件</h3>
-              <p>上传或从市场加载的插件会直接显示在这里；点击卡片查看插件详情，点击「配置」打开配置抽屉，保存并启用后智能体、技能和 MCP 工具自动生效。</p>
+              <Typography.Title level={5}>已加载插件</Typography.Title>
+              <Typography.Paragraph type="secondary">
+                上传或从市场加载的插件会直接显示在这里；点击卡片查看插件详情，点击「配置」打开配置抽屉，保存并启用后智能体、技能和 MCP 工具自动生效。
+              </Typography.Paragraph>
             </div>
-            <span className="market-local-count">{localPlugins.length} 个</span>
+            <Tag className="market-local-count">{localPlugins.length} 个</Tag>
           </div>
           <div className="market-grid">
             {localPlugins.map((p) => {
-              const st = !p.enabled
-                ? (p.configured ? { text: '已停用', cls: 'off' } : { text: '待配置', cls: 'warn' })
-                : (p.configured ? { text: '已启用', cls: 'on' } : { text: '待补全配置', cls: 'warn' });
+              const st = pluginStatus(p);
               const remote = marketById.get(p.id);
               const relation = remote ? pluginVersionRelation(p.version, remote.version) : 'same';
               const hasUpdate = !!remote && relation !== 'same';
               return (
-                <div
+                <Card
                   key={p.id}
-                  className={`market-card local ${configPlugin?.id === p.id ? 'active' : ''}`}
+                  hoverable
+                  className={`plugin-ui-card local${configPlugin?.id === p.id ? ' active' : ''}`}
                   onClick={() => setDetailPlugin(p)}
                   role="button"
                   tabIndex={0}
@@ -330,138 +391,188 @@ export default function PluginMarketPage({ onToast, onInstalled, onOpenSettings,
                     <span className="market-icon">{p.icon || '🧩'}</span>
                     <div className="market-card-title">
                       <b>{p.name}</b>
-                      <span className="market-version">v{p.version}{hasUpdate && remote ? ` · 市场 v${remote.version}` : ''}</span>
+                      <Typography.Text type="secondary" className="market-version">
+                        v{p.version}{hasUpdate && remote ? ` · 市场 v${remote.version}` : ''}
+                      </Typography.Text>
                     </div>
-                    <span className="market-badges">
-                      <span className={`market-installed ${st.cls}`}>{st.text}</span>
+                    <Flex vertical align="flex-end" gap={4} className="market-badges">
+                      <Tag color={st.color} className="plugin-status-tag">{st.text}</Tag>
                       {hasUpdate && (
-                        <span className={`market-installed ${relation === 'update' ? 'update' : 'warn'}`}>
+                        <Tag color={relation === 'update' ? 'processing' : 'warning'} className="plugin-status-tag">
                           {relation === 'update' ? '可更新' : '版本不一致'}
-                        </span>
+                        </Tag>
                       )}
-                    </span>
+                    </Flex>
                   </div>
-                  <div className="market-card-desc">{p.description || '暂无描述'}</div>
-                  <div className="market-card-tags">
-                    {p.builtin && <i>默认插件</i>}
-                    {p.fields.length > 0 && <i>配置 {p.fields.length} 项</i>}
-                    {p.agents.length > 0 && <i>智能体 {p.agents.length}</i>}
-                    {p.skills.length > 0 && <i>技能 {p.skills.length}</i>}
-                    {p.mcpServers.length > 0 && <i>MCP {p.mcpServers.length}</i>}
-                  </div>
+                  <Typography.Paragraph type="secondary" className="market-card-desc" ellipsis={{ rows: 3 }}>
+                    {p.description || '暂无描述'}
+                  </Typography.Paragraph>
+                  <Flex className="market-card-tags" gap={4} wrap>
+                    {p.builtin && <Tag className="plugin-mini-tag">默认插件</Tag>}
+                    {p.fields.length > 0 && <Tag className="plugin-mini-tag">配置 {p.fields.length} 项</Tag>}
+                    {p.agents.length > 0 && <Tag className="plugin-mini-tag">智能体 {p.agents.length}</Tag>}
+                    {p.skills.length > 0 && <Tag className="plugin-mini-tag">技能 {p.skills.length}</Tag>}
+                    {p.mcpServers.length > 0 && <Tag className="plugin-mini-tag">MCP {p.mcpServers.length}</Tag>}
+                  </Flex>
                   {!p.configured && p.missingFields.length > 0 && (
-                    <div className="market-card-missing">待填写：{p.missingFields.join('、')}</div>
+                    <Typography.Text type="warning" className="market-card-missing">
+                      待填写：{p.missingFields.join('、')}
+                    </Typography.Text>
                   )}
                   <div className="market-card-meta">
-                    <span>{p.author || '本地插件'}</span>
-                    <div className="market-card-actions">
+                    <Typography.Text type="secondary">{p.author || '本地插件'}</Typography.Text>
+                    <Space size={6} wrap className="market-card-actions">
                       {hasUpdate && remote && (
-                        <button
-                          type="button"
-                          className="btn market-update-btn"
-                          disabled={installingId === p.id}
-                          onClick={(e) => { e.stopPropagation(); void install(remote); }}
-                          title={`本地 v${p.version}，插件市场 v${remote.version}`}
-                        >
-                          {installingId === p.id ? '更新中…' : `更新到 v${remote.version}`}
-                        </button>
+                        <Tooltip title={`本地 v${p.version}，插件市场 v${remote.version}`}>
+                          <Button
+                            size="small"
+                            icon={<SyncOutlined />}
+                            loading={installingId === p.id}
+                            onClick={(e) => { e.stopPropagation(); void install(remote); }}
+                          >
+                            {installingId === p.id ? '更新中…' : `更新到 v${remote.version}`}
+                          </Button>
+                        </Tooltip>
                       )}
-                      <button
-                        className="btn primary market-config-btn"
+                      <Button
+                        size="small"
+                        type="primary"
+                        icon={<SettingOutlined />}
                         onClick={(e) => { e.stopPropagation(); setConfigPlugin(p); }}
                       >
                         配置
-                      </button>
-                    </div>
+                      </Button>
+                    </Space>
                   </div>
-                </div>
+                </Card>
               );
             })}
           </div>
         </section>
       )}
 
-      {localPlugins.length > 0 && <div className="market-section-title"><h3>插件市场</h3></div>}
+      {localPlugins.length > 0 && (
+        <div className="market-section-title">
+          <Typography.Title level={5}>插件市场</Typography.Title>
+        </div>
+      )}
+
+      {!market && loading && (
+        <LogoLoading className="market-empty plugin-ui-empty" text="正在读取插件市场…" />
+      )}
 
       {!market?.configured && !loading && (
-        <div className="market-empty">
-          <div className="market-empty-icon">🧩</div>
-          <h3>先配置插件市场地址</h3>
-          <p>请到「设置 → 扩展插件」配置插件市场地址后回到本页面刷新，即可浏览和加载插件；也可以点右上角「上传插件包」或把插件 zip 拖到本页面直接导入。</p>
-          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', justifyContent: 'center' }}>
-            <button className="btn primary" disabled={uploading} onClick={() => fileRef.current?.click()}>
-              {uploading ? '导入中…' : '上传本地插件包'}
-            </button>
-            {onOpenSettings && <button className="btn" onClick={onOpenSettings}>去设置配置市场地址</button>}
-          </div>
+        <div className="market-empty plugin-ui-empty">
+          <Empty
+            image={Empty.PRESENTED_IMAGE_SIMPLE}
+            description={(
+              <div className="plugin-empty-copy">
+                <Typography.Title level={5}>先配置插件市场地址</Typography.Title>
+                <Typography.Paragraph type="secondary">
+                  请到「设置 → 扩展插件」配置插件市场地址后回到本页面刷新，即可浏览和加载插件；也可以点右上角「上传插件包」或把插件 zip 拖到本页面直接导入。
+                </Typography.Paragraph>
+              </div>
+            )}
+          >
+            <Space wrap>
+              <Button type="primary" icon={<UploadOutlined />} loading={uploading} onClick={() => fileRef.current?.click()}>
+                {uploading ? '导入中…' : '上传本地插件包'}
+              </Button>
+              {onOpenSettings && <Button icon={<SettingOutlined />} onClick={onOpenSettings}>去设置配置市场地址</Button>}
+            </Space>
+          </Empty>
         </div>
       )}
 
       {marketReady && plugins.length === 0 && !loading && (
-        <div className="market-empty">
-          <div className="market-empty-icon">📭</div>
-          <h3>{query.trim() ? '没有匹配的插件' : '市场里还没有插件'}</h3>
-          <p>{query.trim() ? '换个关键词试试。' : '市场索引已连通，但暂时没有可加载的插件。'}</p>
+        <div className="market-empty plugin-ui-empty">
+          <Empty
+            image={Empty.PRESENTED_IMAGE_SIMPLE}
+            description={(
+              <div className="plugin-empty-copy">
+                <Typography.Title level={5}>{query.trim() ? '没有匹配的插件' : '市场里还没有插件'}</Typography.Title>
+                <Typography.Paragraph type="secondary">
+                  {query.trim() ? '换个关键词试试。' : '市场索引已连通，但暂时没有可加载的插件。'}
+                </Typography.Paragraph>
+              </div>
+            )}
+          >
+            {query.trim() && <Button onClick={() => setQuery('')}>清空搜索</Button>}
+          </Empty>
         </div>
       )}
 
       {marketReady && plugins.length > 0 && (
-        <div className="market-grid">
-          {plugins.map((item) => {
-            const installed = installedById.get(item.id);
-            const relation = installed ? pluginVersionRelation(installed.version, item.version) : null;
-            const mismatch = !!relation && relation !== 'same';
-            return (
-              <div
-                key={item.id}
-                className="market-card"
-                role="button"
-                tabIndex={0}
-                onClick={() => setSelected(item)}
-                onKeyDown={(e) => { if (e.target !== e.currentTarget) return; if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setSelected(item); } }}
-                title="点击查看插件详情"
-              >
-                <div className="market-card-top">
-                  <span className="market-icon">{item.icon || '🧩'}</span>
-                  <div className="market-card-title">
-                    <b>{item.name}</b>
-                    <span className="market-version">
-                      {installed && mismatch ? `本地 v${installed.version} → 远程 v${item.version}` : `v${item.version}`}
-                    </span>
+        <LogoSpin spinning={loading} tip="正在读取插件市场…" className="plugin-market-spin">
+          <div className="market-grid">
+            {plugins.map((item) => {
+              const installed = installedById.get(item.id);
+              const relation = installed ? pluginVersionRelation(installed.version, item.version) : null;
+              const mismatch = !!relation && relation !== 'same';
+              return (
+                <Card
+                  key={item.id}
+                  hoverable
+                  className="plugin-ui-card"
+                  role="button"
+                  tabIndex={0}
+                  onClick={() => setSelected(item)}
+                  onKeyDown={(e) => { if (e.target !== e.currentTarget) return; if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setSelected(item); } }}
+                  title="点击查看插件详情"
+                >
+                  <div className="market-card-top">
+                    <span className="market-icon">{item.icon || '🧩'}</span>
+                    <div className="market-card-title">
+                      <b>{item.name}</b>
+                      <Typography.Text type="secondary" className="market-version">
+                        {installed && mismatch ? `本地 v${installed.version} → 远程 v${item.version}` : `v${item.version}`}
+                      </Typography.Text>
+                    </div>
+                    <Flex vertical align="flex-end" gap={4} className="market-badges">
+                      {installed && (
+                        <Tag color={installed.enabled ? 'success' : 'default'} className="plugin-status-tag">
+                          {installed.enabled ? '已启用' : '已安装'}
+                        </Tag>
+                      )}
+                      {mismatch && (
+                        <Tag color={relation === 'update' ? 'processing' : 'warning'} className="plugin-status-tag">
+                          {relation === 'update' ? '可更新' : '版本不一致'}
+                        </Tag>
+                      )}
+                    </Flex>
                   </div>
-                  <span className="market-badges">
-                    {installed && <span className={`market-installed ${installed.enabled ? 'on' : ''}`}>{installed.enabled ? '已启用' : '已安装'}</span>}
-                    {mismatch && (
-                      <span className={`market-installed ${relation === 'update' ? 'update' : 'warn'}`}>
-                        {relation === 'update' ? '可更新' : '版本不一致'}
-                      </span>
-                    )}
-                  </span>
-                </div>
-                <div className="market-card-desc">{item.description || '暂无描述'}</div>
-                <div className="market-card-tags">
-                  {(item.tags ?? []).slice(0, 4).map((t) => <i key={t}>{t}</i>)}
-                </div>
-                <div className="market-card-meta">
-                  <span>{item.author || '未知作者'}{item.publishedAt ? ` · ${formatTime(item.publishedAt)}` : ''}</span>
-                  <div className="market-card-actions">
-                    {installed && mismatch && (
-                      <button
-                        type="button"
-                        className="btn market-update-btn"
-                        disabled={installingId === item.id}
-                        onClick={(e) => { e.stopPropagation(); void install(item); }}
-                        title={`本地 v${installed.version}，插件市场 v${item.version}`}
-                      >
-                        {installingId === item.id ? '更新中…' : `更新到 v${item.version}`}
-                      </button>
-                    )}
+                  <Typography.Paragraph type="secondary" className="market-card-desc" ellipsis={{ rows: 3 }}>
+                    {item.description || '暂无描述'}
+                  </Typography.Paragraph>
+                  <Flex className="market-card-tags" gap={4} wrap>
+                    {(item.tags ?? []).slice(0, 4).map((t) => <Tag key={t} className="plugin-mini-tag">{t}</Tag>)}
+                  </Flex>
+                  <div className="market-card-meta">
+                    <Typography.Text type="secondary" ellipsis>
+                      {item.author || '未知作者'}{item.publishedAt ? ` · ${formatTime(item.publishedAt)}` : ''}
+                    </Typography.Text>
+                    <Space size={6} wrap className="market-card-actions">
+                      {installed && mismatch && (
+                        <Tooltip title={`本地 v${installed.version}，插件市场 v${item.version}`}>
+                          <Button
+                            size="small"
+                            type="primary"
+                            ghost
+                            icon={<SyncOutlined />}
+                            loading={installingId === item.id}
+                            onClick={(e) => { e.stopPropagation(); void install(item); }}
+                          >
+                            {installingId === item.id ? '更新中…' : `更新到 v${item.version}`}
+                          </Button>
+                        </Tooltip>
+                      )}
+                    </Space>
                   </div>
-                </div>
-              </div>
-            );
-          })}
-        </div>
+                </Card>
+              );
+            })}
+          </div>
+        </LogoSpin>
       )}
 
       <PluginConfigDrawer
@@ -482,191 +593,263 @@ export default function PluginMarketPage({ onToast, onInstalled, onOpenSettings,
         onConfirm={onConfirm}
       />
 
-      {detailPlugin && (
-        <div className="overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) setDetailPlugin(null); }}>
-          <div className="sheet market-detail-sheet">
-            <div className="sheet-head market-detail-head">
-              <div className="market-detail-title">
-                <span className="market-icon big">{detailPlugin.icon || '🧩'}</span>
-                <div>
-                  <h3>{detailPlugin.name} <span className="market-version">v{detailPlugin.version}</span></h3>
-                  <p>{detailPlugin.description || '暂无描述'}</p>
-                </div>
-              </div>
+      <Modal
+        open={!!detailPlugin}
+        onCancel={() => setDetailPlugin(null)}
+        width={720}
+        centered
+        destroyOnHidden
+        classNames={{ root: 'plugin-detail-modal' }}
+        title={detailView ? (
+          <div className="market-detail-title">
+            <span className="market-icon big">{detailView.icon || '🧩'}</span>
+            <div className="market-detail-title-main">
+              <Flex align="center" gap={8} wrap>
+                <Typography.Title level={5}>{detailView.name}</Typography.Title>
+                <Tag className="plugin-mini-tag">v{detailView.version}</Tag>
+              </Flex>
+              <Typography.Paragraph type="secondary" className="market-detail-desc" ellipsis={{ rows: 2 }}>
+                {detailView.description || '暂无描述'}
+              </Typography.Paragraph>
             </div>
-            <div className="sheet-body market-detail-body">
-              <div className="market-meta-grid">
-                <div><span>作者</span><b>{detailPlugin.author || '—'}</b></div>
-                <div><span>本地状态</span><b>{detailPlugin.enabled ? '已启用' : detailPlugin.configured ? '已停用' : '待配置'}</b></div>
-                <div><span>本地版本</span><b>v{detailPlugin.version}</b></div>
-                <div><span>市场版本</span><b>{detailRemote ? `v${detailRemote.version}` : '未获取'}</b></div>
-                {detailRemote && detailRelation !== 'same' && (
-                  <div><span>版本状态</span><b style={{ color: '#f5a524' }}>{versionRelationText(detailRelation)}</b></div>
-                )}
-                <div><span>安装时间</span><b>{formatTime(detailPlugin.installedAt)}</b></div>
-                <div><span>更新时间</span><b>{formatTime(detailPlugin.updatedAt)}</b></div>
-                <div><span>要求 S-BOT</span><b>{detailPlugin.minSbotVersion ? `≥ ${detailPlugin.minSbotVersion}` : '不限'}</b></div>
-                <div><span>插件 ID</span><b>{detailPlugin.id}</b></div>
-              </div>
-              {(detailPlugin.tags ?? []).length > 0 && (
-                <div className="market-detail-tags">
-                  {(detailPlugin.tags ?? []).map((t) => <i key={t}>{t}</i>)}
-                </div>
-              )}
-              <div className="market-section">
-                <h4>插件组成</h4>
-                <p className="market-text">
-                  配置项 {detailPlugin.fields.length} 个 · 自带智能体 {detailPlugin.agents.length} 个 · 技能 {detailPlugin.skills.length} 个 · 提示词 {detailPlugin.prompts} 个 · MCP 服务 {detailPlugin.mcpServers.length} 个
-                </p>
-                {detailPlugin.agents.length > 0 && (
-                  <p className="market-text">自带智能体：{detailPlugin.agents.map((a) => `${a.name}（${a.role}）`).join('、')}</p>
-                )}
-              </div>
-              {(detailPlugin.features ?? []).length > 0 && (
-                <section className="market-section">
-                  <h4>包含能力</h4>
-                  <ul className="market-feature-list">
-                    {(detailPlugin.features ?? []).map((f, i) => <li key={`${i}-${f}`}>{f}</li>)}
-                  </ul>
-                </section>
-              )}
-              <section className="market-section">
-                <h4>配置方式</h4>
-                <p className="market-text">
-                  {detailPlugin.configGuide || '点击「配置」打开右侧配置抽屉，填写必填项并点击「保存并启用」即可；若插件声明了 MCP 服务，填写地址/密钥后会自动注入执行引擎。'}
-                </p>
-              </section>
-              {detailPlugin.readme && (
-                <section className="market-section">
-                  <h4>插件详情</h4>
-                  <pre className="market-readme">{detailPlugin.readme}</pre>
-                </section>
-              )}
-              {detailPlugin.homepage && (
-                <section className="market-section">
-                  <h4>主页</h4>
-                  <a className="market-link" href={detailPlugin.homepage} target="_blank" rel="noreferrer">{detailPlugin.homepage}</a>
-                </section>
-              )}
-            </div>
-            <div className="sheet-foot market-detail-foot">
-              <span className="sub" style={{ marginRight: 'auto' }}>
-                {detailRemote && detailRelation !== 'same'
-                  ? `本地 v${detailPlugin.version} 与市场 v${detailRemote.version} 不一致，可直接从远程更新（保留已填配置）。`
-                  : '点击「配置」打开右侧抽屉填写插件配置并启用。'}
-              </span>
-              <button className="btn" onClick={() => setDetailPlugin(null)}>关闭</button>
-              {detailRemote && detailRelation !== 'same' && (
-                <button
-                  className="btn primary"
-                  disabled={installingId === detailPlugin.id}
+          </div>
+        ) : null}
+        footer={detailView ? (
+          <Flex className="market-detail-foot" justify="space-between" align="center" gap={10} wrap>
+            <Typography.Text type="secondary" className="plugin-detail-note">
+              {detailHasUpdate
+                ? `本地 v${detailView.version} 与市场 v${detailRemote?.version} 不一致，可直接从远程更新（保留已填配置）。`
+                : '点击「配置」打开右侧抽屉填写插件配置并启用。'}
+            </Typography.Text>
+            <Space size={8} wrap className="market-detail-foot-actions">
+              <Button onClick={() => setDetailPlugin(null)}>关闭</Button>
+              {detailHasUpdate && detailRemote && (
+                <Button
+                  icon={<SyncOutlined />}
+                  loading={installingId === detailView.id}
                   onClick={() => void install(detailRemote)}
                 >
-                  {installingId === detailPlugin.id ? '更新中…' : `更新到 v${detailRemote.version}`}
-                </button>
+                  {installingId === detailView.id ? '更新中…' : `更新到 v${detailRemote.version}`}
+                </Button>
               )}
-              <button
-                className={`btn${detailRemote && detailRelation !== 'same' ? '' : ' primary'}`}
+              <Button
+                type={detailHasUpdate ? 'default' : 'primary'}
+                icon={<SettingOutlined />}
                 onClick={() => {
-                  const p = detailPlugin;
+                  const p = detailView;
                   setDetailPlugin(null);
                   setConfigPlugin(p);
                 }}
               >
                 配置
-              </button>
+              </Button>
+            </Space>
+          </Flex>
+        ) : null}
+      >
+        {detailView && (
+          <>
+            <Descriptions
+              className="plugin-meta-desc"
+              size="small"
+              bordered
+              column={2}
+              items={[
+                { key: 'author', label: '作者', children: detailView.author || '—' },
+                { key: 'status', label: '本地状态', children: pluginStatus(detailView).text },
+                { key: 'localVersion', label: '本地版本', children: `v${detailView.version}` },
+                { key: 'marketVersion', label: '市场版本', children: detailRemote ? `v${detailRemote.version}` : '未获取' },
+                ...(detailRemote && detailRelation !== 'same'
+                  ? [{ key: 'relation', label: '版本状态', children: <Typography.Text type="warning">{versionRelationText(detailRelation)}</Typography.Text> }]
+                  : []),
+                { key: 'installedAt', label: '安装时间', children: formatTime(detailView.installedAt) },
+                { key: 'updatedAt', label: '更新时间', children: formatTime(detailView.updatedAt) },
+                { key: 'minSbot', label: '要求 S-BOT', children: detailView.minSbotVersion ? `≥ ${detailView.minSbotVersion}` : '不限' },
+                { key: 'id', label: '插件 ID', children: detailView.id },
+              ]}
+            />
+            {(detailView.tags ?? []).length > 0 && (
+              <Flex className="market-detail-tags" gap={4} wrap>
+                {(detailView.tags ?? []).map((t) => <Tag key={t} className="plugin-mini-tag">{t}</Tag>)}
+              </Flex>
+            )}
+            <section className="market-section">
+              <Typography.Title level={5} className="plugin-section-title">插件组成</Typography.Title>
+              <Typography.Paragraph type="secondary" className="market-text">
+                配置项 {detailView.fields.length} 个 · 自带智能体 {detailView.agents.length} 个 · 技能 {detailView.skills.length} 个 · 提示词 {detailView.prompts} 个 · MCP 服务 {detailView.mcpServers.length} 个
+              </Typography.Paragraph>
+              {detailView.agents.length > 0 && (
+                <Typography.Paragraph type="secondary" className="market-text">
+                  自带智能体：{detailView.agents.map((a) => `${a.name}（${a.role}）`).join('、')}
+                </Typography.Paragraph>
+              )}
+            </section>
+            {(detailView.features ?? []).length > 0 && (
+              <section className="market-section">
+                <Typography.Title level={5} className="plugin-section-title">包含能力</Typography.Title>
+                <List
+                  className="plugin-feature-list"
+                  size="small"
+                  split={false}
+                  dataSource={detailView.features ?? []}
+                  renderItem={(f, i) => <List.Item key={`${i}-${f}`}>{f}</List.Item>}
+                />
+              </section>
+            )}
+            <section className="market-section">
+              <Typography.Title level={5} className="plugin-section-title">配置方式</Typography.Title>
+              <div className="market-text market-rich">
+                <Markdown text={detailView.configGuide || '点击「配置」打开右侧配置抽屉，填写必填项并点击「保存并启用」即可；若插件声明了 MCP 服务，填写地址/密钥后会自动注入执行引擎。'} />
+              </div>
+            </section>
+            {detailView.readme && (
+              <section className="market-section">
+                <Typography.Title level={5} className="plugin-section-title">插件详情</Typography.Title>
+                <div className="market-readme market-rich"><Markdown text={detailView.readme} /></div>
+              </section>
+            )}
+            {detailView.homepage && (
+              <section className="market-section">
+                <Typography.Title level={5} className="plugin-section-title">主页</Typography.Title>
+                <Typography.Link className="market-link" href={detailView.homepage} target="_blank" rel="noreferrer">
+                  <LinkOutlined /> {detailView.homepage}
+                </Typography.Link>
+              </section>
+            )}
+          </>
+        )}
+      </Modal>
+
+      <Modal
+        open={!!selected}
+        onCancel={() => setSelected(null)}
+        width={720}
+        centered
+        destroyOnHidden
+        classNames={{ root: 'plugin-detail-modal' }}
+        title={selectedView ? (
+          <div className="market-detail-title">
+            <span className="market-icon big">{selectedView.icon || '🧩'}</span>
+            <div className="market-detail-title-main">
+              <Flex align="center" gap={8} wrap>
+                <Typography.Title level={5}>{selectedView.name}</Typography.Title>
+                <Tag className="plugin-mini-tag">v{selectedView.version}</Tag>
+              </Flex>
+              <Typography.Paragraph type="secondary" className="market-detail-desc" ellipsis={{ rows: 2 }}>
+                {selectedView.description || '暂无描述'}
+              </Typography.Paragraph>
             </div>
           </div>
-        </div>
-      )}
-
-      {selected && (
-        <div className="overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) setSelected(null); }}>
-          <div className="sheet market-detail-sheet">
-            <div className="sheet-head market-detail-head">
-              <div className="market-detail-title">
-                <span className="market-icon big">{selected.icon || '🧩'}</span>
-                <div>
-                  <h3>{selected.name} <span className="market-version">v{selected.version}</span></h3>
-                  <p>{selected.description || '暂无描述'}</p>
-                </div>
-              </div>
-            </div>
-            <div className="sheet-body market-detail-body">
-              <div className="market-meta-grid">
-                <div><span>作者</span><b>{selected.author || '—'}</b></div>
-                <div><span>发布时间</span><b>{formatTime(selected.publishedAt)}</b></div>
-                <div><span>更新时间</span><b>{formatTime(selected.updatedAt)}</b></div>
-                <div><span>插件大小</span><b>{formatSize(selected.size)}</b></div>
-                <div><span>要求 S-BOT</span><b>{selected.minSbotVersion ? `≥ ${selected.minSbotVersion}` : '不限'}</b></div>
-                <div><span>远程版本</span><b>v{selected.version}</b></div>
-                <div><span>本地版本</span><b>{current ? `v${current.version}` : '未安装'}</b></div>
-                <div><span>本地状态</span><b>{current ? (current.enabled ? '已启用' : current.configured ? '已停用' : '待配置') : '未安装'}</b></div>
-                {current && (
-                  <div>
-                    <span>版本状态</span>
-                    <b style={currentMismatch ? { color: '#f5a524' } : undefined}>{versionRelationText(currentRelation)}</b>
-                  </div>
-                )}
-              </div>
-
-              {(selected.tags ?? []).length > 0 && (
-                <div className="market-detail-tags">
-                  {selected.tags.map((t) => <i key={t}>{t}</i>)}
-                </div>
-              )}
-
-              {selected.features.length > 0 && (
-                <section className="market-section">
-                  <h4>包含能力</h4>
-                  <ul className="market-feature-list">
-                    {selected.features.map((f, i) => <li key={`${i}-${f}`}>{f}</li>)}
-                  </ul>
-                </section>
-              )}
-
-              <section className="market-section">
-                <h4>配置方式</h4>
-                <p className="market-text">
-                  {selected.configGuide
-                    || '加载后插件卡片会直接显示在插件面板的「已加载插件」区域；点击卡片查看插件详情，点击「配置」从右侧弹出配置抽屉，填写必填项并点击「保存并启用」即可。若插件还声明了 MCP 服务，填写相应地址/密钥后会自动注入执行引擎。'}
-                </p>
-              </section>
-
-              {selected.readme && (
-                <section className="market-section">
-                  <h4>插件详情</h4>
-                  <pre className="market-readme">{selected.readme}</pre>
-                </section>
-              )}
-
-              {selected.homepage && (
-                <section className="market-section">
-                  <h4>主页</h4>
-                  <a className="market-link" href={selected.homepage} target="_blank" rel="noreferrer">{selected.homepage}</a>
-                </section>
-              )}
-            </div>
-            <div className="sheet-foot market-detail-foot">
-              <span className="sub" style={{ marginRight: 'auto' }}>
-                加载后插件卡片会显示在插件面板「已加载插件」区域；点击卡片上的「配置」在右侧抽屉中填写并启用插件，启用后自带的智能体、技能和 MCP 工具会自动安装。
-              </span>
-              <button className="btn" onClick={() => setSelected(null)}>关闭</button>
-              <button className="btn primary" disabled={!!installingId} onClick={() => void install(selected)}>
-                {installingId === selected.id
+        ) : null}
+        footer={selectedView ? (
+          <Flex className="market-detail-foot" justify="space-between" align="center" gap={10} wrap>
+            <Typography.Text type="secondary" className="plugin-detail-note">
+              加载后插件卡片会显示在插件面板「已加载插件」区域；点击卡片上的「配置」在右侧抽屉中填写并启用插件，启用后自带的智能体、技能和 MCP 工具会自动安装。
+            </Typography.Text>
+            <Space size={8} wrap className="market-detail-foot-actions">
+              <Button onClick={() => setSelected(null)}>关闭</Button>
+              <Button
+                type="primary"
+                icon={<DownloadOutlined />}
+                loading={installingId === selectedView.id}
+                disabled={!!installingId && installingId !== selectedView.id}
+                onClick={() => void install(selectedView)}
+              >
+                {installingId === selectedView.id
                   ? (currentMismatch ? '正在更新…' : '正在加载…')
                   : !current
                     ? '加载插件'
                     : currentRelation === 'same'
                       ? '重新加载（覆盖安装）'
                       : currentRelation === 'update'
-                        ? `从远程更新到 v${selected.version}`
-                        : `以远程 v${selected.version} 覆盖本地 v${current.version}`}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+                        ? `从远程更新到 v${selectedView.version}`
+                        : `以远程 v${selectedView.version} 覆盖本地 v${current.version}`}
+              </Button>
+            </Space>
+          </Flex>
+        ) : null}
+      >
+        {selectedView && (
+          <>
+            <Descriptions
+              className="plugin-meta-desc"
+              size="small"
+              bordered
+              column={2}
+              items={[
+                { key: 'author', label: '作者', children: selectedView.author || '—' },
+                { key: 'publishedAt', label: '发布时间', children: formatTime(selectedView.publishedAt) },
+                { key: 'updatedAt', label: '更新时间', children: formatTime(selectedView.updatedAt) },
+                { key: 'size', label: '插件大小', children: formatSize(selectedView.size) },
+                { key: 'minSbot', label: '要求 S-BOT', children: selectedView.minSbotVersion ? `≥ ${selectedView.minSbotVersion}` : '不限' },
+                { key: 'remoteVersion', label: '远程版本', children: `v${selectedView.version}` },
+                { key: 'localVersion', label: '本地版本', children: current ? `v${current.version}` : '未安装' },
+                { key: 'localStatus', label: '本地状态', children: current ? pluginStatus(current).text : '未安装' },
+                ...(current
+                  ? [{
+                    key: 'relation',
+                    label: '版本状态',
+                    children: <Typography.Text type={currentMismatch ? 'warning' : undefined}>{versionRelationText(currentRelation)}</Typography.Text>,
+                  }]
+                  : []),
+              ]}
+            />
+
+            {(selectedView.tags ?? []).length > 0 && (
+              <Flex className="market-detail-tags" gap={4} wrap>
+                {selectedView.tags.map((t) => <Tag key={t} className="plugin-mini-tag">{t}</Tag>)}
+              </Flex>
+            )}
+
+            {selectedView.features.length > 0 && (
+              <section className="market-section">
+                <Typography.Title level={5} className="plugin-section-title">包含能力</Typography.Title>
+                <List
+                  className="plugin-feature-list"
+                  size="small"
+                  split={false}
+                  dataSource={selectedView.features}
+                  renderItem={(f, i) => <List.Item key={`${i}-${f}`}>{f}</List.Item>}
+                />
+              </section>
+            )}
+
+            <section className="market-section">
+              <Typography.Title level={5} className="plugin-section-title">配置方式</Typography.Title>
+              <div className="market-text market-rich">
+                <Markdown
+                  text={selectedView.configGuide
+                    || '加载后插件卡片会直接显示在插件面板的「已加载插件」区域；点击卡片查看插件详情，点击「配置」从右侧弹出配置抽屉，填写必填项并点击「保存并启用」即可。若插件还声明了 MCP 服务，填写相应地址/密钥后会自动注入执行引擎。'}
+                />
+              </div>
+            </section>
+
+            {selectedView.readme && (
+              <section className="market-section">
+                <Typography.Title level={5} className="plugin-section-title">插件详情</Typography.Title>
+                <div className="market-readme market-rich"><Markdown text={selectedView.readme} /></div>
+              </section>
+            )}
+
+            {selectedView.homepage && (
+              <section className="market-section">
+                <Typography.Title level={5} className="plugin-section-title">主页</Typography.Title>
+                <Typography.Link className="market-link" href={selectedView.homepage} target="_blank" rel="noreferrer">
+                  <LinkOutlined /> {selectedView.homepage}
+                </Typography.Link>
+              </section>
+            )}
+          </>
+        )}
+      </Modal>
     </div>
+  );
+}
+
+export default function PluginMarketPage(props: Props) {
+  return (
+    <AntdThemeProvider>
+      <PluginMarketPageContent {...props} />
+    </AntdThemeProvider>
   );
 }

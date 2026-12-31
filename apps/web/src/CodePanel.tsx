@@ -1,10 +1,15 @@
 import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import { Folder, type FolderTreeData } from '@ant-design/x';
+import { Button, Checkbox, Dropdown, Empty, Input, Segmented, Spin, Tooltip } from 'antd';
+import { BranchesOutlined, CodeOutlined, CopyOutlined, DownOutlined, FolderOpenOutlined, FormOutlined, LinkOutlined, SearchOutlined, UpOutlined } from '@ant-design/icons';
 import type { Message } from '@sbot/shared';
 import type * as Monaco from 'monaco-editor';
+import AntdThemeProvider from './AntdThemeProvider';
 import { fetchGitFileDiff, fetchGitStatus, fetchWorkspaceChanges, fetchWorkspaceDir, fetchWorkspaceFile, fetchWorkspaceSearch, revealFile, statPath, type GitFileDiff, type GitStatus, type WorkspaceChanges, type WorkspaceEntry, type WorkspaceFile } from './api';
 import { setFileDrag } from './drag';
 import { languageOf, monacoTheme } from './codeLang';
 import { rememberCopied } from './clip';
+import { LogoLoading } from './LogoLoading';
 
 const GitPanel = lazy(() => import('./GitPanel').then((m) => ({ default: m.GitPanel })));
 
@@ -178,7 +183,6 @@ export const CodePanel = memo(function CodePanel({
   const [query, setQuery] = useState('');
   const [loading, setLoading] = useState(true);
   const [gotoText, setGotoText] = useState('');
-  const [menu, setMenu] = useState<{ x: number; y: number; path: string; size?: number } | null>(null);
   const [selLines, setSelLines] = useState<{ start: number; end: number } | null>(null);
   const [gitStatus, setGitStatus] = useState<GitStatus | null>(null);
   const [gitOpen, setGitOpen] = useState(false);
@@ -944,27 +948,46 @@ export const CodePanel = memo(function CodePanel({
   const renderFileRow = (n: WorkspaceEntry, depth: number, fullPath = false) => {
     const ch = changedMap.get(n.path);
     const name = n.path.split('/').pop() ?? n.name;
+    const menuItems = [
+      { key: 'reveal', icon: <FolderOpenOutlined />, label: '在电脑上打开位置' },
+      { key: 'copy', icon: <CopyOutlined />, label: '复制完整路径' },
+      ...(onRef ? [{ key: 'ref', icon: <LinkOutlined />, label: '引用到会话' }] : []),
+    ];
     return (
-      <button
+      <Dropdown
         key={`f:${n.path}`}
-        className={`code-file-row ${path === n.path ? 'on' : ''} ${ch ? ch.status : ''}`}
-        style={{ paddingLeft: 6 + depth * 11 + 12 }}
-        title={`${n.path}\n左键预览 · 右键更多 · 可拖到输入框引用`}
-        draggable
-        onDragStart={(e) => {
-          e.dataTransfer.effectAllowed = 'copy';
-          setFileDrag(e, { path: absPath(n.path), name, size: n.size });
+        trigger={['contextMenu']}
+        menu={{
+          items: menuItems,
+          onClick: ({ key, domEvent }) => {
+            domEvent.stopPropagation();
+            if (key === 'reveal') {
+              void revealFile(absPath(n.path));
+            } else if (key === 'copy') {
+              void navigator.clipboard.writeText(absPath(n.path)).catch(() => { /* ignore */ });
+            } else if (key === 'ref') {
+              onRef?.(absPath(n.path), name, n.size);
+            }
+          },
         }}
-        onContextMenu={(e) => {
-          e.preventDefault();
-          e.stopPropagation();
-          setMenu({ x: e.clientX, y: e.clientY, path: n.path, size: n.size });
-        }}
-        onClick={() => setPath(n.path)}
       >
-        <span className="p">{fullPath ? n.path : name}</span>
-        {ch && (ch.status === 'added' ? <span className="s a">A</span> : ch.status === 'deleted' ? <span className="s d">D</span> : <span className="s m">M</span>)}
-      </button>
+        <Button
+          type="text"
+          size="small"
+          className={`code-file-row ${path === n.path ? 'on' : ''} ${ch ? ch.status : ''}`}
+          style={{ padding: `3px 6px 3px ${6 + depth * 11 + 12}px`, height: 'auto', minHeight: 0, lineHeight: 1.45, fontSize: 10.5 }}
+          title={`${n.path}\n左键预览 · 右键更多 · 可拖到输入框引用`}
+          draggable
+          onDragStart={(e) => {
+            e.dataTransfer.effectAllowed = 'copy';
+            setFileDrag(e, { path: absPath(n.path), name, size: n.size });
+          }}
+          onClick={() => setPath(n.path)}
+        >
+          <span className="p">{fullPath ? n.path : name}</span>
+          {ch && (ch.status === 'added' ? <span className="s a">A</span> : ch.status === 'deleted' ? <span className="s d">D</span> : <span className="s m">M</span>)}
+        </Button>
+      </Dropdown>
     );
   };
 
@@ -986,7 +1009,10 @@ export const CodePanel = memo(function CodePanel({
     });
     if (!list.length) {
       return loadingDir.has(dirPath) ? (
-        <div className="code-tree-loading" style={{ paddingLeft: 10 + depth * 11 }}>正在读取…</div>
+        <div className="code-tree-loading" style={{ paddingLeft: 10 + depth * 11, display: 'flex', alignItems: 'center', gap: 6 }}>
+          <Spin size="small" />
+          <span>正在读取…</span>
+        </div>
       ) : null;
     }
     const limit = dirRenderLimit[dirPath] ?? 200;
@@ -997,17 +1023,19 @@ export const CodePanel = memo(function CodePanel({
         const loading = loadingDir.has(n.path);
         return (
           <div key={`d:${n.path}`} className="code-dir">
-            <button
+            <Button
+              type="text"
+              size="small"
               className="code-dir-row"
               data-dir={n.path}
-              style={{ paddingLeft: 4 + depth * 11 }}
+              style={{ padding: `2px 6px 2px ${4 + depth * 11}px`, height: 'auto', minHeight: 0, lineHeight: 1.45, fontSize: 10.5 }}
               title={n.path}
               onClick={() => toggleDir(n.path)}
             >
               <span className="caret">{loading ? '…' : open ? '▾' : '▸'}</span>
               <span className="nm">{n.name}</span>
               {changedDirSet.has(n.path) && <span className="code-dir-chg" title="目录内有改动文件">●</span>}
-            </button>
+            </Button>
             {open && renderDir(n.path, depth + 1)}
           </div>
         );
@@ -1016,35 +1044,154 @@ export const CodePanel = memo(function CodePanel({
     });
     if (list.length > shown.length) {
       nodes.push(
-        <button
+        <Button
           key={`more:${dirPath}`}
+          type="link"
+          size="small"
           className="code-tree-more"
-          style={{ paddingLeft: 10 + depth * 11 }}
+          icon={<DownOutlined />}
+          style={{ width: '100%', height: 'auto', justifyContent: 'flex-start', padding: `5px 8px 5px ${10 + depth * 11}px`, fontSize: 11.5 }}
           onClick={() => setDirRenderLimit((prev) => ({ ...prev, [dirPath]: limit + 200 }))}
         >
           还有 {list.length - shown.length} 项，点击加载更多
-        </button>,
+        </Button>,
       );
     }
     return nodes;
   };
 
-  useEffect(() => {
-    if (!menu) return;
-    const close = () => setMenu(null);
-    window.addEventListener('click', close);
-    window.addEventListener('keydown', close);
-    return () => {
-      window.removeEventListener('click', close);
-      window.removeEventListener('keydown', close);
+  /** Ant Design X Folder 目录树：由已加载的目录缓存构建，未展开目录保留占位节点支持懒加载 */
+  const folderTreeData = useMemo<FolderTreeData[]>(() => {
+    const sortEntries = (list: WorkspaceEntry[]) => [...list].sort((a, b) => {
+      if (a.type !== b.type) return a.type === 'dir' ? -1 : 1;
+      if (a.type === 'dir') {
+        const ca = changedDirSet.has(a.path) ? 0 : 1;
+        const cb = changedDirSet.has(b.path) ? 0 : 1;
+        if (ca !== cb) return ca - cb;
+      }
+      if (a.type === 'file') {
+        const ca = changedMap.has(a.path) ? 0 : 1;
+        const cb = changedMap.has(b.path) ? 0 : 1;
+        if (ca !== cb) return ca - cb;
+      }
+      return a.name.localeCompare(b.name);
+    });
+    const build = (dirPath: string, depth: number): FolderTreeData[] => {
+      const list = sortEntries(dirCache[dirPath] ?? []);
+      const limit = dirRenderLimit[dirPath] ?? 200;
+      const shown = list.slice(0, limit);
+      const nodes: FolderTreeData[] = [];
+      for (const n of shown) {
+        const name = n.path.split('/').pop() ?? n.name;
+        if (n.type === 'dir') {
+          const loaded = !!dirCache[n.path];
+          const children = loaded ? build(n.path, depth + 1) : [];
+          nodes.push({
+            title: (
+              <span className="code-folder-title">
+                <span className="nm">{name}</span>
+                {changedDirSet.has(n.path) && <i className="code-dir-chg" title="目录内有改动文件" />}
+              </span>
+            ),
+            path: name,
+            children: loaded && children.length > 0
+              ? children
+              : [{ title: <span className="code-folder-placeholder">{loadingDir.has(n.path) ? '正在读取…' : (loaded ? '空目录' : '展开加载…')}</span>, path: '__placeholder__' }],
+          });
+        } else {
+          const ch = changedMap.get(n.path);
+          nodes.push({
+            title: (
+              <span className="code-folder-title">
+                <span className="nm">{name}</span>
+                {ch && <span className={`code-chg-mini ${ch.status}`}>{ch.status === 'added' ? 'A' : ch.status === 'deleted' ? 'D' : 'M'}</span>}
+              </span>
+            ),
+            path: name,
+          });
+        }
+      }
+      if (list.length > shown.length) {
+        nodes.push({
+          title: (
+            <Button
+              type="link"
+              size="small"
+              className="code-tree-more"
+              onClick={(e) => {
+                e.stopPropagation();
+                setDirRenderLimit((prev) => ({ ...prev, [dirPath]: limit + 200 }));
+              }}
+            >
+              还有 {list.length - shown.length} 项，点击加载更多
+            </Button>
+          ),
+          path: '__more__',
+        });
+      }
+      return nodes;
     };
-  }, [menu]);
+    return build('', 0);
+  }, [dirCache, changedDirSet, changedMap, loadingDir, dirRenderLimit]);
+
+  const folderSearchTreeData = useMemo<FolderTreeData[]>(() => (
+    (searchHits ?? []).map((f) => ({
+      title: (
+        <span className="code-folder-title">
+          <span className="nm">{f.path}</span>
+          {changedMap.get(f.path) && <span className={`code-chg-mini ${changedMap.get(f.path)!.status}`}>{changedMap.get(f.path)!.status === 'added' ? 'A' : changedMap.get(f.path)!.status === 'deleted' ? 'D' : 'M'}</span>}
+        </span>
+      ),
+      path: f.path,
+    }))
+  ), [searchHits, changedMap]);
+
+  const onFolderExpandedChange = (keys: string[]) => {
+    const next = new Set(keys);
+    expandedRef.current = next;
+    setExpanded(next);
+    for (const key of keys) {
+      if (key && !dirCacheRef.current[key] && !dirBusyRef.current.has(key)) void loadDir(key);
+    }
+  };
+
+  const onFolderSelectedFile = (file: { path: string[]; title?: FolderTreeData['title']; content?: string }) => {
+    const full = file.path.join('/');
+    if (!full || full.includes('__placeholder__') || full.includes('__more__')) return;
+    setPath(full);
+  };
+
+  const folderContextMenu = (node: FolderTreeData, key: string) => {
+    if (!key || key.includes('__placeholder__') || key.includes('__more__')) return [];
+    const name = key.split('/').pop() ?? key;
+    return [
+      {
+        key: 'reveal',
+        icon: <FolderOpenOutlined />,
+        label: '在电脑上打开位置',
+        onClick: () => void revealFile(absPath(key)),
+      },
+      {
+        key: 'copy',
+        icon: <CopyOutlined />,
+        label: '复制完整路径',
+        onClick: () => { void navigator.clipboard.writeText(absPath(key)).catch(() => { /* ignore */ }); },
+      },
+      ...(onRef ? [{
+        key: 'ref',
+        icon: <LinkOutlined />,
+        label: '引用到会话',
+        onClick: () => onRef(absPath(key), name, 0),
+      }] : []),
+    ];
+  };
 
   const current = steps[steps.length - 1];
   const changedCount = changes?.files.length ?? 0;
   const busy = running || (messages.length > 0 && messages[messages.length - 1]!.status === 'streaming');
 
   return (
+    <AntdThemeProvider>
     <div className="code-panel">
       <div className="code-progress">
         <span className={`cp-dot ${busy ? 'on' : ''}`} />
@@ -1057,48 +1204,70 @@ export const CodePanel = memo(function CodePanel({
           {changedCount > 0 ? ` · ${changedCount} 文件` : ''}
         </span>
         {gitStatus?.isGit && (
-          <button
-            className={`cp-git-badge ${gitStatus.dirty > 0 ? 'dirty' : ''}`}
-            title={`${gitStatus.branch}${gitStatus.upstream ? ` → ${gitStatus.upstream}` : ''} · ↑${gitStatus.ahead} ↓${gitStatus.behind} · ${gitStatus.dirty} 个未提交改动\n点击打开 Git 面板`}
-            onMouseEnter={() => { void import('./GitPanel'); }}
-            onFocus={() => { void import('./GitPanel'); }}
-            onClick={() => setGitOpen(true)}
+          <Tooltip
+            title={(
+              <span style={{ whiteSpace: 'pre-line' }}>
+                {`${gitStatus.branch}${gitStatus.upstream ? ` → ${gitStatus.upstream}` : ''} · ↑${gitStatus.ahead} ↓${gitStatus.behind} · ${gitStatus.dirty} 个未提交改动\n点击打开 Git 面板`}
+              </span>
+            )}
           >
-            ⎇ {gitStatus.branch}
-            {gitStatus.ahead > 0 ? ` ↑${gitStatus.ahead}` : ''}
-            {gitStatus.behind > 0 ? ` ↓${gitStatus.behind}` : ''}
-            {gitStatus.dirty > 0 ? ` · ${gitStatus.dirty}` : ''}
-          </button>
+            <Button
+              size="small"
+              className={`cp-git-badge ${gitStatus.dirty > 0 ? 'dirty' : ''}`}
+              icon={<BranchesOutlined />}
+              onMouseEnter={() => { void import('./GitPanel'); }}
+              onFocus={() => { void import('./GitPanel'); }}
+              onClick={() => setGitOpen(true)}
+            >
+              {gitStatus.branch}
+              {gitStatus.ahead > 0 ? ` ↑${gitStatus.ahead}` : ''}
+              {gitStatus.behind > 0 ? ` ↓${gitStatus.behind}` : ''}
+              {gitStatus.dirty > 0 ? ` · ${gitStatus.dirty}` : ''}
+            </Button>
+          </Tooltip>
         )}
-        <button className="cp-toggle" onClick={() => setStepsOpen((v) => !v)}>
-          {stepsOpen ? '收起' : '步骤'}
-        </button>
+        <Tooltip title={stepsOpen ? '收起执行步骤' : '展开执行步骤'}>
+          <Button
+            type="text"
+            size="small"
+            className="cp-toggle"
+            icon={stepsOpen ? <UpOutlined /> : <DownOutlined />}
+            onClick={() => setStepsOpen((v) => !v)}
+          >
+            {stepsOpen ? '收起' : '步骤'}
+          </Button>
+        </Tooltip>
       </div>
       {stepsOpen && (
         <div className="cp-steps">
           {steps.length === 0 ? (
-            <div className="cp-empty">还没有执行步骤</div>
+            <div className="cp-empty">
+              <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="还没有执行步骤" style={{ margin: 0 }} />
+            </div>
           ) : steps.slice(-40).map((s, i) => (
-            <button
-              key={`${s.id}_${i}`}
-              className={`cp-step ${s.status}`}
-              title={s.detail || s.name}
-              onClick={() => {
-                if (!s.file) return;
-                let target = toWorkspaceRel(s.file, root);
-                if (!target) return;
-                const chMatch = (changes?.files ?? []).find((f) => f.path === target || f.path.endsWith(`/${target}`));
-                if (chMatch) target = chMatch.path;
-                setMode('diff');
-                setPath(target);
-                setFollow(false);
-                void ensurePathVisible(target);
-              }}
-            >
-              <span className="dot" />
-              <span className="n">{stepLabel(s)}</span>
-              {s.file && <span className="f">{shortPath(s.file.replace(/\\/g, '/'))}</span>}
-            </button>
+            <Tooltip key={`${s.id}_${i}`} title={s.detail || s.name}>
+              <Button
+                type="text"
+                size="small"
+                className={`cp-step ${s.status}`}
+                style={{ height: 'auto', padding: '3px 6px', justifyContent: 'flex-start', textAlign: 'left' }}
+                onClick={() => {
+                  if (!s.file) return;
+                  let target = toWorkspaceRel(s.file, root);
+                  if (!target) return;
+                  const chMatch = (changes?.files ?? []).find((f) => f.path === target || f.path.endsWith(`/${target}`));
+                  if (chMatch) target = chMatch.path;
+                  setMode('diff');
+                  setPath(target);
+                  setFollow(false);
+                  void ensurePathVisible(target);
+                }}
+              >
+                <span className="dot" />
+                <span className="n">{stepLabel(s)}</span>
+                {s.file && <span className="f">{shortPath(s.file.replace(/\\/g, '/'))}</span>}
+              </Button>
+            </Tooltip>
           ))}
         </div>
       )}
@@ -1115,41 +1284,67 @@ export const CodePanel = memo(function CodePanel({
               {query.trim() ? (searchHits?.length ?? 0) : loadedFileCount}
             </span>
             {onPickFolder && (
-              <button className="code-pick" onClick={onPickFolder} title="换一个代码目录">
-                切换
-              </button>
+              <Tooltip title="换一个代码目录">
+                <Button
+                  type="text"
+                  size="small"
+                  className="code-pick"
+                  icon={<FolderOpenOutlined />}
+                  onClick={onPickFolder}
+                >
+                  切换
+                </Button>
+              </Tooltip>
             )}
           </div>
-          <input
+          <Input
             className="code-search"
+            size="small"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder={searchBusy ? '搜索中…' : '过滤文件（按名称/路径搜索）'}
+            prefix={<SearchOutlined />}
+            allowClear
           />
           <div className="code-goto">
-            <input
+            <Input
+              size="small"
               value={gotoText}
               onChange={(e) => setGotoText(e.target.value)}
+              onPressEnter={(e) => {
+                e.preventDefault();
+                void doGoto();
+              }}
               onKeyDown={(e) => {
-                if (e.key === 'Enter') {
-                  e.preventDefault();
-                  void doGoto();
-                } else if (e.key === 'Escape') {
-                  setGotoText('');
-                }
+                if (e.key === 'Escape') setGotoText('');
               }}
               placeholder="输入文件 / 文件夹路径，回车打开"
               title="支持相对路径（src/main.py）或绝对路径"
             />
           </div>
-          <div className="code-tree-list" ref={treeRef}>
+                    <div className="code-tree-list code-folder-list" ref={treeRef}>
             {query.trim() ? (
               searchBusy && !searchHits ? (
-                <div className="cp-empty">正在搜索…</div>
+                <div className="cp-empty" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 6 }}>
+                  <Spin size="small" />
+                  <span>正在搜索…</span>
+                </div>
               ) : (searchHits?.length ?? 0) === 0 ? (
-                <div className="cp-empty">没有匹配的文件</div>
+                <div className="cp-empty">
+                  <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="没有匹配的文件" style={{ margin: 0 }} />
+                </div>
               ) : (
-                (searchHits ?? []).map((f) => renderFileRow(f, 0, true))
+                <Folder
+                  className="code-folder"
+                  treeData={folderSearchTreeData}
+                  selectedFile={path ? path.split('/').filter(Boolean) : []}
+                  onSelectedFileChange={onFolderSelectedFile}
+                  directoryIcons={false}
+                  directoryTitle={false}
+                  previewRender={() => null}
+                  emptyRender={false}
+                  directoryTreeWith="100%"
+                />
               )
             ) : (
               <>
@@ -1168,16 +1363,41 @@ export const CodePanel = memo(function CodePanel({
                   </div>
                 )}
                 {(dirCache[''] ?? []).length === 0 ? (
-                  <div className="cp-empty">{loading ? '正在读取目录…' : '这个目录里还没有文件'}</div>
+                  loading
+                    ? (
+                      <div className="cp-empty" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 6 }}>
+                        <Spin size="small" />
+                        <span>正在读取目录…</span>
+                      </div>
+                    )
+                    : (
+                      <div className="cp-empty">
+                        <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="这个目录里还没有文件" style={{ margin: 0 }} />
+                      </div>
+                    )
                 ) : (
-                  renderDir('', 0)
+                  <Folder
+                    className="code-folder"
+                    treeData={folderTreeData}
+                    selectedFile={path ? path.split('/').filter(Boolean) : []}
+                    expandedPaths={Array.from(expanded)}
+                    onExpandedPathsChange={onFolderExpandedChange}
+                    onSelectedFileChange={onFolderSelectedFile}
+                    onFolderClick={(p) => { if (p && !dirCacheRef.current[p] && !dirBusyRef.current.has(p)) void loadDir(p); }}
+                    contextMenu={folderContextMenu}
+                    directoryIcons={false}
+                    directoryTitle={false}
+                    defaultExpandAll={false}
+                    previewRender={() => null}
+                    emptyRender={false}
+                    directoryTreeWith="100%"
+                  />
                 )}
                 {dirTrunc[''] && <div className="cp-empty">当前目录文件太多，只显示前 2000 个</div>}
               </>
             )}
             {query.trim() && searchTrunc && <div className="cp-empty">匹配结果太多，只显示前 200 个</div>}
-          </div>
-        </div>
+          </div></div>
 
         <div
           className={`code-tree-resizer${treeResizing ? ' active' : ''}`}
@@ -1194,35 +1414,74 @@ export const CodePanel = memo(function CodePanel({
           <div className="code-editor-head">
             <span className="code-file" title={path ?? ''}>{path ?? '未选择文件'}</span>
             {onRefLines && (
-              <button
-                className="code-selref"
-                disabled={!selLines || !file}
-                title={selLines ? `引用第 ${selLines.start}-${selLines.end} 行到输入框` : '先在编辑器里选中几行'}
-                onClick={refSelectedLines}
-              >
-                {selLines ? `引用 ${selLines.start}${selLines.end > selLines.start ? `-${selLines.end}` : ''} 行` : '引用所选行'}
-              </button>
+              <Tooltip title={selLines ? `引用第 ${selLines.start}-${selLines.end} 行到输入框` : '先在编辑器里选中几行'}>
+                <span style={{ display: 'inline-flex', flex: 'none' }}>
+                  <Button
+                    size="small"
+                    className="code-selref"
+                    icon={<FormOutlined />}
+                    disabled={!selLines || !file}
+                    onClick={refSelectedLines}
+                  >
+                    {selLines ? `引用 ${selLines.start}${selLines.end > selLines.start ? `-${selLines.end}` : ''} 行` : '引用所选行'}
+                  </Button>
+                </span>
+              </Tooltip>
             )}
-            <div className="code-seg">
-              <button className={mode === 'diff' ? 'on' : ''} onClick={() => setMode('diff')}>改动</button>
-              <button className={mode === 'file' ? 'on' : ''} onClick={() => setMode('file')}>文件</button>
-            </div>
+            <Segmented
+              className="code-seg"
+              size="small"
+              value={mode}
+              onChange={(v) => setMode(v as 'diff' | 'file')}
+              options={[
+                { label: '改动', value: 'diff' },
+                { label: '文件', value: 'file' },
+              ]}
+            />
             {mode === 'diff' && (
-              <div className="code-seg" title="轻量渲染不加载 Monaco，低配电脑更流畅；需要完整 diff 时再切 Monaco">
-                <button className={lightDiff ? 'on' : ''} onClick={() => setLightDiff(true)}>轻量</button>
-                <button className={!lightDiff ? 'on' : ''} onClick={() => setLightDiff(false)}>Monaco</button>
-              </div>
+              <Tooltip title="轻量渲染不加载 Monaco，低配电脑更流畅；需要完整 diff 时再切 Monaco">
+                <Segmented
+                  className="code-seg"
+                  size="small"
+                  value={lightDiff ? 'light' : 'monaco'}
+                  onChange={(v) => setLightDiff(v === 'light')}
+                  options={[
+                    { label: '轻量', value: 'light' },
+                    { label: 'Monaco', value: 'monaco' },
+                  ]}
+                />
+              </Tooltip>
             )}
-            <label className="code-follow" title="智能体改文件时自动打开">
-              <input type="checkbox" checked={follow} onChange={(e) => setFollow(e.target.checked)} />
-              跟随
-            </label>
+            <Tooltip title="智能体改文件时自动打开">
+              <Checkbox
+                className="code-follow"
+                checked={follow}
+                onChange={(e) => setFollow(e.target.checked)}
+              >
+                跟随
+              </Checkbox>
+            </Tooltip>
           </div>
           {mode === 'diff' && lightDiff ? (
             <div className="code-light-diff">
-              {lightLoading && lightHunks.length === 0 && <div className="cp-empty">正在读取改动…</div>}
+              {lightLoading && lightHunks.length === 0 && (
+                <div className="cp-empty" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 6 }}>
+                  <Spin size="small" />
+                  <span>正在读取改动…</span>
+                </div>
+              )}
               {!lightLoading && lightHunks.length === 0 && (
-                <div className="cp-empty">{lightNotice || error || '没有可显示的代码改动（未跟踪文件或已暂存请切到「文件」/Git 面板查看）'}</div>
+                <div className="cp-empty">
+                  <Empty
+                    image={Empty.PRESENTED_IMAGE_SIMPLE}
+                    description={(
+                      <span style={{ fontSize: 11.5 }}>
+                        {lightNotice || error || '没有可显示的代码改动（未跟踪文件或已暂存请切到「文件」/Git 面板查看）'}
+                      </span>
+                    )}
+                    style={{ margin: 0 }}
+                  />
+                </div>
               )}
               {lightHunks.length > 0 && (() => {
                 const nodes: ReactNode[] = [];
@@ -1245,9 +1504,17 @@ export const CodePanel = memo(function CodePanel({
                 }
                 if (clipped) {
                   nodes.push(
-                    <div key="lc-more" className="cp-empty">
-                      差异较大，仅显示前 500 行。
-                      <button className="btn taskm-mini" onClick={() => setLightDiff(false)}>用 Monaco 查看完整 diff</button>
+                    <div key="lc-more" className="cp-empty" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 6, flexWrap: 'wrap' }}>
+                      <span>差异较大，仅显示前 500 行。</span>
+                      <Button
+                        type="link"
+                        size="small"
+                        className="btn taskm-mini"
+                        icon={<CodeOutlined />}
+                        onClick={() => setLightDiff(false)}
+                      >
+                        用 Monaco 查看完整 diff
+                      </Button>
                     </div>,
                   );
                 }
@@ -1265,44 +1532,8 @@ export const CodePanel = memo(function CodePanel({
         </div>
       </div>
 
-      {menu && (
-        <div
-          className="code-menu"
-          style={{ left: Math.min(menu.x, window.innerWidth - 200), top: Math.min(menu.y, window.innerHeight - 140) }}
-          onClick={(e) => e.stopPropagation()}
-        >
-          <button
-            onClick={() => {
-              void revealFile(absPath(menu.path));
-              setMenu(null);
-            }}
-          >
-            在电脑上打开位置
-          </button>
-          <button
-            onClick={() => {
-              void navigator.clipboard.writeText(absPath(menu.path)).catch(() => { /* ignore */ });
-              setMenu(null);
-            }}
-          >
-            复制完整路径
-          </button>
-          {onRef && (
-            <button
-              onClick={() => {
-                const name = menu.path.split('/').pop() ?? menu.path;
-                onRef(absPath(menu.path), name, menu.size);
-                setMenu(null);
-              }}
-            >
-              引用到会话
-            </button>
-          )}
-        </div>
-      )}
-
       {gitOpen && (
-        <Suspense fallback={<div className="overlay"><div className="sheet"><div className="sheet-body"><div className="cp-empty">正在加载 Git 面板…</div></div></div></div>}>
+        <Suspense fallback={<div className="overlay"><div className="sheet"><div className="sheet-body"><LogoLoading text="正在加载 Git 面板…" /></div></div></div>}>
           <GitPanel
             conversationId={conversationId}
             running={running}
@@ -1313,6 +1544,7 @@ export const CodePanel = memo(function CodePanel({
         </Suspense>
       )}
     </div>
+    </AntdThemeProvider>
   );
 }, (prev, next) => (
   prev.conversationId === next.conversationId

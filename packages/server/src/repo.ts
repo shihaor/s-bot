@@ -164,6 +164,7 @@ const mapConversation = (r: any, withMembers = true): Conversation => ({
     }
   })(),
   workspaceDir: r.workspace_dir ?? '',
+  cloneOfAgentId: r.clone_of_agent_id ?? null,
   createdAt: r.created_at,
   updatedAt: r.updated_at,
   members: withMembers ? membersOf(r.id) : [],
@@ -364,6 +365,7 @@ export function agentCrossMemory(agentId: string, excludeConvId: string, limit =
       `SELECT c.id FROM conversations c
        JOIN conversation_members cm ON cm.conversation_id = c.id
        WHERE c.type = 'dm' AND cm.member_type = 'agent' AND cm.member_id = ? AND c.id != ?
+         AND (c.clone_of_agent_id IS NULL OR c.clone_of_agent_id = '')
        ORDER BY c.updated_at DESC LIMIT 1`,
     )
     .get(agentId, excludeConvId) as { id: string } | undefined;
@@ -617,6 +619,13 @@ export function updateAgent(
 }
 
 export function deleteAgent(id: string): void {
+  const clones = db.prepare('SELECT id FROM conversations WHERE clone_of_agent_id = ?').all(id) as Array<{ id: string }>;
+  for (const c of clones) {
+    db.prepare('DELETE FROM messages WHERE conversation_id = ?').run(c.id);
+    db.prepare('DELETE FROM conversation_members WHERE conversation_id = ?').run(c.id);
+    db.prepare('DELETE FROM agent_sessions WHERE conversation_id = ?').run(c.id);
+    db.prepare('DELETE FROM conversations WHERE id = ?').run(c.id);
+  }
   db.prepare('DELETE FROM agents WHERE id = ?').run(id);
   db.prepare('DELETE FROM conversation_members WHERE member_id = ?').run(id);
 }
@@ -884,7 +893,7 @@ export function applyAgentManifestVersion(agentId: string, versionId: string, op
     subagents: m.behavior.subagents,
     modelParams: m.behavior.modelParams,
     version: m.basic.version,
-    owner: m.basic.owner ?? '',
+    owner: agent.owner || m.basic.owner || '',
     manifest: m as unknown as Record<string, unknown>,
   });
   const next = getAgent(agentId)!;
@@ -1953,8 +1962,11 @@ export function clearAgentSessions(conversationId: string): void {
 }
 
 export function ensureDm(agentId: string): Conversation {
+  // 固定 ID 的默认私聊优先；分身会话虽然也是 dm，但不能被当成默认私聊
+  const canonical = getConversation(`cv_dm_${agentId}`);
+  if (canonical && canonical.type === 'dm' && !canonical.cloneOfAgentId) return canonical;
   const existing = listConversations().find(
-    (c) => c.type === 'dm' && c.members.some((m) => m.memberId === agentId),
+    (c) => c.type === 'dm' && !c.cloneOfAgentId && c.members.some((m) => m.memberId === agentId),
   );
   if (existing) return existing;
 
@@ -1971,6 +1983,30 @@ export function ensureDm(agentId: string): Conversation {
   ).run(id, agentId);
 
   return getConversation(id)!;
+}
+
+/** 智能体分身：同一智能体的多个独立会话（各自独立引擎 session 与工作区），用于并发处理任务 */
+export function createAgentClone(agentId: string, title?: string): Conversation {
+  const agent = getAgent(agentId);
+  if (!agent) throw new Error('agent not found');
+  const row = db.prepare('SELECT COUNT(*) AS n FROM conversations WHERE clone_of_agent_id = ?').get(agentId) as { n?: number } | undefined;
+  const index = Number(row?.n ?? 0) + 1;
+  const id = `cv_dm_${agentId}_clone_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+  const at = Date.now();
+  db.prepare(
+    'INSERT INTO conversations (id, type, title, model_id, pinned, muted, max_turns, clone_of_agent_id, created_at, updated_at) VALUES (?, ?, ?, NULL, 0, 0, 0, ?, ?, ?)',
+  ).run(id, 'dm', (title && title.trim()) || `${agent.name} · 分身 ${index}`, agentId, at, at);
+  db.prepare(
+    "INSERT INTO conversation_members (conversation_id, member_type, member_id, muted, talk) VALUES (?, 'agent', ?, 0, 'normal')",
+  ).run(id, agentId);
+  return getConversation(id)!;
+}
+
+export function listAgentClones(agentId: string): Conversation[] {
+  const rows = db
+    .prepare('SELECT * FROM conversations WHERE clone_of_agent_id = ? ORDER BY created_at DESC')
+    .all(agentId) as any[];
+  return rows.map((r) => mapConversation(r));
 }
 
 /** 和真人的单聊（模拟真人也能聊） */
@@ -1992,7 +2028,7 @@ export function ensureExternalGroupConversation(id: string, title: string): Conv
 }
 
 export function ensureHumanDm(humanId: string): Conversation {  const existing = listConversations().find(
-    (c) => c.type === 'dm' && c.members.some((m) => m.memberId === humanId),
+    (c) => c.type === 'dm' && !c.cloneOfAgentId && c.members.some((m) => m.memberId === humanId),
   );
   if (existing) return existing;
 
@@ -2021,27 +2057,38 @@ export interface ServerInfo {
   username: string;
   keyPath: string;
   keyName: string;
+  /** 私钥是否由「为智能体配置密钥」自动生成（区分本地上传的私钥） */
+  keyGenerated: boolean;
   hasPassword: boolean;
   hasPassphrase: boolean;
+  /** 关联智能体：该服务器产生的任务默认指派给它 */
+  agentId: string;
+  agentName: string;
   note: string;
   createdAt: number;
   updatedAt: number;
 }
 
-const mapServer = (r: any): ServerInfo => ({
-  id: r.id,
-  name: r.name ?? '',
-  host: r.host ?? '',
-  port: Number(r.port ?? 22),
-  username: r.username ?? '',
-  keyPath: r.key_path ?? '',
-  keyName: r.key_name ?? '',
-  hasPassword: !!r.password_enc,
-  hasPassphrase: !!r.passphrase_enc,
-  note: r.note ?? '',
-  createdAt: r.created_at,
-  updatedAt: r.updated_at,
-});
+const mapServer = (r: any): ServerInfo => {
+  const agent = r.agent_id ? getAgent(r.agent_id) : null;
+  return {
+    id: r.id,
+    name: r.name ?? '',
+    host: r.host ?? '',
+    port: Number(r.port ?? 22),
+    username: r.username ?? '',
+    keyPath: r.key_path ?? '',
+    keyName: r.key_name ?? '',
+    keyGenerated: !!r.key_generated,
+    hasPassword: !!r.password_enc,
+    hasPassphrase: !!r.passphrase_enc,
+    agentId: agent ? r.agent_id : '',
+    agentName: agent?.name ?? '',
+    note: r.note ?? '',
+    createdAt: r.created_at,
+    updatedAt: r.updated_at,
+  };
+};
 
 export function listServers(): ServerInfo[] {
   return (db.prepare('SELECT * FROM servers ORDER BY updated_at DESC').all() as any[]).map(mapServer);
@@ -2059,14 +2106,16 @@ export function createServer(input: {
   username: string;
   keyPath?: string;
   keyName?: string;
+  keyGenerated?: boolean;
   password?: string;
   passphrase?: string;
+  agentId?: string;
   note?: string;
 }): ServerInfo {
   const id = `srv_${Date.now().toString(36)}`;
   const now = Date.now();
   db.prepare(
-    'INSERT INTO servers (id, name, host, port, username, key_path, key_name, password_enc, passphrase_enc, note, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+    'INSERT INTO servers (id, name, host, port, username, key_path, key_name, key_generated, password_enc, passphrase_enc, agent_id, note, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
   ).run(
     id,
     input.name,
@@ -2075,8 +2124,10 @@ export function createServer(input: {
     input.username,
     input.keyPath ?? '',
     input.keyName ?? '',
+    input.keyGenerated ? 1 : 0,
     encryptSecret(input.password ?? ''),
     encryptSecret(input.passphrase ?? ''),
+    input.agentId ?? '',
     input.note ?? '',
     now,
     now,
@@ -2093,8 +2144,10 @@ export function updateServer(
     username?: string;
     keyPath?: string;
     keyName?: string;
+    keyGenerated?: boolean;
     password?: string;
     passphrase?: string;
+    agentId?: string;
     note?: string;
   },
 ): void {
@@ -2105,8 +2158,10 @@ export function updateServer(
     username: patch.username,
     key_path: patch.keyPath,
     key_name: patch.keyName,
+    key_generated: patch.keyGenerated === undefined ? undefined : (patch.keyGenerated ? 1 : 0),
     password_enc: patch.password === undefined ? undefined : encryptSecret(patch.password),
     passphrase_enc: patch.passphrase === undefined ? undefined : encryptSecret(patch.passphrase),
+    agent_id: patch.agentId,
     note: patch.note,
     updated_at: Date.now(),
   };
@@ -2133,6 +2188,132 @@ export function getServerCredentials(id: string): { password: string; passphrase
 
 export function deleteServer(id: string): void {
   db.prepare('DELETE FROM servers WHERE id = ?').run(id);
+  db.prepare('DELETE FROM server_connection_commands WHERE server_id = ?').run(id);
+  db.prepare('DELETE FROM server_connections WHERE server_id = ?').run(id);
+}
+
+/* ---------- 服务器连接记录与命令历史 ---------- */
+
+export type ServerConnectionStatus = 'connecting' | 'connected' | 'closed' | 'error';
+
+export interface ServerConnectionInfo {
+  id: string;
+  serverId: string;
+  host: string;
+  port: number;
+  username: string;
+  operator: string;
+  source: string;
+  status: ServerConnectionStatus;
+  closeReason: string;
+  startedAt: number;
+  connectedAt: number | null;
+  endedAt: number | null;
+  commandCount: number;
+}
+
+export interface ServerConnectionCommand {
+  id: string;
+  connectionId: string;
+  command: string;
+  source: string;
+  executedAt: number;
+}
+
+const mapServerConnection = (r: any): ServerConnectionInfo => ({
+  id: r.id,
+  serverId: r.server_id,
+  host: r.host ?? '',
+  port: Number(r.port ?? 22),
+  username: r.username ?? '',
+  operator: r.operator ?? '',
+  source: r.source ?? 'terminal',
+  status: (['connecting', 'connected', 'closed', 'error'].includes(String(r.status)) ? r.status : 'closed') as ServerConnectionStatus,
+  closeReason: r.close_reason ?? '',
+  startedAt: Number(r.started_at) || 0,
+  connectedAt: r.connected_at ?? null,
+  endedAt: r.ended_at ?? null,
+  commandCount: Number(r.command_count ?? 0) || 0,
+});
+
+export function createServerConnection(input: {
+  serverId: string;
+  host: string;
+  port: number;
+  username: string;
+  operator?: string;
+  source?: string;
+}): string {
+  const id = `conn_${Date.now().toString(36)}_${(seq++).toString(36)}`;
+  db.prepare(
+    'INSERT INTO server_connections (id, server_id, host, port, username, operator, source, status, started_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+  ).run(
+    id,
+    input.serverId,
+    input.host,
+    input.port,
+    input.username,
+    input.operator ?? '',
+    input.source ?? 'terminal',
+    'connecting',
+    Date.now(),
+  );
+  return id;
+}
+
+export function markServerConnectionConnected(id: string): void {
+  db.prepare("UPDATE server_connections SET status = 'connected', connected_at = ? WHERE id = ? AND ended_at IS NULL").run(Date.now(), id);
+}
+
+export function finishServerConnection(id: string, status: 'closed' | 'error', reason = ''): void {
+  db.prepare(
+    "UPDATE server_connections SET status = ?, close_reason = ?, ended_at = ? WHERE id = ? AND ended_at IS NULL",
+  ).run(status, reason, Date.now(), id);
+}
+
+export function addServerConnectionCommand(connectionId: string, serverId: string, command: string, source = 'keyboard'): void {
+  const text = String(command ?? '').trim();
+  if (!text) return;
+  const id = `scmd_${Date.now().toString(36)}_${(seq++).toString(36)}`;
+  db.prepare(
+    'INSERT INTO server_connection_commands (id, connection_id, server_id, command, source, executed_at) VALUES (?, ?, ?, ?, ?, ?)',
+  ).run(id, connectionId, serverId, text.slice(0, 16_000), source === 'ai' ? 'ai' : 'keyboard', Date.now());
+}
+
+export function listServerConnections(serverId: string, limit = 100): ServerConnectionInfo[] {
+  const safeLimit = Math.max(1, Math.min(500, Math.floor(Number(limit) || 100)));
+  const rows = db.prepare(
+    `SELECT c.*,
+       (SELECT COUNT(*) FROM server_connection_commands cmd WHERE cmd.connection_id = c.id) AS command_count
+     FROM server_connections c
+     WHERE c.server_id = ?
+     ORDER BY c.started_at DESC
+     LIMIT ?`,
+  ).all(serverId, safeLimit) as any[];
+  return rows.map(mapServerConnection);
+}
+
+export function getServerConnectionDetail(serverId: string, connectionId: string): {
+  connection: ServerConnectionInfo;
+  commands: ServerConnectionCommand[];
+} | null {
+  const row = db.prepare(
+    `SELECT c.*,
+       (SELECT COUNT(*) FROM server_connection_commands cmd WHERE cmd.connection_id = c.id) AS command_count
+     FROM server_connections c
+     WHERE c.id = ? AND c.server_id = ?`,
+  ).get(connectionId, serverId) as any;
+  if (!row) return null;
+  const commands = (db.prepare(
+    'SELECT * FROM server_connection_commands WHERE connection_id = ? AND server_id = ? ORDER BY executed_at ASC, id ASC',
+  ).all(connectionId, serverId) as any[]).map((c) => ({
+    id: c.id,
+    connectionId: c.connection_id,
+    command: c.command ?? '',
+    source: c.source === 'ai' ? 'ai' : 'keyboard',
+    executedAt: Number(c.executed_at) || 0,
+  }));
+  return { connection: mapServerConnection(row), commands };
 }
 
 /* ---------- 设置 ---------- */

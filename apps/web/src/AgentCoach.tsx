@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
-import { Button, Input } from 'antd';
+import { Alert, Button, Input, Modal, Spin, Tag, Typography } from 'antd';
 import { coachAgent, type AgentCoachDraft } from './api';
-import { LogoLoading } from './LogoLoading';
+import AntdThemeProvider from './AntdThemeProvider';
 import { Markdown } from './markdown';
+import './agentAntd.css';
 
 interface Turn {
   role: 'user' | 'assistant';
@@ -73,21 +74,29 @@ export default function AgentCoach({ onClose, onUse, seed }: Props) {
   }
 
   return (
-    <div className="overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-      <div className="sheet coach-sheet agent-coach-sheet">
-        <div className="sheet-head">
-          <h3>对话式创建智能体</h3>
-          <p>说出你想要什么样的同事，教练会追问细节，帮你写好人设、擅长和 system prompt。</p>
-        </div>
-
+    <AntdThemeProvider>
+      <Modal
+        open
+        centered
+        width={780}
+        className="coach-modal-ant agent-coach-modal-ant"
+        footer={null}
+        onCancel={onClose}
+        title={
+          <div className="sheet-head modal-sheet-head">
+            <Typography.Title level={4} className="sheet-title">对话式创建智能体</Typography.Title>
+            <Typography.Paragraph type="secondary" className="sheet-desc">说出你想要什么样的同事，教练会追问细节，帮你写好人设、擅长和 system prompt。</Typography.Paragraph>
+          </div>
+        }
+      >
         <div className="coach-body" ref={bodyRef}>
           {messages.length === 0 && (
             <div className="coach-empty">
-              <div className="coach-hero">你想要一个什么样的 AI 同事？</div>
-              <p>
+              <Typography.Title level={5} className="coach-hero">你想要一个什么样的 AI 同事？</Typography.Title>
+              <Typography.Paragraph type="secondary" className="coach-empty-desc">
                 比如：负责什么、给谁用、说话应该直接还是温和、哪些事不该插手。
                 聊清楚之后会生成一份草稿，你确认后再填入表单。
-              </p>
+              </Typography.Paragraph>
               <div className="coach-starters">
                 {STARTERS.map((s) => (
                   <Button key={s} className="sugg" onClick={() => void send(s)}>{s}</Button>
@@ -111,7 +120,9 @@ export default function AgentCoach({ onClose, onUse, seed }: Props) {
                 <div className="coach-bubble">
                   {text ? <Markdown text={text} /> : '草案已经生成，见下方。'}
                   {drafts.length > 0 && i === messages.length - 1 && (
-                    <div className="coach-draft-tag">✓ 已生成 {drafts.length} 个智能体草案</div>
+                    <div className="coach-draft-tag">
+                      <Tag color="success">✓ 已生成 {drafts.length} 个智能体草案</Tag>
+                    </div>
                   )}
                 </div>
               </div>
@@ -121,15 +132,21 @@ export default function AgentCoach({ onClose, onUse, seed }: Props) {
           {busy && (
             <div className="coach-msg assistant">
               <div className="coach-avatar">S</div>
-              <div className="coach-bubble coach-thinking"><LogoLoading inline size="xs" text="正在整理…" /></div>
+              <div className="coach-bubble coach-thinking">
+                <Spin size="small" />
+                <Typography.Text type="secondary">正在整理…</Typography.Text>
+              </div>
             </div>
           )}
 
           {error && (
-            <div className="coach-error">
-              {error}
-              <Button className="btn" onClick={() => void send('继续')}>重试</Button>
-            </div>
+            <Alert
+              type="error"
+              showIcon
+              message={error}
+              action={<Button size="small" className="btn" onClick={() => void send('继续')}>重试</Button>}
+              className="coach-error-ant"
+            />
           )}
         </div>
 
@@ -149,8 +166,8 @@ export default function AgentCoach({ onClose, onUse, seed }: Props) {
                   </div>
                 </div>
                 <div className="agent-draft-tags">
-                  {(draft.tags ?? []).map((t) => <span key={t} className="tag-tag">{t}</span>)}
-                  {draft.skills.map((s) => <span key={s} className="skill-tag">{s}</span>)}
+                  {(draft.tags ?? []).map((t) => <Tag key={t} color="blue" className="tag-tag">{t}</Tag>)}
+                  {draft.skills.map((s) => <Tag key={s} color="green" className="skill-tag">{s}</Tag>)}
                 </div>
                 <div className="agent-draft-prompt">
                   <p>{draft.description || draft.systemPrompt}</p>
@@ -184,7 +201,7 @@ export default function AgentCoach({ onClose, onUse, seed }: Props) {
         </div>
 
         <div className="coach-foot">
-          <span>教练只负责生成设定，不会自动创建；你确认后还能逐个在表单里调整。</span>
+          <Typography.Text type="secondary" className="coach-foot-hint">教练只负责生成设定，不会自动创建；你确认后还能逐个在表单里调整。</Typography.Text>
           <div>
             {messages.length > 0 && drafts.length === 0 && (
               <Button className="btn" disabled={busy} onClick={() => void send('信息够了，请现在输出完整的智能体草案。')}>
@@ -194,7 +211,7 @@ export default function AgentCoach({ onClose, onUse, seed }: Props) {
             <Button className="btn" onClick={onClose}>关闭</Button>
           </div>
         </div>
-      </div>
-    </div>
+      </Modal>
+    </AntdThemeProvider>
   );
 }

@@ -1,5 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
+import {
+  Alert, Button, Checkbox, Drawer, Empty, Flex, Form, Input, Modal, Segmented, Select, Space, Spin, Tag, Tooltip, Typography,
+  type ButtonProps,
+} from 'antd';
+import {
+  BranchesOutlined, CloudDownloadOutlined, CopyOutlined, FolderOpenOutlined, ReloadOutlined,
+} from '@ant-design/icons';
 import {
   cancelGitOperation, createGitlabMr, fetchGitBranches, fetchGitCachedDiff, fetchGitCommitDetail, fetchGitConflictFile, fetchGitFileDiff,
   fetchGitLog, fetchGitStashList, fetchGitStatus, fetchGitlabBranches, fetchGitlabLinks, fetchGitlabMembers, fetchGitlabStatus,
@@ -12,6 +18,19 @@ import {
 } from './api';
 import type * as Monaco from 'monaco-editor';
 import { languageOf, monacoTheme } from './codeLang';
+import AntdThemeProvider from './AntdThemeProvider';
+import './GitPanel.css';
+
+/** 带 Tooltip 的按钮：禁用时包一层 span，保证仍能显示提示 */
+function TipButton({ tip, ...rest }: { tip?: string } & ButtonProps) {
+  const btn = <Button {...rest} />;
+  if (!tip) return btn;
+  return (
+    <Tooltip title={tip}>
+      {rest.disabled ? <span className="gp-tip-wrap">{btn}</span> : btn}
+    </Tooltip>
+  );
+}
 
 /** Monaco 按需加载：打开 Git 面板不再连带下载 4MB 编辑器包，只有查看冲突 diff 时才加载 */
 let monacoLoader: Promise<typeof import('./monacoSetup')> | null = null;
@@ -79,8 +98,13 @@ function ConflictDiffView({
   return (
     <div className="git-conflict-diff-wrap">
       <div className="git-conflict-diff" ref={hostRef} />
-      {loading && <div className="git-conflict-diff-status">正在加载差异视图…</div>}
-      {failed && <div className="git-conflict-diff-status">差异视图加载失败</div>}
+      {loading && (
+        <Flex className="git-conflict-diff-status" align="center" gap={6}>
+          <Spin size="small" />
+          <span>正在加载差异视图…</span>
+        </Flex>
+      )}
+      {failed && <Alert type="error" showIcon message="差异视图加载失败" />}
     </div>
   );
 }
@@ -807,300 +831,485 @@ export function GitPanel({
   const branchText = st?.branch || '';
   const dark = document.documentElement.dataset.theme !== 'light';
 
-  return createPortal(
-    <div className="overlay git-overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-      <div className="sheet git-sheet">
-        <div className="sheet-head git-head">
-          <div className="git-head-main">
-            <h3>
-              Git
-              {st?.isGit && <span className="git-branch-chip">⎇ {branchText}</span>}
-              {st?.isGit && st.detached && <span className="cap-src guess">分离 HEAD</span>}
-            </h3>
-            <p className="git-remote" title={st?.remoteUrl || ''}>
-              {loading ? '正在读取仓库…' : !st?.isGit ? (st?.error || '当前目录不是 Git 仓库') : (
+  return (
+    <>
+      <AntdThemeProvider>
+        <Drawer
+          open
+          onClose={onClose}
+          width="min(1040px, 96vw)"
+          placement="right"
+          classNames={{ root: 'git-drawer-ant' }}
+          styles={{
+            root: { top: 'var(--titlebar-h)' },
+            header: { padding: '12px 18px', borderBottom: '1px solid var(--border-soft)' },
+            body: { padding: 0, flex: 1, minHeight: 0, overflow: 'hidden', display: 'flex', flexDirection: 'column' },
+          }}
+          title={(
+            <div className="git-head-main">
+              <Flex align="center" gap={8} wrap="wrap">
+                <span className="git-drawer-title">Git</span>
+                {st?.isGit && <Tag className="git-branch-chip">⎇ {branchText}</Tag>}
+                {st?.isGit && st.detached && <Tag color="orange" className="cap-src guess" style={{ marginInlineEnd: 0 }}>分离 HEAD</Tag>}
+              </Flex>
+              <div className="git-remote" title={st?.remoteUrl || ''}>
+                {loading ? (
+                  <span className="gp-inline-loading">
+                    <Spin size="small" />
+                    <span>正在读取仓库…</span>
+                  </span>
+                ) : !st?.isGit ? (st?.error || '当前目录不是 Git 仓库') : (
+                  <>
+                    <span>{st.remoteName ? `${st.remoteName}: ${st.remoteUrl}` : '未配置远程仓库（remote）'}</span>
+                    {st.upstream && <span> · 上游 {st.upstream}</span>}
+                    <span> · ↑{st.ahead} ↓{st.behind}</span>
+                  </>
+                )}
+              </div>
+            </div>
+          )}
+          extra={(
+            <Flex className="git-head-actions" gap={6} wrap justify="flex-end" align="center">
+              {st?.isGit && matchLink && (
+                <TipButton
+                  size="small"
+                  disabled={!!busy}
+                  tip={`从当前分支 ${st.branch} 向 ${matchLink.branch || '默认分支'} 创建 Merge Request`}
+                  onClick={() => void openCreateMr()}
+                >
+                  创建 MR
+                </TipButton>
+              )}
+              {st?.isGit && matchLink && onOpenGitLab && (
+                <TipButton
+                  size="small"
+                  tip={`已匹配 GitLab 项目 ${matchLink.projectPath}`}
+                  onClick={() => { onClose(); onOpenGitLab(); }}
+                >
+                  去 MR 页
+                </TipButton>
+              )}
+              {st?.isGit && st.root && (
                 <>
-                  <span>{st.remoteName ? `${st.remoteName}: ${st.remoteUrl}` : '未配置远程仓库（remote）'}</span>
-                  {st.upstream && <span> · 上游 {st.upstream}</span>}
-                  <span> · ↑{st.ahead} ↓{st.behind}</span>
+                  <TipButton
+                    size="small"
+                    icon={<FolderOpenOutlined />}
+                    tip={`在文件管理器中打开仓库目录：${st.root}`}
+                    onClick={() => { void revealFile(st.root).catch((e) => setError(String((e as Error).message ?? e))); }}
+                  >
+                    在文件夹中打开
+                  </TipButton>
+                  <TipButton
+                    size="small"
+                    icon={<CopyOutlined />}
+                    tip={`复制仓库路径：${st.root}`}
+                    onClick={() => {
+                      void navigator.clipboard.writeText(st.root).then(() => {
+                        setPathCopied(true);
+                        window.setTimeout(() => setPathCopied(false), 1500);
+                      }).catch(() => setError('复制路径失败'));
+                    }}
+                  >
+                    {pathCopied ? '已复制路径' : '复制仓库路径'}
+                  </TipButton>
                 </>
               )}
-            </p>
-          </div>
-          <div className="git-head-actions">
-            {st?.isGit && matchLink && (
-              <button
-                className="btn"
-                disabled={!!busy}
-                title={`从当前分支 ${st.branch} 向 ${matchLink.branch || '默认分支'} 创建 Merge Request`}
-                onClick={() => void openCreateMr()}
+              <TipButton
+                size="small"
+                icon={<CloudDownloadOutlined />}
+                loading={fetching}
+                disabled={!!busy || running || fetching}
+                tip="执行 git fetch --prune 并刷新状态（已禁用交互式认证提示）"
+                onClick={() => void doFetch(false)}
               >
-                创建 MR
-              </button>
-            )}
-            {st?.isGit && matchLink && onOpenGitLab && (
-              <button className="btn" onClick={() => { onClose(); onOpenGitLab(); }} title={`已匹配 GitLab 项目 ${matchLink.projectPath}`}>
-                去 MR 页
-              </button>
-            )}
-            {st?.isGit && st.root && (
-              <>
-                <button
-                  className="btn"
-                  title={`在文件管理器中打开仓库目录：${st.root}`}
-                  onClick={() => { void revealFile(st.root).catch((e) => setError(String((e as Error).message ?? e))); }}
+                {fetching ? '获取远程中…' : '刷新并 Fetch'}
+              </TipButton>
+              <TipButton
+                size="small"
+                icon={<ReloadOutlined />}
+                disabled={!!busy || fetching}
+                onClick={() => void refresh()}
+              >
+                刷新
+              </TipButton>
+              <TipButton size="small" tip="关闭 Git 面板（后台操作会继续进行）" onClick={onClose}>
+                关闭
+              </TipButton>
+            </Flex>
+          )}
+        >
+          {st?.isGit && (
+            <Flex className="git-toolbar" align="center" justify="space-between" gap={10} wrap>
+              <Segmented
+                className="gp-seg"
+                value={tab}
+                onChange={(value) => {
+                  const next = value as 'changes' | 'history';
+                  setTab(next);
+                  if (next === 'history' && !detailHash && log[0]) void openCommit(log[0].hash);
+                }}
+                options={[
+                  {
+                    value: 'changes',
+                    label: (
+                      <span className="gp-seg-label">
+                        改动
+                        {st.dirty > 0 ? <Tag className="gp-seg-count">{st.dirty}</Tag> : null}
+                      </span>
+                    ),
+                  },
+                  {
+                    value: 'history',
+                    label: (
+                      <span className="gp-seg-label">
+                        历史
+                        {log.length > 0 ? <Tag className="gp-seg-count">{log.length}</Tag> : null}
+                      </span>
+                    ),
+                  },
+                ]}
+              />
+              <Space className="git-actions" size={6} wrap>
+                <TipButton
+                  size="small"
+                  loading={busy === 'pull'}
+                  disabled={blocked || !st.upstream}
+                  tip={st.upstream ? '执行 git pull --ff-only / merge' : '当前分支还没有上游分支'}
+                  onClick={() => void doPull()}
                 >
-                  在文件夹中打开
-                </button>
-                <button
-                  className="btn"
-                  title={`复制仓库路径：${st.root}`}
-                  onClick={() => {
-                    void navigator.clipboard.writeText(st.root).then(() => {
-                      setPathCopied(true);
-                      window.setTimeout(() => setPathCopied(false), 1500);
-                    }).catch(() => setError('复制路径失败'));
-                  }}
+                  {busy === 'pull' ? '拉取中…' : '拉取 Pull'}
+                </TipButton>
+                <TipButton
+                  size="small"
+                  loading={busy === 'push'}
+                  disabled={blocked}
+                  tip="执行 git push（不会强推）"
+                  onClick={() => void doPush()}
                 >
-                  {pathCopied ? '已复制路径' : '复制仓库路径'}
-                </button>
-              </>
-            )}
-            <button className="btn" disabled={!!busy || running || fetching} title="执行 git fetch --prune 并刷新状态（已禁用交互式认证提示）" onClick={() => void doFetch(false)}>
-              {fetching ? '获取远程中…' : '刷新并 Fetch'}
-            </button>
-            <button className="btn" disabled={!!busy || fetching} onClick={() => void refresh()}>刷新</button>
-            <button className="btn" onClick={onClose} title="关闭 Git 面板（后台操作会继续进行）">关闭</button>
-          </div>
-        </div>
+                  {busy === 'push' ? '推送中…' : '推送 Push'}
+                </TipButton>
+                <TipButton
+                  size="small"
+                  loading={busy === 'stash'}
+                  disabled={blocked || st.dirty === 0}
+                  tip="git stash push -u：把当前改动暂存起来"
+                  onClick={() => void doStash()}
+                >
+                  {busy === 'stash' ? '暂存中…' : '暂存 Stash'}
+                </TipButton>
+                <TipButton
+                  size="small"
+                  disabled={!!busy || running}
+                  tip="查看 / 恢复 / 删除 stash 列表"
+                  onClick={() => void openStashModal()}
+                >
+                  Stash 列表{st.stashCount > 0 ? ` (${st.stashCount})` : ''}
+                </TipButton>
+                {(busy === 'pull' || busy === 'push' || busy === 'fetch' || fetching) && (
+                  <TipButton
+                    size="small"
+                    tip="终止正在进行的 git fetch / pull / push 进程"
+                    onClick={() => void doCancel()}
+                  >
+                    取消
+                  </TipButton>
+                )}
+                <TipButton
+                  size="small"
+                  icon={<BranchesOutlined />}
+                  disabled={!!busy || running}
+                  tip="查看 / 切换 / 新建本地分支"
+                  onClick={() => void openBranches()}
+                >
+                  分支…
+                </TipButton>
+              </Space>
+            </Flex>
+          )}
 
-        {st?.isGit && (
-          <div className="git-toolbar">
-            <div className="git-tabs">
-              <button className={tab === 'changes' ? 'on' : ''} onClick={() => setTab('changes')}>
-                改动 {st.dirty > 0 ? <b>{st.dirty}</b> : null}
-              </button>
-              <button className={tab === 'history' ? 'on' : ''} onClick={() => { setTab('history'); if (!detailHash && log[0]) void openCommit(log[0].hash); }}>
-                历史 {log.length > 0 ? <i>{log.length}</i> : null}
-              </button>
-            </div>
-            <div className="git-actions">
-              <button className="btn" disabled={blocked || !st.upstream} title={st.upstream ? '执行 git pull --ff-only / merge' : '当前分支还没有上游分支'} onClick={() => void doPull()}>
-                {busy === 'pull' ? '拉取中…' : '拉取 Pull'}
-              </button>
-              <button className="btn" disabled={blocked} title="执行 git push（不会强推）" onClick={() => void doPush()}>
-                {busy === 'push' ? '推送中…' : '推送 Push'}
-              </button>
-              <button className="btn" disabled={blocked || st.dirty === 0} title="git stash push -u：把当前改动暂存起来" onClick={() => void doStash()}>
-                {busy === 'stash' ? '暂存中…' : '暂存 Stash'}
-              </button>
-              <button className="btn" disabled={!!busy || running} title="查看 / 恢复 / 删除 stash 列表" onClick={() => void openStashModal()}>
-                Stash 列表{st.stashCount > 0 ? ` (${st.stashCount})` : ''}
-              </button>
-              {(busy === 'pull' || busy === 'push' || busy === 'fetch' || fetching) && (
-                <button className="btn" title="终止正在进行的 git fetch / pull / push 进程" onClick={() => void doCancel()}>
-                  取消
-                </button>
-              )}
-              <button className="btn" disabled={!!busy || running} title="查看 / 切换 / 新建本地分支" onClick={() => void openBranches()}>
-                分支…
-              </button>
-            </div>
-          </div>
-        )}
-
-        {st?.isGit && remotePath && !matchLink && (
-          <div className="git-glab-hint">
-            {glConfigured
-              ? `本地 remote 指向 ${remotePath}，未匹配到已绑定的 GitLab 仓库；可在「GitLab 消息 → 仓库绑定」里绑定对应项目。`
-              : `本地 remote 指向 ${remotePath}；还没配置 GitLab（去设置里填地址和 Token，再在 GitLab 消息里绑定仓库）。`}
-          </div>
-        )}
-        {running && st?.isGit && (
-          <div className="git-glab-hint">智能体正在执行任务，提交 / 拉取 / 推送暂时禁用，等这一轮结束再操作。</div>
-        )}
-        {st?.isGit && st.merging && (
-          <div className="git-conflict-banner">
-            <span>
-              {st.conflicts.length > 0
+          {st?.isGit && remotePath && !matchLink && (
+            <Alert
+              className="gp-banner-alert"
+              banner
+              showIcon
+              type={glConfigured ? 'info' : 'warning'}
+              message={glConfigured
+                ? `本地 remote 指向 ${remotePath}，未匹配到已绑定的 GitLab 仓库；可在「GitLab 消息 → 仓库绑定」里绑定对应项目。`
+                : `本地 remote 指向 ${remotePath}；还没配置 GitLab（去设置里填地址和 Token，再在 GitLab 消息里绑定仓库）。`}
+            />
+          )}
+          {running && st?.isGit && (
+            <Alert
+              className="gp-banner-alert"
+              banner
+              showIcon
+              type="info"
+              message="智能体正在执行任务，提交 / 拉取 / 推送暂时禁用，等这一轮结束再操作。"
+            />
+          )}
+          {st?.isGit && st.merging && (
+            <Alert
+              className="gp-banner-alert"
+              banner
+              showIcon
+              type="error"
+              message={st.conflicts.length > 0
                 ? `还有 ${st.conflicts.length} 个冲突文件待解决${st.mergeInProgress ? '（合并中）' : '（来自 stash pop）'}`
                 : st.mergeInProgress
                   ? '合并冲突已全部解决，请完成合并提交'
                   : 'stash 冲突已全部解决，可提交改动'}
-            </span>
-            <div className="git-conflict-banner-actions">
-              {st.conflicts.length > 0 ? (
-                <button className="btn primary" onClick={() => { setConflictFiles(st.conflicts); setConflictOpen(true); }}>
-                  处理冲突
-                </button>
-              ) : st.mergeInProgress ? (
-                <button className="btn primary" disabled={!!conflictBusy} onClick={() => void finishMerge()}>
-                  {conflictBusy === 'continue' ? '合并中…' : '完成合并'}
-                </button>
-              ) : null}
-              {st.mergeInProgress && (
-                <button className="btn" disabled={!!conflictBusy} onClick={() => void abortMerge()}>终止合并</button>
-              )}
-            </div>
-          </div>
-        )}
-        {!st?.isGit && !loading && (
-          <div className="git-empty">绑定一个 Git 仓库目录后，这里会显示分支、改动、提交历史和拉取/推送。</div>
-        )}
-
-        {st?.isGit && tab === 'changes' && (
-          <div className="git-body git-changes">
-            <div className="git-file-list">
-              {st.files.length === 0 ? (
-                <div className="git-empty">工作区干净，没有未提交的改动。</div>
-              ) : st.files.map((f) => (
-                <div key={f.path} className={`git-file-row ${f.staged ? 'staged' : ''}`} title={f.path}>
-                  <label className="git-file-main">
-                    <input
-                      type="checkbox"
-                      checked={f.staged}
-                      disabled={blocked}
-                      onChange={() => void toggleStage(f)}
-                    />
-                    <span className={`git-st ${f.status}`}>{STATUS_TEXT[f.status] ?? 'M'}</span>
-                    <span className="git-file-path">{f.path}</span>
-                    <span className="git-file-state">{f.staged ? '已暂存' : '未暂存'}</span>
-                  </label>
-                  <div className="git-file-actions">
-                    {!f.untracked && (
-                      <button
-                        className="git-file-btn"
-                        disabled={!!busy}
-                        title="查看改动并按块（hunk）暂存 / 取消暂存"
-                        onClick={() => void loadFileDiff(f.path, f.staged ? 'cached' : 'unstaged')}
-                      >
-                        按块
-                      </button>
-                    )}
-                    <button
-                      className="git-file-btn danger"
-                      disabled={blocked}
-                      title="丢弃这个文件的改动（会二次确认）"
-                      onClick={() => void doDiscard(f.path)}
+              action={(
+                <Space size={6} wrap>
+                  {st.conflicts.length > 0 ? (
+                    <Button size="small" type="primary" onClick={() => { setConflictFiles(st.conflicts); setConflictOpen(true); }}>
+                      处理冲突
+                    </Button>
+                  ) : st.mergeInProgress ? (
+                    <Button
+                      size="small"
+                      type="primary"
+                      loading={conflictBusy === 'continue'}
+                      disabled={!!conflictBusy}
+                      onClick={() => void finishMerge()}
                     >
-                      丢弃
-                    </button>
-                  </div>
-                </div>
-              ))}
-            </div>
-            <div className="git-commit-box">
-              <div className="git-commit-head">
-                <span>提交说明</span>
-                <span className="sub">{staged.length > 0 ? `已暂存 ${staged.length} 个文件` : '先勾选要提交的文件'}</span>
-              </div>
-              <textarea
-                className="input"
-                rows={3}
-                value={message}
-                onChange={(e) => setMessage(e.target.value)}
-                placeholder="例如：fix: 修复批量更新缺少事务的问题"
-              />
-              <div className="git-commit-actions">
-                <div className="git-commit-actions-left">
-                  <button
-                    className="btn"
-                    disabled={staged.length === 0}
-                    title="查看暂存区 diff（git diff --cached）"
-                    onClick={() => void openCachedDiff()}
-                  >
-                    查看暂存区 diff
-                  </button>
-                  <button
-                    className="btn"
-                    disabled={blocked || log.length === 0}
-                    title="git reset --soft HEAD~1：撤销上一次提交，改动保留在暂存区"
-                    onClick={() => void doUndoCommit()}
-                  >
-                    {busy === 'undo' ? '撤销中…' : '撤销上次提交'}
-                  </button>
-                </div>
-                <button
-                  className="btn primary"
-                  disabled={blocked || !message.trim() || staged.length === 0}
-                  onClick={() => void doCommit()}
-                >
-                  {busy === 'commit' ? '提交中…' : `提交 Commit${staged.length ? ` (${staged.length})` : ''}`}
-                </button>
-              </div>
-            </div>
-          </div>
-        )}
-
-        {st?.isGit && tab === 'history' && (
-          <div className="git-body git-history">
-            <div className="git-log-list">
-              {log.length === 0 ? (
-                <div className="git-empty">还没有提交记录。</div>
-              ) : log.map((c) => (
-                <button
-                  key={c.hash}
-                  className={`git-log-row ${detailHash === c.hash ? 'on' : ''}`}
-                  onClick={() => void openCommit(c.hash)}
-                  title={c.hash}
-                >
-                  <code>{c.short}</code>
-                  <span className="t">{c.subject}</span>
-                  <span className="s">{c.author} · {fmtCommitTime(c.date)}{c.refs ? ` · ${c.refs}` : ''}</span>
-                </button>
-              ))}
-            </div>
-            <div className="git-commit-detail">
-              {detailBusy ? (
-                <div className="git-empty">正在读取提交详情…</div>
-              ) : !detail ? (
-                <div className="git-empty">选择左侧一次提交查看文件与 diff。</div>
-              ) : detail.error ? (
-                <div className="git-empty">{detail.error}</div>
-              ) : detail.commit && (
-                <>
-                  <div className="git-detail-meta">
-                    <b>{detail.commit.subject}</b>
-                    <span>{detail.commit.author} · {fmtCommitTime(detail.commit.date)} · <code>{detail.commit.short}</code></span>
-                    {detail.commit.body && <pre className="git-detail-body">{detail.commit.body}</pre>}
-                  </div>
-                  <div className="git-detail-files">
-                    {detail.files.map((f) => (
-                      <div key={f.path} className="git-detail-file">
-                        <span className={`git-st ${f.status === 'A' || f.status === 'added' ? 'added' : f.status === 'D' || f.status === 'deleted' ? 'deleted' : 'modified'}`}>
-                          {String(f.status || 'M').slice(0, 1)}
-                        </span>
-                        <span className="p">{f.path}</span>
-                        <span className="stat"><b className="add">+{f.additions}</b> <b className="del">−{f.deletions}</b></span>
-                      </div>
-                    ))}
-                  </div>
-                  <pre className="git-detail-diff">{detail.diff || '（没有 diff 内容）'}</pre>
-                </>
+                      {conflictBusy === 'continue' ? '合并中…' : '完成合并'}
+                    </Button>
+                  ) : null}
+                  {st.mergeInProgress && (
+                    <Button
+                      size="small"
+                      loading={conflictBusy === 'abort'}
+                      disabled={!!conflictBusy}
+                      onClick={() => void abortMerge()}
+                    >
+                      终止合并
+                    </Button>
+                  )}
+                </Space>
               )}
+            />
+          )}
+          {!st?.isGit && !loading && (
+            <div className="gp-empty-wrap">
+              <Empty
+                image={Empty.PRESENTED_IMAGE_SIMPLE}
+                description="绑定一个 Git 仓库目录后，这里会显示分支、改动、提交历史和拉取/推送。"
+              />
             </div>
-          </div>
-        )}
+          )}
 
-        {(output || error) && (
-          <div className="git-output">
-            <div className="git-output-head">
-              <span>{error ? `错误：${error}` : '命令输出'}</span>
-              {output && <button className="btn" onClick={copyOutput}>{copied ? '已复制' : '复制输出'}</button>}
+          {st?.isGit && tab === 'changes' && (
+            <div className="git-body git-changes">
+              <div className="git-file-list">
+                {st.files.length === 0 ? (
+                  <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="工作区干净，没有未提交的改动。" />
+                ) : st.files.map((f) => (
+                  <div key={f.path} className={`git-file-row ${f.staged ? 'staged' : ''}`} title={f.path}>
+                    <div
+                      className="git-file-main"
+                      onClick={(e) => {
+                        if ((e.target as HTMLElement).closest('.ant-checkbox-wrapper')) return;
+                        if (!blocked) void toggleStage(f);
+                      }}
+                    >
+                      <Checkbox
+                        checked={f.staged}
+                        disabled={blocked}
+                        onChange={() => void toggleStage(f)}
+                      />
+                      <Tag className={`gp-st ${f.status}`}>{STATUS_TEXT[f.status] ?? 'M'}</Tag>
+                      <span className="git-file-path">{f.path}</span>
+                      <span className="git-file-state">{f.staged ? '已暂存' : '未暂存'}</span>
+                    </div>
+                    <div className="git-file-actions">
+                      {!f.untracked && (
+                        <Tooltip title="查看改动并按块（hunk）暂存 / 取消暂存">
+                          <Button
+                            size="small"
+                            className="git-file-btn"
+                            disabled={!!busy}
+                            onClick={() => void loadFileDiff(f.path, f.staged ? 'cached' : 'unstaged')}
+                          >
+                            按块
+                          </Button>
+                        </Tooltip>
+                      )}
+                      <Tooltip title="丢弃这个文件的改动（会二次确认）">
+                        <Button
+                          size="small"
+                          danger
+                          className="git-file-btn danger"
+                          disabled={blocked}
+                          onClick={() => void doDiscard(f.path)}
+                        >
+                          丢弃
+                        </Button>
+                      </Tooltip>
+                    </div>
+                  </div>
+                ))}
+              </div>
+              <div className="git-commit-box">
+                <div className="git-commit-head">
+                  <span>提交说明</span>
+                  <span className="sub">{staged.length > 0 ? `已暂存 ${staged.length} 个文件` : '先勾选要提交的文件'}</span>
+                </div>
+                <Input.TextArea
+                  rows={3}
+                  value={message}
+                  onChange={(e) => setMessage(e.target.value)}
+                  placeholder="例如：fix: 修复批量更新缺少事务的问题"
+                  style={{ resize: 'none' }}
+                />
+                <div className="git-commit-actions">
+                  <Space className="git-commit-actions-left" size={6} wrap>
+                    <TipButton
+                      size="small"
+                      disabled={staged.length === 0}
+                      tip="查看暂存区 diff（git diff --cached）"
+                      onClick={() => void openCachedDiff()}
+                    >
+                      查看暂存区 diff
+                    </TipButton>
+                    <TipButton
+                      size="small"
+                      loading={busy === 'undo'}
+                      disabled={blocked || log.length === 0}
+                      tip="git reset --soft HEAD~1：撤销上一次提交，改动保留在暂存区"
+                      onClick={() => void doUndoCommit()}
+                    >
+                      {busy === 'undo' ? '撤销中…' : '撤销上次提交'}
+                    </TipButton>
+                  </Space>
+                  <Button
+                    type="primary"
+                    loading={busy === 'commit'}
+                    disabled={blocked || !message.trim() || staged.length === 0}
+                    onClick={() => void doCommit()}
+                  >
+                    {busy === 'commit' ? '提交中…' : `提交 Commit${staged.length ? ` (${staged.length})` : ''}`}
+                  </Button>
+                </div>
+              </div>
             </div>
-            {output && <pre>{output}</pre>}
-          </div>
-        )}
-      </div>
+          )}
+
+          {st?.isGit && tab === 'history' && (
+            <div className="git-body git-history">
+              <div className="git-log-list">
+                {log.length === 0 ? (
+                  <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="还没有提交记录。" />
+                ) : log.map((c) => (
+                  <Button
+                    key={c.hash}
+                    type="text"
+                    className={`git-log-row gp-log-row ${detailHash === c.hash ? 'on' : ''}`}
+                    onClick={() => void openCommit(c.hash)}
+                    title={c.hash}
+                  >
+                    <code>{c.short}</code>
+                    <span className="t">{c.subject}</span>
+                    <span className="s">{c.author} · {fmtCommitTime(c.date)}{c.refs ? ` · ${c.refs}` : ''}</span>
+                  </Button>
+                ))}
+              </div>
+              <div className="git-commit-detail">
+                {detailBusy ? (
+                  <Flex className="gp-center-state" align="center" justify="center" gap={8}>
+                    <Spin size="small" />
+                    <span>正在读取提交详情…</span>
+                  </Flex>
+                ) : !detail ? (
+                  <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="选择左侧一次提交查看文件与 diff。" />
+                ) : detail.error ? (
+                  <Alert type="error" showIcon message={detail.error} />
+                ) : detail.commit && (
+                  <>
+                    <div className="git-detail-meta">
+                      <b>{detail.commit.subject}</b>
+                      <span>{detail.commit.author} · {fmtCommitTime(detail.commit.date)} · <code>{detail.commit.short}</code></span>
+                      {detail.commit.body && <pre className="git-detail-body">{detail.commit.body}</pre>}
+                    </div>
+                    <div className="git-detail-files">
+                      {detail.files.map((f) => (
+                        <div key={f.path} className="git-detail-file">
+                          <Tag className={`gp-st ${f.status === 'A' || f.status === 'added' ? 'added' : f.status === 'D' || f.status === 'deleted' ? 'deleted' : 'modified'}`}>
+                            {String(f.status || 'M').slice(0, 1)}
+                          </Tag>
+                          <span className="p">{f.path}</span>
+                          <span className="stat"><b className="add">+{f.additions}</b> <b className="del">−{f.deletions}</b></span>
+                        </div>
+                      ))}
+                    </div>
+                    <pre className="git-detail-diff">{detail.diff || '（没有 diff 内容）'}</pre>
+                  </>
+                )}
+              </div>
+            </div>
+          )}
+
+          {(output || error) && (
+            <div className="git-output">
+              <div className="git-output-head">
+                <span>{error ? `错误：${error}` : '命令输出'}</span>
+                {output && <Button size="small" onClick={copyOutput}>{copied ? '已复制' : '复制输出'}</Button>}
+              </div>
+              {output && <pre>{output}</pre>}
+            </div>
+          )}
+        </Drawer>
+      </AntdThemeProvider>
 
       {conflictOpen && (
-        <div className="overlay git-conflict-overlay" onMouseDown={(e) => { e.stopPropagation(); }}>
-          <div className="sheet git-conflict-sheet">
-            <div className="sheet-head">
-              <h3>处理合并冲突</h3>
-              <p>左侧是冲突文件，右侧对照「本地版本（ours，左）」和「远程版本（theirs，右）」的差异；可以整体采用某一版本，也可以用外部编辑器手动改好后点「标记已解决」。</p>
-            </div>
-            <div className="sheet-body git-conflict-body">
+        <AntdThemeProvider>
+          <Modal
+            open
+            centered
+            width="min(1080px, 96vw)"
+            title="处理合并冲突"
+            closable={false}
+            maskClosable={false}
+            keyboard={false}
+            classNames={{ root: 'gp-modal-root' }}
+            styles={{ body: { padding: '12px 16px' } }}
+            footer={(
+              <Flex align="center" gap={8} style={{ width: '100%' }}>
+                {st?.mergeInProgress ? (
+                  <Button loading={conflictBusy === 'abort'} disabled={!!conflictBusy} onClick={() => void abortMerge()}>
+                    {conflictBusy === 'abort' ? '终止中…' : '终止合并'}
+                  </Button>
+                ) : (
+                  <Button disabled={!!conflictBusy} onClick={() => setConflictOpen(false)}>关闭</Button>
+                )}
+                <span style={{ flex: 1 }} />
+                {st?.mergeInProgress && (
+                  <Button
+                    type="primary"
+                    loading={conflictBusy === 'continue'}
+                    disabled={!!conflictBusy || conflictFiles.length > 0}
+                    onClick={() => void finishMerge()}
+                  >
+                    {conflictBusy === 'continue' ? '合并中…' : '完成合并并提交'}
+                  </Button>
+                )}
+                {!st?.mergeInProgress && stashConflictRef && (
+                  <TipButton
+                    type="primary"
+                    loading={conflictBusy === 'continue'}
+                    disabled={!!conflictBusy || conflictFiles.length > 0 || !(st?.staged)}
+                    tip={`提交解决冲突后的改动并删除 ${stashConflictRef}`}
+                    onClick={() => void doStashFinish()}
+                  >
+                    {conflictBusy === 'continue' ? '处理中…' : '提交并清理 Stash'}
+                  </TipButton>
+                )}
+              </Flex>
+            )}
+          >
+            <div className="gp-conflict-body">
+              <Typography.Paragraph type="secondary" className="gp-modal-desc">
+                左侧是冲突文件，右侧对照「本地版本（ours，左）」和「远程版本（theirs，右）」的差异；可以整体采用某一版本，也可以用外部编辑器手动改好后点「标记已解决」。
+              </Typography.Paragraph>
               {conflictFiles.length === 0 ? (
                 <div className="git-conflict-done">
                   {st?.mergeInProgress
@@ -1113,15 +1322,16 @@ export function GitPanel({
                 <div className="git-conflict-layout">
                   <div className="git-conflict-list">
                     {conflictFiles.map((file) => (
-                      <button
+                      <Button
                         key={file}
-                        className={`git-conflict-item ${conflictSelected === file ? 'on' : ''}`}
+                        type="text"
+                        className={`git-conflict-item gp-conflict-item ${conflictSelected === file ? 'on' : ''}`}
                         onClick={() => void loadConflictDiff(file)}
                         title={file}
                       >
-                        <span className="git-st conflict">U</span>
+                        <Tag className="gp-st conflict">U</Tag>
                         <span className="p">{file}</span>
-                      </button>
+                      </Button>
                     ))}
                     {conflictDone.length > 0 && (
                       <div className="git-conflict-resolved">
@@ -1133,31 +1343,63 @@ export function GitPanel({
                     {conflictSelected && (
                       <div className="git-conflict-view-head">
                         <div className="p" title={conflictSelected}>{conflictSelected}</div>
-                        <div className="git-conflict-view-actions">
-                          <button className="btn" disabled={!!conflictBusy} title="用本地当前分支的内容覆盖该文件" onClick={() => void resolveConflict(conflictSelected, 'ours')}>
+                        <Flex className="git-conflict-view-actions" gap={6} wrap>
+                          <TipButton
+                            size="small"
+                            loading={conflictBusy === `${conflictSelected}:ours`}
+                            disabled={!!conflictBusy}
+                            tip="用本地当前分支的内容覆盖该文件"
+                            onClick={() => void resolveConflict(conflictSelected, 'ours')}
+                          >
                             {conflictBusy === `${conflictSelected}:ours` ? '处理中…' : '用本地版本'}
-                          </button>
-                          <button className="btn" disabled={!!conflictBusy} title="用拉取下来的远程内容覆盖该文件" onClick={() => void resolveConflict(conflictSelected, 'theirs')}>
+                          </TipButton>
+                          <TipButton
+                            size="small"
+                            loading={conflictBusy === `${conflictSelected}:theirs`}
+                            disabled={!!conflictBusy}
+                            tip="用拉取下来的远程内容覆盖该文件"
+                            onClick={() => void resolveConflict(conflictSelected, 'theirs')}
+                          >
                             {conflictBusy === `${conflictSelected}:theirs` ? '处理中…' : '用远程版本'}
-                          </button>
-                          <button className="btn" disabled={!!conflictBusy} title="在资源管理器中显示该文件" onClick={() => void openConflictInExplorer(conflictSelected)}>
+                          </TipButton>
+                          <TipButton
+                            size="small"
+                            disabled={!!conflictBusy}
+                            tip="在资源管理器中显示该文件"
+                            onClick={() => void openConflictInExplorer(conflictSelected)}
+                          >
                             打开所在位置
-                          </button>
-                          <button className="btn" disabled={!!conflictBusy} title="用系统默认编辑器打开，改完回来点「标记已解决」" onClick={() => void openConflictExternally(conflictSelected)}>
+                          </TipButton>
+                          <TipButton
+                            size="small"
+                            disabled={!!conflictBusy}
+                            tip="用系统默认编辑器打开，改完回来点「标记已解决」"
+                            onClick={() => void openConflictExternally(conflictSelected)}
+                          >
                             用外部编辑器打开
-                          </button>
-                          <button className="btn primary" disabled={!!conflictBusy} title="编辑完并去掉冲突标记后，标记为已解决" onClick={() => void markResolved(conflictSelected)}>
+                          </TipButton>
+                          <TipButton
+                            size="small"
+                            type="primary"
+                            loading={conflictBusy === `mark:${conflictSelected}`}
+                            disabled={!!conflictBusy}
+                            tip="编辑完并去掉冲突标记后，标记为已解决"
+                            onClick={() => void markResolved(conflictSelected)}
+                          >
                             {conflictBusy === `mark:${conflictSelected}` ? '标记中…' : '标记已解决'}
-                          </button>
-                        </div>
+                          </TipButton>
+                        </Flex>
                       </div>
                     )}
                     {conflictDiffBusy ? (
-                      <div className="git-empty">正在读取两边版本…</div>
+                      <Flex className="gp-center-state" align="center" justify="center" gap={8}>
+                        <Spin size="small" />
+                        <span>正在读取两边版本…</span>
+                      </Flex>
                     ) : conflictDiffError ? (
-                      <div className="git-empty">{conflictDiffError}</div>
+                      <Alert type="error" showIcon message={conflictDiffError} />
                     ) : conflictDiff?.error ? (
-                      <div className="git-empty">{conflictDiff.error}</div>
+                      <Alert type="error" showIcon message={conflictDiff.error} />
                     ) : conflictDiff && (
                       <>
                         <div className="git-conflict-legend">
@@ -1169,7 +1411,10 @@ export function GitPanel({
                           {(conflictDiff.ours.truncated || conflictDiff.theirs.truncated) && <em>文件过大，仅预览前 200K 字符</em>}
                         </div>
                         {(conflictDiff.ours.binary || conflictDiff.theirs.binary) ? (
-                          <div className="git-empty">二进制文件，无法显示差异，请用外部编辑器处理或直接选择保留某一版本。</div>
+                          <Empty
+                            image={Empty.PRESENTED_IMAGE_SIMPLE}
+                            description="二进制文件，无法显示差异，请用外部编辑器处理或直接选择保留某一版本。"
+                          />
                         ) : (
                           <ConflictDiffView
                             path={conflictSelected ?? conflictDiff.path}
@@ -1183,91 +1428,80 @@ export function GitPanel({
                   </div>
                 </div>
               )}
-              {error && <div className="git-conflict-error">错误：{error}</div>}
+              {error && <Alert type="error" showIcon message={`错误：${error}`} />}
             </div>
-            <div className="sheet-foot">
-              {st?.mergeInProgress ? (
-                <button className="btn" disabled={!!conflictBusy} onClick={() => void abortMerge()}>
-                  {conflictBusy === 'abort' ? '终止中…' : '终止合并'}
-                </button>
-              ) : (
-                <button className="btn" disabled={!!conflictBusy} onClick={() => setConflictOpen(false)}>关闭</button>
-              )}
-              <span style={{ flex: 1 }} />
-              {st?.mergeInProgress && (
-                <button
-                  className="btn primary"
-                  disabled={!!conflictBusy || conflictFiles.length > 0}
-                  onClick={() => void finishMerge()}
-                >
-                  {conflictBusy === 'continue' ? '合并中…' : '完成合并并提交'}
-                </button>
-              )}
-              {!st?.mergeInProgress && stashConflictRef && (
-                <button
-                  className="btn primary"
-                  disabled={!!conflictBusy || conflictFiles.length > 0 || !(st?.staged)}
-                  title={`提交解决冲突后的改动并删除 ${stashConflictRef}`}
-                  onClick={() => void doStashFinish()}
-                >
-                  {conflictBusy === 'continue' ? '处理中…' : '提交并清理 Stash'}
-                </button>
-              )}
-            </div>
-          </div>
-        </div>
+          </Modal>
+        </AntdThemeProvider>
       )}
 
       {fileDiffTarget && (
-        <div className="overlay git-sub-overlay" onMouseDown={(e) => { e.stopPropagation(); }}>
-          <div className="sheet git-diff-sheet">
-            <div className="sheet-head">
-              <h3>文件改动 <span className="git-diff-file">{fileDiffTarget.file}</span></h3>
-              <p>可以逐块（hunk）暂存或取消暂存；新文件不支持按块暂存，请用整文件勾选。</p>
-            </div>
-            <div className="git-toolbar" style={{ borderTop: '1px solid var(--border-soft)' }}>
-              <div className="git-tabs">
-                <button className={fileDiffTarget.scope === 'unstaged' ? 'on' : ''} onClick={() => void loadFileDiff(fileDiffTarget.file, 'unstaged')}>
-                  未暂存改动
-                </button>
-                <button className={fileDiffTarget.scope === 'cached' ? 'on' : ''} onClick={() => void loadFileDiff(fileDiffTarget.file, 'cached')}>
-                  已暂存改动
-                </button>
-              </div>
-              <div className="git-actions">
-                <button
-                  className="btn"
+        <AntdThemeProvider>
+          <Modal
+            open
+            centered
+            width="min(880px, 94vw)"
+            closable={false}
+            maskClosable={false}
+            keyboard={false}
+            footer={null}
+            classNames={{ root: 'gp-modal-root', body: 'gp-diff-modal-body' }}
+            styles={{ body: { padding: 0 } }}
+            title={<span>文件改动 <span className="git-diff-file">{fileDiffTarget.file}</span></span>}
+          >
+            <Typography.Paragraph type="secondary" className="gp-modal-desc gp-diff-desc">
+              可以逐块（hunk）暂存或取消暂存；新文件不支持按块暂存，请用整文件勾选。
+            </Typography.Paragraph>
+            <Flex className="git-toolbar" align="center" justify="space-between" gap={10} wrap style={{ borderTop: '1px solid var(--border-soft)' }}>
+              <Segmented
+                className="gp-seg"
+                value={fileDiffTarget.scope}
+                onChange={(value) => void loadFileDiff(fileDiffTarget.file, value as 'unstaged' | 'cached')}
+                options={[
+                  { value: 'unstaged', label: '未暂存改动' },
+                  { value: 'cached', label: '已暂存改动' },
+                ]}
+              />
+              <Space className="git-actions" size={6} wrap>
+                <TipButton
+                  size="small"
                   disabled={fileDiffBusy || hunkBusy !== null || running}
                   onClick={() => { setFileDiffTarget(null); setFileDiff(null); }}
                 >
                   关闭
-                </button>
-              </div>
-            </div>
+                </TipButton>
+              </Space>
+            </Flex>
             <div className="git-diff-body">
               {fileDiffBusy ? (
-                <div className="git-empty">正在读取改动…</div>
+                <Flex className="gp-center-state" align="center" justify="center" gap={8}>
+                  <Spin size="small" />
+                  <span>正在读取改动…</span>
+                </Flex>
               ) : fileDiffError ? (
-                <div className="git-empty">{fileDiffError}</div>
+                <Alert type="error" showIcon message={fileDiffError} />
               ) : fileDiff?.error ? (
-                <div className="git-empty">{fileDiff.error}</div>
+                <Alert type="error" showIcon message={fileDiff.error} />
               ) : fileDiff?.notice ? (
-                <div className="git-empty">{fileDiff.notice}</div>
+                <Alert type="info" showIcon message={fileDiff.notice} />
               ) : fileDiff?.binary ? (
-                <div className="git-empty">二进制文件不支持按块暂存，请用整文件勾选或外部编辑器处理。</div>
+                <Empty
+                  image={Empty.PRESENTED_IMAGE_SIMPLE}
+                  description="二进制文件不支持按块暂存，请用整文件勾选或外部编辑器处理。"
+                />
               ) : fileDiff && fileDiff.hunks.length === 0 ? (
-                <div className="git-empty">没有可显示的改动块。</div>
+                <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="没有可显示的改动块。" />
               ) : fileDiff && fileDiff.hunks.map((h) => (
                 <div key={h.index} className="git-hunk">
                   <div className="git-hunk-head">
                     <span>{h.header}</span>
-                    <button
-                      className="btn"
+                    <Button
+                      size="small"
+                      loading={hunkBusy === h.index}
                       disabled={hunkBusy !== null || running || !!st?.merging}
                       onClick={() => void doStageHunk(h.index)}
                     >
                       {hunkBusy === h.index ? '处理中…' : fileDiffTarget.scope === 'cached' ? '取消暂存此块' : '暂存此块'}
-                    </button>
+                    </Button>
                   </div>
                   <div className="git-hunk-lines">
                     {h.lines.map((line, i) => (
@@ -1280,274 +1514,342 @@ export function GitPanel({
                 </div>
               ))}
             </div>
-          </div>
-        </div>
+          </Modal>
+        </AntdThemeProvider>
       )}
 
       {cachedOpen && (
-        <div className="overlay git-sub-overlay" onMouseDown={(e) => { e.stopPropagation(); }}>
-          <div className="sheet git-diff-sheet">
-            <div className="sheet-head">
-              <h3>暂存区 diff <span className="git-diff-file">git diff --cached</span></h3>
-              <p>提交前确认暂存区里到底包含哪些改动。</p>
-            </div>
-            <div className="git-diff-body">
+        <AntdThemeProvider>
+          <Modal
+            open
+            centered
+            width="min(880px, 94vw)"
+            closable={false}
+            maskClosable={false}
+            keyboard={false}
+            classNames={{ root: 'gp-modal-root' }}
+            title={<span>暂存区 diff <span className="git-diff-file">git diff --cached</span></span>}
+            footer={(
+              <Flex align="center" gap={8} style={{ width: '100%' }}>
+                <Button
+                  disabled={!cachedPatch}
+                  onClick={() => {
+                    void navigator.clipboard.writeText(cachedPatch).then(() => {
+                      setCopied(true);
+                      window.setTimeout(() => setCopied(false), 1500);
+                    }).catch(() => { /* ignore */ });
+                  }}
+                >
+                  {copied ? '已复制' : '复制 diff'}
+                </Button>
+                <span style={{ flex: 1 }} />
+                <Button disabled={cachedBusy} onClick={() => setCachedOpen(false)}>关闭</Button>
+              </Flex>
+            )}
+          >
+            <Typography.Paragraph type="secondary" className="gp-modal-desc">
+              提交前确认暂存区里到底包含哪些改动。
+            </Typography.Paragraph>
+            <div className="gp-cached-body">
               {cachedBusy ? (
-                <div className="git-empty">正在读取暂存区 diff…</div>
+                <Flex className="gp-center-state" align="center" justify="center" gap={8}>
+                  <Spin size="small" />
+                  <span>正在读取暂存区 diff…</span>
+                </Flex>
               ) : cachedPatch ? (
                 <pre className="git-detail-diff">{cachedPatch}</pre>
               ) : (
-                <div className="git-empty">暂存区没有改动。</div>
+                <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂存区没有改动。" />
               )}
             </div>
-            <div className="sheet-foot">
-              <button
-                className="btn"
-                disabled={!cachedPatch}
-                onClick={() => {
-                  void navigator.clipboard.writeText(cachedPatch).then(() => {
-                    setCopied(true);
-                    window.setTimeout(() => setCopied(false), 1500);
-                  }).catch(() => { /* ignore */ });
-                }}
-              >
-                {copied ? '已复制' : '复制 diff'}
-              </button>
-              <span style={{ flex: 1 }} />
-              <button className="btn" disabled={cachedBusy} onClick={() => setCachedOpen(false)}>关闭</button>
-            </div>
-          </div>
-        </div>
+          </Modal>
+        </AntdThemeProvider>
       )}
 
       {branchesOpen && (
-        <div className="overlay git-sub-overlay" onMouseDown={(e) => { e.stopPropagation(); }}>
-          <div className="sheet git-branch-sheet">
-            <div className="sheet-head">
-              <h3>分支管理</h3>
-              <p>切换 / 新建分支都会二次确认并显示将执行的命令；工作区有未提交改动时请先提交或 Stash。</p>
-            </div>
-            <div className="sheet-body">
-              {st && st.dirty > 0 && (
-                <div className="git-glab-hint" style={{ margin: '0 0 8px', borderRadius: 8 }}>
-                  工作区还有 {st.dirty} 个未提交改动，切换前请先提交或点「暂存 Stash」。
-                </div>
-              )}
-              {branchBusy === 'load' ? (
-                <div className="git-empty">正在读取分支…</div>
-              ) : (
-                <div className="git-branch-list">
-                  {branches.length === 0 && <div className="git-empty">还没有本地分支（空仓库请先提交一次）。</div>}
-                  {branches.map((b) => (
-                    <div key={b.name} className={`git-branch-row ${b.current ? 'on' : ''}`}>
-                      <div className="p">
-                        <b>{b.name}</b>
-                        {b.current && <span className="cap-src real">当前</span>}
-                        {b.upstream && <span className="sub"> → {b.upstream}</span>}
-                      </div>
-                      {!b.current && (
-                        <button
-                          className="btn"
-                          disabled={!!branchBusy || !!st?.dirty || running || !!st?.merging}
-                          title={st?.dirty ? '工作区有未提交改动，请先提交或 Stash' : `git checkout ${b.name}`}
-                          onClick={() => void doSwitchBranch(b.name)}
-                        >
-                          {branchBusy === b.name ? '切换中…' : '切换'}
-                        </button>
-                      )}
+        <AntdThemeProvider>
+          <Modal
+            open
+            centered
+            width="min(560px, 94vw)"
+            closable={false}
+            maskClosable={false}
+            keyboard={false}
+            classNames={{ root: 'gp-modal-root' }}
+            title="分支管理"
+            footer={(
+              <Flex align="center" gap={8} style={{ width: '100%' }}>
+                <span style={{ flex: 1 }} />
+                <Button disabled={!!branchBusy} onClick={() => setBranchesOpen(false)}>关闭</Button>
+              </Flex>
+            )}
+          >
+            <Typography.Paragraph type="secondary" className="gp-modal-desc">
+              切换 / 新建分支都会二次确认并显示将执行的命令；工作区有未提交改动时请先提交或 Stash。
+            </Typography.Paragraph>
+            {st && st.dirty > 0 && (
+              <Alert
+                type="warning"
+                showIcon
+                message={`工作区还有 ${st.dirty} 个未提交改动，切换前请先提交或点「暂存 Stash」。`}
+                style={{ marginBottom: 8 }}
+              />
+            )}
+            {branchBusy === 'load' ? (
+              <Flex className="gp-center-state" align="center" justify="center" gap={8}>
+                <Spin size="small" />
+                <span>正在读取分支…</span>
+              </Flex>
+            ) : (
+              <div className="git-branch-list">
+                {branches.length === 0 && (
+                  <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="还没有本地分支（空仓库请先提交一次）。" />
+                )}
+                {branches.map((b) => (
+                  <div key={b.name} className={`git-branch-row ${b.current ? 'on' : ''}`}>
+                    <div className="p">
+                      <b>{b.name}</b>
+                      {b.current && <Tag color="success" className="cap-src real">当前</Tag>}
+                      {b.upstream && <span className="sub"> → {b.upstream}</span>}
                     </div>
-                  ))}
-                </div>
-              )}
-              <div className="git-branch-new">
-                <input
-                  className="input"
-                  value={newBranch}
-                  onChange={(e) => setNewBranch(e.target.value)}
-                  placeholder="新分支名，例如 feature/xxx"
-                  onKeyDown={(e) => { if (e.key === 'Enter') void doCreateBranch(); }}
-                />
-                <button
-                  className="btn primary"
-                  disabled={!!branchBusy || !newBranch.trim() || running || !!st?.merging}
-                  onClick={() => void doCreateBranch()}
-                >
-                  {branchBusy === 'create' ? '创建中…' : '新建并切换'}
-                </button>
+                    {!b.current && (
+                      <TipButton
+                        size="small"
+                        loading={branchBusy === b.name}
+                        disabled={!!branchBusy || !!st?.dirty || running || !!st?.merging}
+                        tip={st?.dirty ? '工作区有未提交改动，请先提交或 Stash' : `git checkout ${b.name}`}
+                        onClick={() => void doSwitchBranch(b.name)}
+                      >
+                        {branchBusy === b.name ? '切换中…' : '切换'}
+                      </TipButton>
+                    )}
+                  </div>
+                ))}
               </div>
-              {error && <div className="git-conflict-error">错误：{error}</div>}
+            )}
+            <div className="git-branch-new">
+              <Input
+                value={newBranch}
+                onChange={(e) => setNewBranch(e.target.value)}
+                placeholder="新分支名，例如 feature/xxx"
+                onKeyDown={(e) => { if (e.key === 'Enter') void doCreateBranch(); }}
+              />
+              <Button
+                type="primary"
+                loading={branchBusy === 'create'}
+                disabled={!!branchBusy || !newBranch.trim() || running || !!st?.merging}
+                onClick={() => void doCreateBranch()}
+              >
+                {branchBusy === 'create' ? '创建中…' : '新建并切换'}
+              </Button>
             </div>
-            <div className="sheet-foot">
-              <span style={{ flex: 1 }} />
-              <button className="btn" disabled={!!branchBusy} onClick={() => setBranchesOpen(false)}>关闭</button>
-            </div>
-          </div>
-        </div>
+            {error && <Alert type="error" showIcon message={`错误：${error}`} style={{ marginTop: 8 }} />}
+          </Modal>
+        </AntdThemeProvider>
       )}
 
       {stashOpen && (
-        <div className="overlay git-sub-overlay" onMouseDown={(e) => { e.stopPropagation(); }}>
-          <div className="sheet git-branch-sheet">
-            <div className="sheet-head">
-              <h3>Stash 列表</h3>
-              <p>查看、恢复或删除暂存的改动；恢复（git stash pop）产生冲突时会进入冲突处理，解决后可提交并清理对应记录。</p>
+        <AntdThemeProvider>
+          <Modal
+            open
+            centered
+            width="min(580px, 94vw)"
+            closable={false}
+            maskClosable={false}
+            keyboard={false}
+            classNames={{ root: 'gp-modal-root' }}
+            title="Stash 列表"
+            footer={(
+              <Flex align="center" gap={8} style={{ width: '100%' }}>
+                <span style={{ flex: 1 }} />
+                <Button disabled={!!stashBusy || !!busy} onClick={() => setStashOpen(false)}>关闭</Button>
+              </Flex>
+            )}
+          >
+            <Typography.Paragraph type="secondary" className="gp-modal-desc">
+              查看、恢复或删除暂存的改动；恢复（git stash pop）产生冲突时会进入冲突处理，解决后可提交并清理对应记录。
+            </Typography.Paragraph>
+            <div className="gp-stash-head">
+              <span className="sub">
+                共 {stashEntries.length} 条{st ? ` · 当前工作区 ${st.dirty} 个改动` : ''}
+              </span>
+              <Button
+                size="small"
+                loading={busy === 'stash'}
+                disabled={!!stashBusy || !!busy || running || (st?.dirty ?? 0) === 0}
+                onClick={() => void doStash()}
+              >
+                暂存当前改动
+              </Button>
             </div>
-            <div className="sheet-body">
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8, gap: 8 }}>
-                <span className="sub" style={{ margin: 0 }}>
-                  共 {stashEntries.length} 条{st ? ` · 当前工作区 ${st.dirty} 个改动` : ''}
-                </span>
-                <button
-                  className="btn"
-                  disabled={!!stashBusy || !!busy || running || (st?.dirty ?? 0) === 0}
-                  onClick={() => void doStash()}
-                >
-                  暂存当前改动
-                </button>
-              </div>
-              {stashBusy === 'load' ? (
-                <div className="git-empty">正在读取 stash…</div>
-              ) : stashEntries.length === 0 ? (
-                <div className="git-empty">没有 stash 记录。</div>
-              ) : (
-                <div className="git-branch-list">
-                  {stashEntries.map((s) => (
-                    <div key={s.ref} className="git-branch-row">
-                      <div className="p" style={{ flexDirection: 'column', alignItems: 'flex-start', gap: 2, whiteSpace: 'normal' }}>
-                        <b style={{ fontSize: 11 }}>{s.ref}</b>
-                        <span className="sub">{s.message}</span>
-                      </div>
-                      <div style={{ display: 'flex', gap: 6, flex: '0 0 auto' }}>
-                        <button
-                          className="btn"
-                          disabled={!!stashBusy || !!busy || running || !!st?.merging}
-                          onClick={() => void doStashPop(s.ref)}
-                        >
-                          {stashBusy === `pop:${s.ref}` ? '恢复中…' : '恢复'}
-                        </button>
-                        <button
-                          className="btn"
-                          disabled={!!stashBusy || !!busy || running}
-                          onClick={() => void doStashDrop(s.ref)}
-                        >
-                          {stashBusy === `drop:${s.ref}` ? '删除中…' : '删除'}
-                        </button>
-                      </div>
+            {stashBusy === 'load' ? (
+              <Flex className="gp-center-state" align="center" justify="center" gap={8}>
+                <Spin size="small" />
+                <span>正在读取 stash…</span>
+              </Flex>
+            ) : stashEntries.length === 0 ? (
+              <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="没有 stash 记录。" />
+            ) : (
+              <div className="git-branch-list">
+                {stashEntries.map((s) => (
+                  <div key={s.ref} className="git-branch-row">
+                    <div className="gp-stash-row-main">
+                      <b>{s.ref}</b>
+                      <span className="sub">{s.message}</span>
                     </div>
-                  ))}
-                </div>
-              )}
-              {error && <div className="git-conflict-error">错误：{error}</div>}
-            </div>
-            <div className="sheet-foot">
-              <span style={{ flex: 1 }} />
-              <button className="btn" disabled={!!stashBusy || !!busy} onClick={() => setStashOpen(false)}>关闭</button>
-            </div>
-          </div>
-        </div>
+                    <div className="gp-stash-actions">
+                      <Button
+                        size="small"
+                        loading={stashBusy === `pop:${s.ref}`}
+                        disabled={!!stashBusy || !!busy || running || !!st?.merging}
+                        onClick={() => void doStashPop(s.ref)}
+                      >
+                        {stashBusy === `pop:${s.ref}` ? '恢复中…' : '恢复'}
+                      </Button>
+                      <Button
+                        size="small"
+                        loading={stashBusy === `drop:${s.ref}`}
+                        disabled={!!stashBusy || !!busy || running}
+                        onClick={() => void doStashDrop(s.ref)}
+                      >
+                        {stashBusy === `drop:${s.ref}` ? '删除中…' : '删除'}
+                      </Button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+            {error && <Alert type="error" showIcon message={`错误：${error}`} style={{ marginTop: 8 }} />}
+          </Modal>
+        </AntdThemeProvider>
       )}
 
       {mrOpen && matchLink && st?.isGit && (
-        <div className="overlay git-sub-overlay" onMouseDown={(e) => { e.stopPropagation(); }}>
-          <div className="sheet git-mr-sheet">
-            <div className="sheet-head">
-              <h3>创建 Merge Request</h3>
-              <p>从本地当前分支向 GitLab 项目 {matchLink.projectPath} 创建 MR；MR 只包含已经推送到远程的提交。</p>
-            </div>
-            <div className="sheet-body">
+        <AntdThemeProvider>
+          <Modal
+            open
+            centered
+            width="min(640px, 94vw)"
+            closable={false}
+            maskClosable={false}
+            keyboard={false}
+            classNames={{ root: 'gp-modal-root' }}
+            title="创建 Merge Request"
+            footer={(
+              <Flex align="center" gap={8} style={{ width: '100%' }}>
+                <Button disabled={mrBusy} onClick={() => setMrOpen(false)}>{mrResult ? '关闭' : '取消'}</Button>
+                <span style={{ flex: 1 }} />
+                {mrResult ? (
+                  onOpenGitLab && (
+                    <Button type="primary" onClick={() => { setMrOpen(false); onClose(); onOpenGitLab(); }}>
+                      去 GitLab 页
+                    </Button>
+                  )
+                ) : (
+                  <Button
+                    type="primary"
+                    loading={mrBusy}
+                    disabled={mrBusy || !mrForm.title.trim() || !mrForm.target || mrForm.target === st.branch || !st.upstream || st.ahead > 0}
+                    onClick={() => void doCreateMr()}
+                  >
+                    {mrBusy ? '创建中…' : '创建 MR'}
+                  </Button>
+                )}
+              </Flex>
+            )}
+          >
+            <Form layout="vertical" component="div" className="gp-mr-form" requiredMark={false}>
+              <Typography.Paragraph type="secondary" className="gp-modal-desc">
+                从本地当前分支向 GitLab 项目 {matchLink.projectPath} 创建 MR；MR 只包含已经推送到远程的提交。
+              </Typography.Paragraph>
               {(!st.upstream || st.ahead > 0) && (
-                <div className="git-glab-hint" style={{ margin: '0 0 10px', borderRadius: 8 }}>
-                  当前分支还有未推送的提交（{!st.upstream ? '未设置上游分支' : `领先远程 ${st.ahead} 个提交`}），请先点 Git 面板的「推送 Push」后再创建 MR。
-                </div>
+                <Alert
+                  type="warning"
+                  showIcon
+                  message={`当前分支还有未推送的提交（${!st.upstream ? '未设置上游分支' : `领先远程 ${st.ahead} 个提交`}），请先点 Git 面板的「推送 Push」后再创建 MR。`}
+                  style={{ marginBottom: 12 }}
+                />
               )}
               <div className="two">
-                <label className="field">
-                  <span>源分支</span>
-                  <input className="input" value={st.branch} readOnly />
-                </label>
-                <label className="field">
-                  <span>目标分支</span>
-                  <select className="input" value={mrForm.target} onChange={(e) => setMrForm({ ...mrForm, target: e.target.value })}>
-                    {mrTargets.length === 0 && <option value={mrForm.target}>{mrForm.target || '加载中…'}</option>}
-                    {mrTargets.map((b) => (
-                      <option key={b.name} value={b.name}>{b.name}{b.default ? '（默认）' : ''}</option>
-                    ))}
-                  </select>
-                </label>
+                <Form.Item label="源分支">
+                  <Input value={st.branch} readOnly />
+                </Form.Item>
+                <Form.Item label="目标分支">
+                  <Select
+                    value={mrForm.target}
+                    onChange={(v: string) => setMrForm({ ...mrForm, target: v })}
+                    options={mrTargets.length === 0
+                      ? [{ value: mrForm.target, label: mrForm.target || '加载中…' }]
+                      : mrTargets.map((b) => ({
+                        value: b.name,
+                        label: `${b.name}${b.default ? '（默认）' : ''}`,
+                      }))}
+                  />
+                </Form.Item>
               </div>
-              <label className="field">
-                <span>标题</span>
-                <input className="input" value={mrForm.title} onChange={(e) => setMrForm({ ...mrForm, title: e.target.value })} placeholder="MR 标题" />
-              </label>
+              <Form.Item label="标题">
+                <Input
+                  value={mrForm.title}
+                  onChange={(e) => setMrForm({ ...mrForm, title: e.target.value })}
+                  placeholder="MR 标题"
+                />
+              </Form.Item>
               <div className="two">
-                <label className="field">
-                  <span>指派给（可选）</span>
-                  <select className="input" value={mrForm.assigneeId} onChange={(e) => setMrForm({ ...mrForm, assigneeId: e.target.value })}>
-                    <option value="">不指派</option>
-                    {mrMembers.map((m) => (
-                      <option key={m.id} value={m.id}>{m.name} (@{m.username})</option>
-                    ))}
-                  </select>
-                </label>
-                <label className="field">
-                  <span>标签（逗号分隔，可选）</span>
-                  <input
-                    className="input"
+                <Form.Item label="指派给（可选）">
+                  <Select
+                    value={mrForm.assigneeId}
+                    onChange={(v: string) => setMrForm({ ...mrForm, assigneeId: v })}
+                    options={[
+                      { value: '', label: '不指派' },
+                      ...mrMembers.map((m) => ({
+                        value: String(m.id),
+                        label: `${m.name} (@${m.username})`,
+                      })),
+                    ]}
+                  />
+                </Form.Item>
+                <Form.Item label="标签（逗号分隔，可选）">
+                  <Input
                     value={mrForm.labels}
                     onChange={(e) => setMrForm({ ...mrForm, labels: e.target.value })}
                     placeholder="例如 review-needed, hotfix"
                   />
-                </label>
+                </Form.Item>
               </div>
-              <label className="field" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                <input
-                  type="checkbox"
+              <Form.Item>
+                <Checkbox
                   checked={mrForm.removeSourceBranch}
                   onChange={(e) => setMrForm({ ...mrForm, removeSourceBranch: e.target.checked })}
-                />
-                <span style={{ margin: 0 }}>合并后删除源分支</span>
-              </label>
-              <label className="field">
-                <span>描述（可选）</span>
-                <textarea
-                  className="input"
+                >
+                  合并后删除源分支
+                </Checkbox>
+              </Form.Item>
+              <Form.Item label="描述（可选）">
+                <Input.TextArea
                   rows={4}
                   value={mrForm.description}
                   onChange={(e) => setMrForm({ ...mrForm, description: e.target.value })}
                   placeholder="变更说明、测试方式等"
                 />
-              </label>
-              {mrError && <div className="git-conflict-error">错误：{mrError}</div>}
+              </Form.Item>
+              {mrError && <Alert type="error" showIcon message={`错误：${mrError}`} style={{ marginBottom: 8 }} />}
               {mrResult && (
-                <div className="git-conflict-done">
-                  MR !{mrResult.iid} 已创建：{mrResult.title}
-                  {mrResult.webUrl && <> · <a href={mrResult.webUrl} target="_blank" rel="noreferrer">打开 MR</a></>}
-                </div>
+                <Alert
+                  className="gp-mr-result"
+                  type="success"
+                  showIcon
+                  message={(
+                    <span>
+                      MR !{mrResult.iid} 已创建：{mrResult.title}
+                      {mrResult.webUrl && <> · <a href={mrResult.webUrl} target="_blank" rel="noreferrer">打开 MR</a></>}
+                    </span>
+                  )}
+                />
               )}
-            </div>
-            <div className="sheet-foot">
-              <button className="btn" disabled={mrBusy} onClick={() => setMrOpen(false)}>{mrResult ? '关闭' : '取消'}</button>
-              <span style={{ flex: 1 }} />
-              {mrResult ? (
-                onOpenGitLab && (
-                  <button className="btn primary" onClick={() => { setMrOpen(false); onClose(); onOpenGitLab(); }}>
-                    去 GitLab 页
-                  </button>
-                )
-              ) : (
-                <button
-                  className="btn primary"
-                  disabled={mrBusy || !mrForm.title.trim() || !mrForm.target || mrForm.target === st.branch || !st.upstream || st.ahead > 0}
-                  onClick={() => void doCreateMr()}
-                >
-                  {mrBusy ? '创建中…' : '创建 MR'}
-                </button>
-              )}
-            </div>
-          </div>
-        </div>
+            </Form>
+          </Modal>
+        </AntdThemeProvider>
       )}
-    </div>,
-    document.body,
+    </>
   );
 }

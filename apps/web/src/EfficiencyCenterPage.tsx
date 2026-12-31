@@ -1,4 +1,25 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import {
+  Button,
+  Card,
+  Col,
+  Drawer,
+  Empty,
+  Flex,
+  List,
+  Modal,
+  Progress,
+  Row,
+  Segmented,
+  Space,
+  Statistic,
+  Table,
+  Tag,
+  Timeline,
+  Tooltip,
+  Typography,
+  type TableProps,
+} from 'antd';
 import {
   analyzeEfficiencyAgent,
   applyAllEfficiencySuggestions,
@@ -11,6 +32,17 @@ import {
 } from './api';
 import { DIMS, EfficiencyShareCard } from './EfficiencyShareCard';
 import AgentAvatar from './AgentAvatar';
+import AntdThemeProvider from './AntdThemeProvider';
+import { LogoLoading } from './LogoLoading';
+import EfficiencyPieChart from './EfficiencyPieChart';
+
+type RangeKey = '7d' | '30d' | 'quarter';
+
+const RANGE_OPTIONS: Array<{ label: string; value: RangeKey }> = [
+  { label: '近 7 天', value: '7d' },
+  { label: '近 30 天', value: '30d' },
+  { label: '本季度', value: 'quarter' },
+];
 
 const PIE_COLORS: Record<string, string> = {
   代码开发: '#5b8cff',
@@ -39,8 +71,17 @@ function fmtTime(ts: number): string {
   return d.toLocaleString('zh-CN', { hour12: false }).slice(5, 16);
 }
 
-function statusClass(key: string): string {
-  return key === 'excellent' ? 'excellent' : key === 'good' ? 'good' : 'optimize';
+function statusColor(key: string): string {
+  return key === 'excellent' ? 'gold' : key === 'good' ? 'green' : 'red';
+}
+
+function progressColor(score: number): string {
+  return score >= 88 ? '#f5c451' : score >= 80 ? '#3ddc97' : '#f5525d';
+}
+
+function clampPercent(n: number): number {
+  if (!Number.isFinite(n)) return 0;
+  return Math.min(100, Math.max(0, n));
 }
 
 type CheckupStatus = 'pending' | 'running' | 'done' | 'error';
@@ -53,11 +94,9 @@ interface CheckupItem {
 }
 
 export default function EfficiencyCenterPage({ onToast }: { onToast: (m: string) => void }) {
-  const [range, setRange] = useState<'7d' | '30d' | 'quarter'>('30d');
+  const [range, setRange] = useState<RangeKey>('30d');
   const [overview, setOverview] = useState<EfficiencyOverview | null>(null);
   const [loading, setLoading] = useState(true);
-  const [pieFocus, setPieFocus] = useState<string | null>(null);
-  const [pieHover, setPieHover] = useState<string | null>(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [drawerMode, setDrawerMode] = useState<'detail' | 'checkup'>('detail');
   const [detail, setDetail] = useState<EfficiencyAgentDetail | null>(null);
@@ -70,7 +109,6 @@ export default function EfficiencyCenterPage({ onToast }: { onToast: (m: string)
   const [metricOpen, setMetricOpen] = useState(false);
   const [shareAgent, setShareAgent] = useState<EfficiencyAgentSummary | null>(null);
   const [metricFocus, setMetricFocus] = useState<string | null>(null);
-  const metricRef = useRef<HTMLDivElement | null>(null);
 
   const loadOverview = useCallback(async (r = range) => {
     try {
@@ -91,13 +129,6 @@ export default function EfficiencyCenterPage({ onToast }: { onToast: (m: string)
     window.addEventListener('sbot:efficiency-refresh', onEff);
     return () => window.removeEventListener('sbot:efficiency-refresh', onEff);
   }, [loadOverview, range]);
-
-  useEffect(() => {
-    if (!drawerOpen) return;
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') closeDrawer(); };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [drawerOpen]);
 
   const pieItems = useMemo(() => (overview?.pie ?? []).filter((p) => p.count > 0), [overview]);
   const pieTotal = useMemo(() => pieItems.reduce((s, p) => s + p.count, 0), [pieItems]);
@@ -270,182 +301,282 @@ export default function EfficiencyCenterPage({ onToast }: { onToast: (m: string)
     navigator.clipboard?.writeText(text).then(() => onToast('分享文案已复制')).catch(() => onToast('分享文案已生成（演示环境未写入剪贴板）'));
   }
 
-  const activePie = pieHover || pieFocus;
-  const focusPieItem = pieItems.find((p) => p.label === activePie);
   const ranking = overview?.ranking ?? [];
   const kpis = overview?.kpis;
 
+  const rankColumns: TableProps<EfficiencyAgentSummary>['columns'] = [
+    {
+      title: '排名',
+      key: 'rank',
+      width: 52,
+      render: (_value, _record, index) => (
+        <span className={`eff-rank-no${index === 0 ? ' top1' : index === 1 ? ' top2' : index === 2 ? ' top3' : ''}`}>{index + 1}</span>
+      ),
+    },
+    {
+      title: '智能体',
+      key: 'agent',
+      width: 170,
+      render: (_value, a) => (
+        <div className="eff-agent-cell">
+          <AgentAvatar agent={a} size={30} />
+          <div><b>{a.name}</b><span>{a.role}</span></div>
+        </div>
+      ),
+    },
+    {
+      title: '任务处理',
+      dataIndex: 'tasks',
+      key: 'tasks',
+      width: 80,
+      render: (value: number) => <span className="eff-num">{value} 个</span>,
+    },
+    {
+      title: '平均时长',
+      dataIndex: 'avgDurationText',
+      key: 'avgDuration',
+      width: 86,
+      render: (value: string) => <span className="eff-num">{value || '—'}</span>,
+    },
+    {
+      title: '节省工时',
+      dataIndex: 'savedHours',
+      key: 'savedHours',
+      width: 90,
+      render: (value: number) => (
+        <Tooltip title="按人工基线估算">
+          <span className="eff-num">≈ {value.toFixed(1)} h</span>
+        </Tooltip>
+      ),
+    },
+    {
+      title: '综合分',
+      dataIndex: 'composite',
+      key: 'composite',
+      width: 122,
+      render: (value: number) => (
+        <div className="eff-score-cell">
+          <span>{value.toFixed(1)}</span>
+          <Progress
+            percent={clampPercent(value)}
+            showInfo={false}
+            size="small"
+            strokeColor={progressColor(value)}
+            className="eff-score-progress"
+          />
+        </div>
+      ),
+    },
+    {
+      title: '状态',
+      dataIndex: 'status',
+      key: 'status',
+      width: 84,
+      render: (value: string, a) => <Tag color={statusColor(a.statusKey)}>{value}</Tag>,
+    },
+    {
+      title: '',
+      key: 'action',
+      width: 70,
+      align: 'right',
+      render: (_value, a) => (
+        <Button
+          type="link"
+          size="small"
+          className="eff-row-link"
+          onClick={(e) => { e.stopPropagation(); void openDrawer(a.id); }}
+        >
+          详情 →
+        </Button>
+      ),
+    },
+  ];
+
+  const drawerStyles: Record<'mask' | 'wrapper' | 'body', CSSProperties> = {
+    mask: { top: 'var(--titlebar-h)' },
+    wrapper: { top: 'var(--titlebar-h)', height: 'calc(100% - var(--titlebar-h))' },
+    body: { padding: 0, display: 'flex', flexDirection: 'column', overflow: 'hidden' },
+  };
+
   return (
+    <AntdThemeProvider>
     <div className="page eff-page">
+      <div className="eff-inner">
       <div className="eff-head">
         <div>
-          <h1>效能中心 <span className="eff-badge">个人视图</span></h1>
-          <p>个人智能体 · 技能 · 知识库 · 任务与 Agent 效能总览 <span className="eff-dot">·</span> 数据来自本地任务执行与评分记录{overview ? ` · 更新于 ${fmtTime(overview.generatedAt)}` : ''}</p>
+          <Flex align="center" gap={9} wrap>
+            <h1>效能中心</h1>
+            <Tag color="blue" className="eff-badge-tag">个人视图</Tag>
+          </Flex>
+          <Typography.Text type="secondary" className="eff-sub">
+            个人智能体 · 技能 · 知识库 · 任务与 Agent 效能总览 <span className="eff-dot">·</span> 数据来自本地任务执行与评分记录{overview ? ` · 更新于 ${fmtTime(overview.generatedAt)}` : ''}
+          </Typography.Text>
         </div>
-        <div className="eff-head-tools">
-          <div className="eff-seg">
-            {([['7d', '近 7 天'], ['30d', '近 30 天'], ['quarter', '本季度']] as const).map(([k, label]) => (
-              <button key={k} className={range === k ? 'on' : ''} onClick={() => { setPieFocus(null); setPieHover(null); setRange(k); }}>{label}</button>
-            ))}
-          </div>
-          <button className="eff-ghost" onClick={() => openMetrics()}>指标口径</button>
-          <button className="eff-primary" disabled={scanning || drawerLoading || checkupRunning} onClick={startCheckup} title="逐个智能体触发 AI 优化检测，展示每个智能体的体检情况">
+        <Space wrap size={8} className="eff-head-tools">
+          <Segmented
+            value={range}
+            options={RANGE_OPTIONS}
+            onChange={(value) => setRange(value as RangeKey)}
+          />
+          <Button onClick={() => openMetrics()}>指标口径</Button>
+          <Button
+            type="primary"
+            loading={checkupRunning}
+            disabled={scanning || drawerLoading || checkupRunning}
+            onClick={startCheckup}
+            title="逐个智能体触发 AI 优化检测，展示每个智能体的体检情况"
+          >
             {checkupRunning ? '体检中…' : '智能体体检'}
-          </button>
-        </div>
+          </Button>
+        </Space>
       </div>
 
       {loading && !overview ? (
-        <div className="eff-empty">正在加载效能数据…</div>
+        <LogoLoading className="eff-loading" text="正在加载效能数据…" style={{ padding: '64px 0' }} />
       ) : (
         <>
-          <section className="eff-stats-grid">
-            <div className="eff-stat" data-tone="">
-              <div className="eff-stat-top"><div className="eff-stat-label">个人智能体数量 <span className="eff-info" title="点击查看口径" onClick={() => openMetrics('个人智能体数量')}>i</span></div><span className="eff-stat-ico">🤖</span></div>
-              <div className="eff-stat-value">{kpis?.agents.value ?? 0}</div>
-              <div className="eff-stat-sub"><span>活跃 <b>{kpis?.agents.active ?? 0}</b></span><span>· 团队共享 <b>{kpis?.agents.shared ?? 0}</b></span></div>
-            </div>
-            <div className="eff-stat" data-tone="green">
-              <div className="eff-stat-top"><div className="eff-stat-label">技能数量 <span className="eff-info" title="点击查看口径" onClick={() => openMetrics('技能数量')}>i</span></div><span className="eff-stat-ico">⚡</span></div>
-              <div className="eff-stat-value">{kpis?.skills.value ?? 0}</div>
-              <div className="eff-stat-sub"><span>已启用 <b>{kpis?.skills.enabled ?? 0}</b></span><span>· 团队共享 <b>{kpis?.skills.shared ?? 0}</b></span></div>
-            </div>
-            <div className="eff-stat" data-tone="purple">
-              <div className="eff-stat-top"><div className="eff-stat-label">知识库数量 <span className="eff-info" title="点击查看口径" onClick={() => openMetrics('知识库数量')}>i</span></div><span className="eff-stat-ico">📚</span></div>
-              <div className="eff-stat-value">{kpis?.knowledgeBases.value ?? 0}</div>
-              <div className="eff-stat-sub"><span>已绑定文档 <b>{kpis?.knowledgeBases.docs ?? 0}</b></span><span>· 关联智能体 <b>{kpis?.knowledgeBases.boundAgents ?? 0}</b></span></div>
-            </div>
-            <div className="eff-stat" data-tone="orange">
-              <div className="eff-stat-top"><div className="eff-stat-label">任务数量 <span className="eff-info" title="点击查看口径" onClick={() => openMetrics('任务数量')}>i</span></div><span className="eff-stat-ico">✓</span></div>
-              <div className="eff-stat-value">{kpis?.tasks.value ?? 0}</div>
-              <div className="eff-stat-sub">
-                <span>已完成 <b>{kpis?.tasks.completed ?? 0}</b></span>
-                <span>· 进行中 <b>{kpis?.tasks.doing ?? 0}</b></span>
-                <span>· 完成率 <b>{kpis?.tasks.completionRate ?? 0}%</b></span>
-                <span>· 平均时长 <b>{kpis?.tasks.avgDurationText || '—'}</b></span>
-              </div>
-            </div>
-          </section>
-
-          <section className="eff-grid-2">
-            <div className="eff-card">
-              <div className="eff-card-head">
-                <div><h2>智能体任务分布</h2><p>按任务主类型统计，一个任务只计入一个主类型</p></div>
-                <span className="eff-tag blue">{pieTotal} 个任务</span>
-              </div>
-              <div className="eff-pie-wrap">
-                <div className="eff-pie-box">
-                  <svg viewBox="0 0 220 220" aria-label="智能体任务分布饼图">
-                    {pieItems.length === 0 ? (
-                      <circle className="eff-pie-bg" cx="110" cy="110" r="76" fill="none" stroke="var(--border-soft)" strokeWidth="25" />
-                    ) : (() => {
-                      const r = 76; const C = 2 * Math.PI * r; let offset = 0;
-                      return pieItems.map((item) => {
-                        const len = item.count / pieTotal * C;
-                        const dash = Math.max(0.5, len - 2.2);
-                        const el = (
-                          <circle
-                            key={item.label}
-                            className="eff-pie-seg"
-                            cx="110" cy="110" r={r}
-                            fill="none"
-                            stroke={PIE_COLORS[item.label] ?? '#5b8cff'}
-                            strokeWidth="25"
-                            strokeDasharray={`${dash} ${C}`}
-                            strokeDashoffset={-offset}
-                            transform="rotate(-90 110 110)"
-                            style={{ opacity: activePie && activePie !== item.label ? 0.28 : 1 }}
-                            onMouseEnter={() => setPieHover(item.label)}
-                            onMouseLeave={() => setPieHover(null)}
-                            onClick={() => setPieFocus((cur) => (cur === item.label ? null : item.label))}
-                          />
-                        );
-                        offset += len;
-                        return el;
-                      });
-                    })()}
-                  </svg>
-                  <div className="eff-pie-center">
-                    <b>{focusPieItem ? focusPieItem.count : pieTotal}</b>
-                    <span>{focusPieItem ? `${focusPieItem.label} · ${(focusPieItem.count / pieTotal * 100).toFixed(1)}%` : '全部任务'}</span>
+          <Row gutter={[12, 12]} className="eff-stats-row">
+            <Col xs={24} sm={12} xl={6}>
+              <Card className="eff-stat-card" data-tone="">
+                <div className="eff-stat-top">
+                  <div className="eff-stat-label">
+                    个人智能体数量
+                    <Tooltip title="点击查看指标口径">
+                      <span className="eff-info" role="button" tabIndex={0} onClick={() => openMetrics('个人智能体数量')}>i</span>
+                    </Tooltip>
                   </div>
+                  <span className="eff-stat-ico">🤖</span>
                 </div>
-                <div className="eff-pie-legend">
-                  {pieItems.length === 0 && <div className="eff-muted">所选周期内还没有任务</div>}
-                  {pieItems.map((item) => {
-                    const pct = pieTotal ? item.count / pieTotal * 100 : 0;
-                    const on = activePie === item.label;
-                    return (
-                      <div
-                        key={item.label}
-                        className={`eff-legend-row${on ? ' on' : ''}`}
-                        onMouseEnter={() => setPieHover(item.label)}
-                        onMouseLeave={() => setPieHover(null)}
-                        onClick={() => setPieFocus((cur) => (cur === item.label ? null : item.label))}
-                      >
-                        <span className="eff-legend-dot" style={{ background: PIE_COLORS[item.label] ?? '#5b8cff' }} />
-                        <span className="eff-legend-name">{item.label}</span>
-                        <span className="eff-legend-val">{item.count} 个</span>
-                        <span className="eff-legend-pct">{pct.toFixed(1)}%</span>
-                      </div>
-                    );
+                <Statistic value={kpis?.agents.value ?? 0} />
+                <div className="eff-stat-sub"><span>活跃 <b>{kpis?.agents.active ?? 0}</b></span><span>· 团队共享 <b>{kpis?.agents.shared ?? 0}</b></span></div>
+              </Card>
+            </Col>
+            <Col xs={24} sm={12} xl={6}>
+              <Card className="eff-stat-card" data-tone="green">
+                <div className="eff-stat-top">
+                  <div className="eff-stat-label">
+                    技能数量
+                    <Tooltip title="点击查看指标口径">
+                      <span className="eff-info" role="button" tabIndex={0} onClick={() => openMetrics('技能数量')}>i</span>
+                    </Tooltip>
+                  </div>
+                  <span className="eff-stat-ico">⚡</span>
+                </div>
+                <Statistic value={kpis?.skills.value ?? 0} />
+                <div className="eff-stat-sub"><span>已启用 <b>{kpis?.skills.enabled ?? 0}</b></span><span>· 团队共享 <b>{kpis?.skills.shared ?? 0}</b></span></div>
+              </Card>
+            </Col>
+            <Col xs={24} sm={12} xl={6}>
+              <Card className="eff-stat-card" data-tone="purple">
+                <div className="eff-stat-top">
+                  <div className="eff-stat-label">
+                    知识库数量
+                    <Tooltip title="点击查看指标口径">
+                      <span className="eff-info" role="button" tabIndex={0} onClick={() => openMetrics('知识库数量')}>i</span>
+                    </Tooltip>
+                  </div>
+                  <span className="eff-stat-ico">📚</span>
+                </div>
+                <Statistic value={kpis?.knowledgeBases.value ?? 0} />
+                <div className="eff-stat-sub"><span>已绑定文档 <b>{kpis?.knowledgeBases.docs ?? 0}</b></span><span>· 关联智能体 <b>{kpis?.knowledgeBases.boundAgents ?? 0}</b></span></div>
+              </Card>
+            </Col>
+            <Col xs={24} sm={12} xl={6}>
+              <Card className="eff-stat-card" data-tone="orange">
+                <div className="eff-stat-top">
+                  <div className="eff-stat-label">
+                    任务数量
+                    <Tooltip title="点击查看指标口径">
+                      <span className="eff-info" role="button" tabIndex={0} onClick={() => openMetrics('任务数量')}>i</span>
+                    </Tooltip>
+                  </div>
+                  <span className="eff-stat-ico">✓</span>
+                </div>
+                <Statistic value={kpis?.tasks.value ?? 0} />
+                <div className="eff-stat-sub">
+                  <span>已完成 <b>{kpis?.tasks.completed ?? 0}</b></span>
+                  <span>· 进行中 <b>{kpis?.tasks.doing ?? 0}</b></span>
+                  <span>· 完成率 <b>{kpis?.tasks.completionRate ?? 0}%</b></span>
+                  <span>· 平均时长 <b>{kpis?.tasks.avgDurationText || '—'}</b></span>
+                </div>
+              </Card>
+            </Col>
+          </Row>
+
+          <Row gutter={[12, 12]} className="eff-main-row">
+            <Col xs={24} lg={10} xl={9}>
+              <Card className="eff-panel eff-pie-card">
+                <div className="eff-card-head">
+                  <div><h2>智能体任务分布</h2><p>按任务主类型统计，一个任务只计入一个主类型</p></div>
+                  <Tag color="blue">{pieTotal} 个任务</Tag>
+                </div>
+                <EfficiencyPieChart
+                  key={range}
+                  items={pieItems}
+                  colors={PIE_COLORS}
+                  ariaLabel="智能体任务分布饼图"
+                />
+              </Card>
+            </Col>
+            <Col xs={24} lg={14} xl={15}>
+              <Card className="eff-panel eff-rank-card">
+                <div className="eff-card-head">
+                  <div><h2>智能体效能排行</h2><p>点击任意智能体查看任务处理过程、六维评分与优化建议</p></div>
+                  <Tag color="green">综合分团队分享可见</Tag>
+                </div>
+                <Table<EfficiencyAgentSummary>
+                  className="eff-rank-antd"
+                  rowKey="id"
+                  size="small"
+                  columns={rankColumns}
+                  dataSource={ranking}
+                  pagination={false}
+                  scroll={{ x: 760, y: 292 }}
+                  locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="还没有智能体数据" /> }}
+                  onRow={(record) => ({
+                    onClick: () => { void openDrawer(record.id); },
+                    style: { cursor: 'pointer' },
                   })}
-                </div>
-              </div>
-            </div>
+                />
+              </Card>
+            </Col>
+          </Row>
 
-            <div className="eff-card">
-              <div className="eff-card-head">
-                <div><h2>智能体效能排行</h2><p>点击任意智能体查看任务处理过程、六维评分与优化建议</p></div>
-                <span className="eff-tag good">综合分团队分享可见</span>
-              </div>
-              <div className="eff-rank-wrap">
-                <table className="eff-rank-table">
-                  <thead><tr><th>排名</th><th>智能体</th><th>任务处理</th><th>平均时长</th><th>节省工时</th><th>综合分</th><th>状态</th><th /></tr></thead>
-                  <tbody>
-                    {ranking.length === 0 && <tr><td colSpan={8} style={{ textAlign: 'center', color: 'var(--text-faint)', padding: 24 }}>还没有智能体数据</td></tr>}
-                    {ranking.map((a, i) => (
-                      <tr key={a.id} onClick={() => void openDrawer(a.id)}>
-                        <td><span className={`eff-rank-no${i === 0 ? ' top1' : i === 1 ? ' top2' : i === 2 ? ' top3' : ''}`}>{i + 1}</span></td>
-                        <td>
-                          <div className="eff-agent-cell">
-                            <AgentAvatar agent={a} size={30} />
-                            <div><b>{a.name}</b><span>{a.role}</span></div>
-                          </div>
-                        </td>
-                        <td className="eff-num">{a.tasks} 个</td>
-                        <td className="eff-num">{a.avgDurationText}</td>
-                        <td className="eff-num" title="按人工基线估算">≈ {a.savedHours.toFixed(1)} h</td>
-                        <td>
-                          <div className="eff-score-cell"><span>{a.composite.toFixed(1)}</span><span className="eff-score-bar"><i style={{ width: `${a.composite}%` }} /></span></div>
-                        </td>
-                        <td><span className={`eff-status ${statusClass(a.statusKey)}`}>{a.status}</span></td>
-                        <td><span className="eff-arrow">→</span></td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-          </section>
-
-          <section className="eff-card eff-insight">
-            <div className="eff-insight-title">✨ AI 效能洞察</div>
-            <span className="eff-insight-chip">本期累计节省工时 <b>≈ {(overview?.insight.savedTotalHours ?? 0).toFixed(1)} h</b></span>
-            <span className="eff-insight-chip alert">需要优化 <b>{overview?.insight.needOptimize ?? 0} 个智能体</b></span>
-            {overview?.insight.worstAgentId ? (
-              <button className="eff-insight-chip link" onClick={() => void openDrawer(overview.insight.worstAgentId!)}>
-                查看最需关注：<b>{overview.insight.worstAgentName}</b> →
-              </button>
-            ) : null}
-            <span className="eff-insight-note">评分与优化记录会自动上报技术组件中心，在团队效能页可见</span>
-          </section>
+          <Card className="eff-panel eff-insight-card">
+            <Flex align="center" gap={12} wrap>
+              <div className="eff-insight-title">✨ AI 效能洞察</div>
+              <Tag color="blue" variant="filled" className="eff-insight-tag">
+                本期累计节省工时 <b>≈ {(overview?.insight.savedTotalHours ?? 0).toFixed(1)} h</b>
+              </Tag>
+              <Tag color="red" variant="filled" className="eff-insight-tag">
+                需要优化 <b>{overview?.insight.needOptimize ?? 0} 个智能体</b>
+              </Tag>
+              {overview?.insight.worstAgentId ? (
+                <Button type="link" size="small" onClick={() => void openDrawer(overview.insight.worstAgentId!)}>
+                  查看最需关注：<b>{overview.insight.worstAgentName}</b> →
+                </Button>
+              ) : null}
+              <Typography.Text type="secondary" className="eff-insight-note">
+                评分与优化记录会自动上报技术组件中心，在团队效能页可见
+              </Typography.Text>
+            </Flex>
+          </Card>
         </>
       )}
+      </div>
 
       {/* 抽屉 */}
-      <div className={`eff-drawer-mask${drawerOpen ? ' open' : ''}`} onClick={closeDrawer} />
-      <aside className={`eff-drawer${drawerOpen ? ' open' : ''}`} aria-hidden={!drawerOpen}>
+      <Drawer
+        open={drawerOpen}
+        onClose={closeDrawer}
+        placement="right"
+        size="min(610px, 96vw)"
+        closable={false}
+        title={null}
+        rootClassName="eff-antd-drawer"
+        styles={drawerStyles}
+        destroyOnHidden
+      >
         {drawerMode === 'checkup' ? (
           <CheckupDrawer
             items={checkupItems}
@@ -454,55 +585,87 @@ export default function EfficiencyCenterPage({ onToast }: { onToast: (m: string)
             onOpenAgent={(id) => { void openDrawer(id); }}
           />
         ) : drawerLoading || !detail ? (
-          <div className="eff-drawer-loading">{drawerOpen ? '正在读取智能体执行过程…' : ''}</div>
+          <div className="eff-drawer-loading">
+            {drawerOpen ? <LogoLoading text="正在读取智能体执行过程…" /> : null}
+          </div>
         ) : (
           <>
             <div className="eff-drawer-head">
               <AgentAvatar agent={detail} size={46} style={{ fontSize: 17 }} />
               <div className="eff-drawer-head-main">
-                <h3>{detail.name} <span className={`eff-status ${statusClass(detail.statusKey)}`}>{detail.status}</span>{detail.version ? <span className="eff-tag">v{detail.version}</span> : null}</h3>
+                <h3>
+                  {detail.name}
+                  <Tag color={statusColor(detail.statusKey)}>{detail.status}</Tag>
+                  {detail.version ? <Tag>v{detail.version}</Tag> : null}
+                </h3>
                 <p>{detail.role}{detail.desc ? ` · ${detail.desc}` : ''}</p>
               </div>
-              <button className="eff-drawer-close" onClick={closeDrawer} title="关闭">×</button>
+              <Button type="text" shape="circle" onClick={closeDrawer} aria-label="关闭" title="关闭">×</Button>
             </div>
             <div className="eff-drawer-body">
-              <div className="eff-drawer-stats">
-                <div className="eff-dstat"><span>任务处理</span><b>{detail.tasks} <small>个</small></b></div>
-                <div className="eff-dstat"><span>平均时长</span><b className="small">{detail.avgDurationText || '—'}</b></div>
-                <div className="eff-dstat"><span>节省工时（估算）</span><b className="small">≈ {detail.savedHours.toFixed(1)} h</b></div>
-                <div className="eff-dstat score"><span>综合分</span><b>{detail.composite.toFixed(1)}</b><span className={`eff-st-line${detail.statusKey === 'optimize' ? ' warn' : ' up'}`}>{detail.status}</span></div>
-              </div>
+              <Row gutter={[8, 8]} className="eff-drawer-stats-row">
+                <Col xs={12} sm={6}>
+                  <Card size="small" className="eff-dstat-card">
+                    <Statistic title="任务处理" value={detail.tasks} suffix={<small>个</small>} />
+                  </Card>
+                </Col>
+                <Col xs={12} sm={6}>
+                  <Card size="small" className="eff-dstat-card compact">
+                    <Statistic title="平均时长" value={detail.avgDurationText || '—'} />
+                  </Card>
+                </Col>
+                <Col xs={12} sm={6}>
+                  <Card size="small" className="eff-dstat-card compact">
+                    <Statistic title="节省工时（估算）" value={`≈ ${detail.savedHours.toFixed(1)} h`} />
+                  </Card>
+                </Col>
+                <Col xs={12} sm={6}>
+                  <Card size="small" className="eff-dstat-card score">
+                    <Statistic title="综合分" value={detail.composite.toFixed(1)} />
+                    <Tag color={statusColor(detail.statusKey)} className="eff-dstat-tag">{detail.status}</Tag>
+                  </Card>
+                </Col>
+              </Row>
               <div className="eff-share-note">
-                📣 综合分与六维评分在团队分享后对成员可见
-                <button className="eff-btn-xs" style={{ marginLeft: 'auto' }} onClick={() => openShare(detail)}>查看分享卡片</button>
+                <span>📣 综合分与六维评分在团队分享后对成员可见</span>
+                <Button size="small" type="link" style={{ marginLeft: 'auto' }} onClick={() => openShare(detail)}>查看分享卡片</Button>
               </div>
 
               <div className="eff-drawer-sec">
                 <div className="eff-drawer-sec-head">
                   <h4>任务处理过程 <span className="sub">最近一次代表性任务</span></h4>
-                  <span className="eff-task-type">{detail.process.type}</span>
+                  <Tag color="blue">{detail.process.type}</Tag>
                 </div>
                 <div className="eff-task-box">
                   <div className="eff-task-title">{detail.process.title}{detail.process.id ? <span className="eff-task-meta"> · {detail.process.id}</span> : null}</div>
                   <div className="eff-task-meta">总耗时 {detail.process.total} · {detail.process.steps.length} 个步骤 · 来自本地任务执行记录{detail.process.steps.length > 5 ? ' · 步骤区可上下滚动' : ''}</div>
                   <div className="eff-timeline-scroll">
-                    <div className="eff-timeline">
-                      {detail.process.steps.map((s, idx) => (
-                        <div key={idx} className={`eff-t-step ${s.status}`}>
-                          <span className="eff-t-dot" />
-                          <div className="eff-t-head">
-                            <b>{s.name}</b>
-                            <span className="eff-t-time">{s.time}{s.dur && s.dur !== '—' ? ` · 用时 ${s.dur}` : ''}</span>
-                            {s.status === 'warn' && <span className="eff-status optimize tiny">需关注</span>}
-                            {s.status === 'fail' && <span className="eff-status optimize tiny">失败/遗漏</span>}
-                          </div>
-                          {s.detail && <div className="eff-t-detail">{s.detail}</div>}
-                          {s.tool && s.tool.length > 0 && (
-                            <div className="eff-tool-chips">{s.tool.map((t, ti) => <span key={`${t}-${ti}`} className="eff-tool-chip">{t}</span>)}</div>
-                          )}
-                        </div>
-                      ))}
-                    </div>
+                    {detail.process.steps.length === 0 ? (
+                      <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无执行步骤记录" />
+                    ) : (
+                      <Timeline
+                        className="eff-timeline-antd"
+                        items={detail.process.steps.map((s) => ({
+                          color: s.status === 'ok' ? 'green' : s.status === 'warn' ? 'orange' : s.status === 'fail' ? 'red' : 'gray',
+                          content: (
+                            <div className={`eff-t-step ${s.status}`}>
+                              <div className="eff-t-head">
+                                <b>{s.name}</b>
+                                <span className="eff-t-time">{s.time}{s.dur && s.dur !== '—' ? ` · 用时 ${s.dur}` : ''}</span>
+                                {s.status === 'warn' && <Tag color="orange" className="eff-mini-tag">需关注</Tag>}
+                                {s.status === 'fail' && <Tag color="red" className="eff-mini-tag">失败/遗漏</Tag>}
+                              </div>
+                              {s.detail && <div className="eff-t-detail">{s.detail}</div>}
+                              {s.tool && s.tool.length > 0 && (
+                                <div className="eff-tool-chips">
+                                  {s.tool.map((t, ti) => <Tag key={`${t}-${ti}`} className="eff-tool-tag">{t}</Tag>)}
+                                </div>
+                              )}
+                            </div>
+                          ),
+                        }))}
+                      />
+                    )}
                   </div>
                 </div>
               </div>
@@ -518,7 +681,13 @@ export default function EfficiencyCenterPage({ onToast }: { onToast: (m: string)
                     return (
                       <div key={d.key} className="eff-dim-row" title={d.desc}>
                         <div className="eff-dim-label">{d.label} <i>{d.weight}%</i></div>
-                        <div className="eff-dim-track"><div className="eff-dim-fill" style={{ width: `${sc}%`, background: `linear-gradient(90deg, ${d.color}88, ${d.color})` }} /></div>
+                        <Progress
+                          percent={clampPercent(sc)}
+                          showInfo={false}
+                          size="small"
+                          strokeColor={d.color}
+                          className="eff-dim-progress"
+                        />
                         <div className="eff-dim-score" style={{ color: sc < 60 ? 'var(--eff-warn-text)' : sc < 80 ? 'var(--eff-mid-text)' : 'var(--text)' }}>{sc}</div>
                       </div>
                     );
@@ -536,22 +705,22 @@ export default function EfficiencyCenterPage({ onToast }: { onToast: (m: string)
                 <div className="eff-drawer-sec-head">
                   <h4>AI 优化建议 <span className="sub">检测过程并给出可执行优化</span></h4>
                   {detail.analyzed && (
-                    <span className={`eff-tag ${detail.suggestionCount > detail.appliedCount ? 'blue' : 'good'}`}>
+                    <Tag color={detail.suggestionCount > detail.appliedCount ? 'blue' : 'green'}>
                       {detail.suggestionCount > detail.appliedCount ? `建议 ${detail.suggestionCount} 条` : '已全部采纳'}
-                    </span>
+                    </Tag>
                   )}
                 </div>
                 <div className="eff-opt-panel">
                   {scanning ? (
                     <>
                       <div className="eff-opt-intro">正在分析 <b>{detail.name}</b> 的任务过程、工具调用与测试行为…</div>
-                      <div className="eff-opt-scanning"><span className="eff-spinner" /> AI 检测执行过程中，请稍候…</div>
+                      <div className="eff-opt-scanning"><LogoLoading inline size="xs" text="AI 检测执行过程中，请稍候…" /></div>
                     </>
                   ) : !detail.analyzed ? (
                     <>
                       <div className="eff-opt-intro">AI 将分析该智能体的任务时间线、上下文读取、工具调用与测试行为，找出可改进点并给出可执行的优化建议。</div>
                       <div className="eff-opt-btn-row">
-                        <button className="eff-primary" disabled={scanning} onClick={() => void startAnalyze()}>让 AI 检测执行过程</button>
+                        <Button type="primary" loading={scanning} onClick={() => void startAnalyze()}>让 AI 检测执行过程</Button>
                         <span className="sub">默认模型可用时由 AI 评分；不可用时自动用本地规则检测</span>
                       </div>
                     </>
@@ -563,31 +732,36 @@ export default function EfficiencyCenterPage({ onToast }: { onToast: (m: string)
                       const totalGain = remaining.reduce((sum, s) => sum + DIMS.reduce((x, d) => x + (Number(s.delta?.[d.key]) || 0) * d.weight / 100, 0), 0);
                       return (
                         <>
-                          <div className="eff-sugg-list">
-                            {detail.suggestions.map((s) => {
+                          <List
+                            className="eff-sugg-list"
+                            split={false}
+                            dataSource={detail.suggestions}
+                            renderItem={(s) => {
                               const gain = DIMS.reduce((x, d) => x + (Number(s.delta?.[d.key]) || 0) * d.weight / 100, 0);
                               return (
-                                <div key={s.id} className={`eff-sugg${s.applied ? ' done' : ''}`}>
-                                  <div className="eff-sugg-top">
-                                    <div className="eff-sugg-title">{s.applied ? '✅' : '💡'} {s.title}<span className="eff-sugg-dim">{s.dimension}</span></div>
-                                    <span className="eff-sugg-gain">{s.applied ? '已生效' : `预计综合分 +${gain.toFixed(1)}`}</span>
+                                <List.Item className="eff-sugg-item">
+                                  <div className={`eff-sugg${s.applied ? ' done' : ''}`}>
+                                    <div className="eff-sugg-top">
+                                      <div className="eff-sugg-title">{s.applied ? '✅' : '💡'} {s.title}<Tag color="purple">{s.dimension}</Tag></div>
+                                      <span className="eff-sugg-gain">{s.applied ? '已生效' : `预计综合分 +${gain.toFixed(1)}`}</span>
+                                    </div>
+                                    <p>{s.detail}</p>
+                                    <div className="eff-sugg-actions">
+                                      <span className="eff-sugg-applied">{s.applied ? '优化已应用到该智能体' : '来自 AI 执行过程检测'}</span>
+                                      {s.applied ? <span className="eff-sugg-applied">✓ 已采纳</span> : (
+                                        <Button size="small" type="primary" ghost loading={applying} onClick={() => void applyOne(s.id)}>采纳优化</Button>
+                                      )}
+                                    </div>
                                   </div>
-                                  <p>{s.detail}</p>
-                                  <div className="eff-sugg-actions">
-                                    <span className="eff-sugg-applied">{s.applied ? '优化已应用到该智能体' : '来自 AI 执行过程检测'}</span>
-                                    {s.applied ? <span className="eff-sugg-applied">✓ 已采纳</span> : (
-                                      <button className="eff-btn-xs" disabled={applying} onClick={() => void applyOne(s.id)}>采纳优化</button>
-                                    )}
-                                  </div>
-                                </div>
+                                </List.Item>
                               );
-                            })}
-                          </div>
+                            }}
+                          />
                           {remaining.length > 0 ? (
                             <div className="eff-opt-btn-row" style={{ marginTop: 10 }}>
-                              <button className="eff-primary" disabled={applying} onClick={() => void applyAll()}>
+                              <Button type="primary" loading={applying} onClick={() => void applyAll()}>
                                 {applying ? '应用中…' : `全部采纳（还可提升 ${totalGain.toFixed(1)} 分）`}
-                              </button>
+                              </Button>
                               <span className="sub">当前综合分 {detail.composite.toFixed(1)}，全部采纳后约 {(detail.composite + totalGain).toFixed(1)}</span>
                             </div>
                           ) : (
@@ -602,42 +776,48 @@ export default function EfficiencyCenterPage({ onToast }: { onToast: (m: string)
             </div>
           </>
         )}
-      </aside>
+      </Drawer>
 
       {/* 指标口径 */}
-      {metricOpen && (
-        <div className="eff-modal" onMouseDown={(e) => { if (e.target === e.currentTarget) setMetricOpen(false); }}>
-          <div className="eff-modal-box" ref={metricRef}>
-            <div className="eff-modal-head">
-              <div><h3>指标口径说明</h3><p>效能中心各项指标的统计口径与评分规则；实际数据来自本地任务与执行记录。</p></div>
-              <button className="eff-drawer-close" onClick={() => setMetricOpen(false)}>×</button>
-            </div>
-            {METRICS.map(([title, desc]) => (
-              <div key={title} className={`eff-metric-item${metricFocus && title.includes(metricFocus) ? ' focus' : ''}`}>
-                <b>{title}</b><p>{desc}</p>
-              </div>
-            ))}
+      <Modal
+        open={metricOpen}
+        onCancel={() => setMetricOpen(false)}
+        title="指标口径说明"
+        width={760}
+        destroyOnHidden
+        footer={<Button onClick={() => setMetricOpen(false)}>关闭</Button>}
+        styles={{ body: { maxHeight: '64vh', overflowY: 'auto' } }}
+      >
+        <Typography.Paragraph type="secondary" className="eff-modal-desc">
+          效能中心各项指标的统计口径与评分规则；实际数据来自本地任务与执行记录。
+        </Typography.Paragraph>
+        {METRICS.map(([title, desc]) => (
+          <div key={title} className={`eff-metric-item${metricFocus && title.includes(metricFocus) ? ' focus' : ''}`}>
+            <b>{title}</b>
+            <p>{desc}</p>
           </div>
-        </div>
-      )}
+        ))}
+      </Modal>
 
       {/* 团队分享预览 */}
-      {shareAgent && (
-        <div className="eff-modal" onMouseDown={(e) => { if (e.target === e.currentTarget) setShareAgent(null); }}>
-          <div className="eff-modal-box narrow">
-            <div className="eff-modal-head">
-              <div><h3>团队分享卡片预览</h3><p>分享到团队后，其他成员在技术组件中心可以看到该智能体的综合分与六维评分。</p></div>
-              <button className="eff-drawer-close" onClick={() => setShareAgent(null)}>×</button>
-            </div>
-            <EfficiencyShareCard agent={shareAgent} />
-            <div className="eff-modal-foot">
-              <button className="eff-ghost" onClick={() => setShareAgent(null)}>关闭</button>
-              <button className="eff-primary" onClick={copyShareText}>复制分享文案</button>
-            </div>
-          </div>
-        </div>
-      )}
+      <Modal
+        open={!!shareAgent}
+        onCancel={() => setShareAgent(null)}
+        title="团队分享卡片预览"
+        width={560}
+        destroyOnHidden
+        footer={[
+          <Button key="close" onClick={() => setShareAgent(null)}>关闭</Button>,
+          <Button key="copy" type="primary" onClick={copyShareText}>复制分享文案</Button>,
+        ]}
+      >
+        <Typography.Paragraph type="secondary" className="eff-modal-desc">
+          分享到团队后，其他成员在技术组件中心可以看到该智能体的综合分与六维评分。
+        </Typography.Paragraph>
+        {shareAgent && <EfficiencyShareCard agent={shareAgent} />}
+      </Modal>
     </div>
+    </AntdThemeProvider>
   );
 }
 
@@ -660,24 +840,32 @@ function CheckupDrawer({ items, running, onClose, onOpenAgent }: {
       <div className="eff-drawer-head eff-check-head">
         <div className="eff-check-head-ico">🩺</div>
         <div className="eff-drawer-head-main">
-          <h3>智能体体检 {running ? <span className="eff-tag blue">体检中</span> : <span className="eff-tag good">体检完成</span>}</h3>
+          <h3>智能体体检 {running ? <Tag color="processing">体检中</Tag> : <Tag color="success">体检完成</Tag>}</h3>
           <p>逐个智能体分析执行过程、六维评分与优化建议，共 {total} 个智能体</p>
         </div>
-        <button className="eff-drawer-close" onClick={onClose} title="关闭">×</button>
+        <Button type="text" shape="circle" onClick={onClose} aria-label="关闭" title="关闭">×</Button>
       </div>
       <div className="eff-drawer-body eff-check-body">
         <div className={`eff-check-progress${running ? ' running' : ''}`}>
           <div className="eff-check-progress-top">
             <span className="eff-check-progress-title">
               {running ? (
-                <><span className="eff-spinner" />{current ? `正在体检「${current.agent.name}」…` : `正在排队体检 ${completed}/${total}…`}</>
+                <LogoLoading
+                  inline
+                  size="xs"
+                  text={current ? `正在体检「${current.agent.name}」…` : `正在排队体检 ${completed}/${total}…`}
+                />
               ) : (allDone ? `体检完成：${doneCount} 个成功${failCount ? `，${failCount} 个失败` : ''}` : '准备体检…')}
             </span>
             <b>{completed} / {total} · {percent}%</b>
           </div>
-          <div className="eff-check-progress-track">
-            <div className={`eff-check-progress-fill${running ? ' running' : ''}`} style={{ width: `${percent}%` }} />
-          </div>
+          <Progress
+            percent={percent}
+            showInfo={false}
+            status={running ? 'active' : 'normal'}
+            strokeColor={{ '0%': '#4c78e8', '100%': '#3ddc97' }}
+            className="eff-check-progress-bar"
+          />
           <div className="eff-check-progress-sub">
             {running ? '每个智能体体检完成后，结果会从左侧滑入下方列表' : '点击体检结果可查看详情并采纳优化建议'}
           </div>
@@ -697,7 +885,7 @@ function CheckupDrawer({ items, running, onClose, onOpenAgent }: {
                     </div>
                     <div className="eff-check-result-score">
                       <b>{d.composite.toFixed(1)}</b>
-                      <span className={`eff-status ${statusClass(d.statusKey)}`}>{d.status}</span>
+                      <Tag color={statusColor(d.statusKey)}>{d.status}</Tag>
                     </div>
                   </div>
                   <div className="eff-check-dims">
@@ -706,7 +894,7 @@ function CheckupDrawer({ items, running, onClose, onOpenAgent }: {
                       return (
                         <div key={dim.key} className="eff-check-dim" title={`${dim.label} ${sc}`}>
                           <span>{dim.label}</span>
-                          <div className="eff-check-dim-track"><i style={{ width: `${sc}%`, background: dim.color }} /></div>
+                          <Progress percent={clampPercent(sc)} showInfo={false} size="small" strokeColor={dim.color} className="eff-check-dim-progress" />
                           <b style={{ color: sc < 60 ? 'var(--eff-warn-text)' : sc < 80 ? 'var(--eff-mid-text)' : undefined }}>{sc}</b>
                         </div>
                       );
@@ -716,7 +904,14 @@ function CheckupDrawer({ items, running, onClose, onOpenAgent }: {
                     <span className="eff-check-result-meta">
                       任务 {d.tasks} 个 · 平均 {d.avgDurationText || '—'} · {d.analyzed ? (d.analyzer === 'ai' ? 'AI 模型评估' : '本地规则评估') : '基线评分'} · 建议 {d.suggestions.length} 条{remaining ? `（${remaining} 条待采纳）` : d.suggestions.length ? '（已全部采纳）' : ''}
                     </span>
-                    <span className="eff-check-result-link">查看详情并采纳 →</span>
+                    <Button
+                      type="link"
+                      size="small"
+                      className="eff-check-result-link"
+                      onClick={(e) => { e.stopPropagation(); onOpenAgent(it.agent.id); }}
+                    >
+                      查看详情并采纳 →
+                    </Button>
                   </div>
                   {d.suggestions.length > 0 && (
                     <div className="eff-check-result-sugg">💡 {d.suggestions[0].title}{d.suggestions.length > 1 ? ` 等 ${d.suggestions.length} 条` : ''}</div>
@@ -733,7 +928,7 @@ function CheckupDrawer({ items, running, onClose, onOpenAgent }: {
                   <span>{it.agent.role}</span>
                 </div>
                 <span className="eff-check-item-state">
-                  {it.status === 'running' ? (<><span className="eff-spinner" /> 体检中…</>) : isErr ? '体检失败' : '等待体检'}
+                  {it.status === 'running' ? <LogoLoading inline size="xs" text="体检中…" /> : isErr ? <Tag color="error">体检失败</Tag> : <Tag>等待体检</Tag>}
                 </span>
                 {isErr && it.error && <div className="eff-check-item-err">{it.error}</div>}
               </div>

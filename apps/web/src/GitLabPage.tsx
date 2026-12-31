@@ -1,5 +1,12 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { Agent, Task } from '@sbot/shared';
+import {
+  Alert, Avatar, Badge, Button, Card, Descriptions, Empty, Flex, Form, Input, List, Modal, Segmented, Select, Space, Tabs, Tag, Typography,
+} from 'antd';
+import {
+  AppstoreOutlined, BellOutlined, CheckCircleOutlined, CheckOutlined, CloudDownloadOutlined, CopyOutlined, FolderOpenOutlined, LinkOutlined, PlusOutlined, ReloadOutlined, RobotOutlined, SearchOutlined, SyncOutlined, WarningOutlined,
+} from '@ant-design/icons';
+import AntdThemeProvider from './AntdThemeProvider';
 import {
   bindGitlabRepo, createGitlabMessageTask, createNoticeTask, fetchAgents, fetchCloudTerminals, fetchGitStatus, fetchGitlabBranches, fetchGitlabCommits, fetchGitlabLink, fetchGitlabLinks,
   fetchGitlabMr, fetchGitlabMrs, fetchMessageCenter, fetchMessageStatus, fetchTasks, linkTaskMr, parseSharedAgentNotice, parseSharedPluginNotice, postGitlabMrStatus,
@@ -14,19 +21,7 @@ type MsgSourceFilter = 'all' | MessageSource;
 const timeText = (ts: number) => new Date(ts).toLocaleString('zh-CN', { hour12: false }).slice(5, 16);
 const fullTimeText = (ts: number) => (ts ? new Date(ts).toLocaleString('zh-CN', { hour12: false }) : '');
 
-export function GitLabPage({
-  onToast,
-  conversation,
-  conversations = [],
-  workspaceDir = '',
-  onPickCodeDir,
-  onTaskCreated,
-  tick = 0,
-  onUnread,
-  onOpenConversation,
-  onOpenCodeLocation,
-  onOpenPlugins,
-}: {
+interface GitLabPageProps {
   onToast: (msg: string) => void;
   conversation: { id: string; title: string } | null;
   /** 所有会话（用来显示仓库绑定在哪个会话） */
@@ -44,7 +39,29 @@ export function GitLabPage({
   onOpenCodeLocation?: (r: { conversationId: string | null; file: string; line: number; projectPath?: string }) => void;
   /** 从插件发布公告跳转到左侧「插件」面板 */
   onOpenPlugins?: () => void;
-}) {
+}
+
+export function GitLabPage(props: GitLabPageProps) {
+  return (
+    <AntdThemeProvider>
+      <GitLabPageContent {...props} />
+    </AntdThemeProvider>
+  );
+}
+
+function GitLabPageContent({
+  onToast,
+  conversation,
+  conversations = [],
+  workspaceDir = '',
+  onPickCodeDir,
+  onTaskCreated,
+  tick = 0,
+  onUnread,
+  onOpenConversation,
+  onOpenCodeLocation,
+  onOpenPlugins,
+}: GitLabPageProps) {
   const [tab, setTab] = useState<Tab>('notify');
   const [status, setStatus] = useState<MessageCenterStatus | null>(null);
   const [messages, setMessages] = useState<UnifiedMessage[]>([]);
@@ -525,585 +542,797 @@ export function GitLabPage({
     }
   }
 
+  const markAllRead = () => {
+    void readMessages({ all: true }).then(() => {
+      setMessages((p) => p.map((m) => ({ ...m, unread: false })));
+      unreadRef.current?.(0);
+      void fetchMessageStatus().then(setStatus).catch(() => { /* ignore */ });
+    });
+  };
+
+  const openMrFromMessage = (m: UnifiedMessage) => {
+    setTab('mr');
+    const meta = (m.meta ?? {}) as Record<string, unknown>;
+    const found = link && link.projectId === m.projectId ? mrs.find((x) => x.iid === m.mrIid) : null;
+    if (found) void openMr(found);
+    else void openMr({
+      iid: m.mrIid!,
+      title: m.title,
+      state: 'opened',
+      author: '',
+      sourceBranch: String(meta.sourceBranch ?? ''),
+      targetBranch: String(meta.targetBranch ?? ''),
+      webUrl: m.url,
+      updatedAt: '',
+      sha: String(meta.sha ?? ''),
+      draft: false,
+    }, m.projectId);
+  };
+
+  const runProjectSearch = () => {
+    void searchGitlabProjects(search).then(setProjects).catch((e) => onToast(String((e as Error).message ?? e)));
+  };
+
+  const emptyDescription = messages.length === 0
+    ? '还没有消息。绑定 GitLab 仓库后同步 MR，或等待技术组件中心发布公告。'
+    : msgSource === 'center-notice'
+      ? '中心公告暂时为空，可点右上角「立即刷新」。'
+      : '当前来源没有消息。';
+
   return (
-    <div className="page gl-page">
+    <div className="page gl-page gl-ui-page">
       <div className="gl-head">
-        <div>
-          <h2>消息中心</h2>
-          <p>
+        <div className="gl-head-main">
+          <Typography.Title level={4} className="gl-title">消息中心</Typography.Title>
+          <Typography.Text type="secondary" className="gl-sub">
             GitLab：{status ? (status.gitlab.configured ? (status.gitlab.baseUrl || '已配置') : '未配置') : '…'}
             {' · '}中心公告：{status?.center.url || '…'}
             {status?.center.lastSyncAt ? ` · 上次公告同步 ${fullTimeText(status.center.lastSyncAt)}` : ' · 公告尚未同步'}
             {conversation ? ` · 当前会话：${conversation.title}` : ''}
-          </p>
-          {status?.center.lastError ? (
-            <p className="gl-sync-warn">⚠ 公告同步失败：{status.center.lastError}（已保留本地缓存，可稍后点「立即刷新」重试）</p>
-          ) : null}
+          </Typography.Text>
         </div>
-        <div className="gl-actions">
-          <button className="btn" disabled={busy === 'sync'} onClick={() => void doSync()}>{busy === 'sync' ? '刷新中…' : '立即刷新'}</button>
-          <button
-            className="btn"
-            onClick={() => {
-              void readMessages({ all: true }).then(() => {
-                setMessages((p) => p.map((m) => ({ ...m, unread: false })));
-                unreadRef.current?.(0);
-                void fetchMessageStatus().then(setStatus).catch(() => { /* ignore */ });
-              });
-            }}
-          >
-            全部已读
-          </button>
-        </div>
+        <Space className="gl-actions" wrap>
+          <Button icon={<ReloadOutlined />} loading={busy === 'sync'} onClick={() => void doSync()}>
+            {busy === 'sync' ? '刷新中…' : '立即刷新'}
+          </Button>
+          <Button icon={<CheckOutlined />} onClick={markAllRead}>全部已读</Button>
+        </Space>
       </div>
+      {status?.center.lastError ? (
+        <Alert
+          type="warning"
+          showIcon
+          className="gl-sync-warn"
+          title={`公告同步失败：${status.center.lastError}（已保留本地缓存，可稍后点「立即刷新」重试）`}
+        />
+      ) : null}
 
-      <div className="gl-tabs">
-        <button className={tab === 'notify' ? 'on' : ''} onClick={() => setTab('notify')}>消息 {unread ? <b>{unread}</b> : null}</button>
-        <button className={tab === 'repo' ? 'on' : ''} onClick={() => setTab('repo')}>GitLab 仓库</button>
-        <button className={tab === 'commits' ? 'on' : ''} onClick={() => setTab('commits')}>分支与提交</button>
-        <button className={tab === 'mr' ? 'on' : ''} onClick={() => setTab('mr')}>MR</button>
-      </div>
+      <Tabs
+        className="gl-tabs-ant"
+        activeKey={tab}
+        onChange={(k) => setTab(k as Tab)}
+        items={[
+          {
+            key: 'notify',
+            label: (
+              <span className="gl-tab-label">
+                <BellOutlined />
+                消息
+                {unread ? <Badge count={unread} size="small" overflowCount={99} /> : null}
+              </span>
+            ),
+            children: (
+              <div className="gl-pane gl-notify-pane">
+                <Segmented
+                  className="gl-source-filter"
+                  value={msgSource}
+                  onChange={(v) => setMsgSource(v as MsgSourceFilter)}
+                  options={[
+                    { value: 'all', label: `全部 ${sourceCounts.all}` },
+                    { value: 'gitlab', label: `GitLab ${sourceCounts.gitlab}` },
+                    { value: 'center-notice', label: `中心公告 ${sourceCounts['center-notice']}` },
+                  ]}
+                />
+                <div className="gl-split">
+                  <Card className="gl-list-card" variant="borderless">
+                    <List
+                      className="gl-msg-list"
+                      dataSource={visibleMessages}
+                      split={false}
+                      locale={{
+                        emptyText: (
+                          <div className="gl-empty-wrap gl-empty-inline">
+                            <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={emptyDescription} />
+                          </div>
+                        ),
+                      }}
+                      renderItem={(m) => {
+                        const shared = m.source === 'center-notice' ? parseSharedAgentNotice(m.body) : null;
+                        const sharedPlugin = m.source === 'center-notice' && !shared ? parseSharedPluginNotice(m.body) : null;
+                        const selected = activeMsg === m.id;
+                        return (
+                          <List.Item key={m.id} className="gl-list-item">
+                            <Button
+                              type="text"
+                              className={`gl-msg-item${m.unread ? ' unread' : ''}${selected ? ' active' : ''}`}
+                              onClick={() => void openMsg(m)}
+                            >
+                              <span className="gl-msg-kind">{messageKindTag(m)}</span>
+                              <span className="gl-msg-main">
+                                <span className="gl-msg-title">
+                                  {m.source === 'gitlab' && m.kind === 'ai-review' && (
+                                    <Tag
+                                      color={m.result === 'BLOCK' ? 'error' : m.result === 'PASS' ? 'success' : 'default'}
+                                      className="gl-result-tag"
+                                    >
+                                      {m.result === 'BLOCK' ? 'BLOCK' : m.result === 'PASS' ? 'PASS' : '报告'}
+                                    </Tag>
+                                  )}
+                                  {m.title}
+                                </span>
+                                {m.source === 'center-notice' && m.summary ? (
+                                  <span className="gl-msg-summary">{m.summary}</span>
+                                ) : null}
+                                <span className="gl-msg-meta">
+                                  {timeText(m.createdAt)}
+                                  {m.source === 'center-notice'
+                                    ? ` · ${shared?.actor || shared?.sharer || sharedPlugin?.sharer || m.author || '技术组件中心'}`
+                                    : (m.projectName ? ` · ${m.projectName}` : '')}
+                                </span>
+                              </span>
+                              {m.unread && <Badge dot color="#4d9bff" className="gl-unread-dot" />}
+                            </Button>
+                          </List.Item>
+                        );
+                      }}
+                    />
+                  </Card>
 
-      {tab === 'notify' && (
-        <>
-          <div className="gl-source-filter">
-            <button className={msgSource === 'all' ? 'on' : ''} onClick={() => setMsgSource('all')}>全部 <span>{sourceCounts.all}</span></button>
-            <button className={msgSource === 'gitlab' ? 'on' : ''} onClick={() => setMsgSource('gitlab')}>GitLab <span>{sourceCounts.gitlab}</span></button>
-            <button className={msgSource === 'center-notice' ? 'on' : ''} onClick={() => setMsgSource('center-notice')}>中心公告 <span>{sourceCounts['center-notice']}</span></button>
-          </div>
-          <div className="gl-split">
-          <div className="gl-list">
-            {visibleMessages.length === 0 && (
-              <div className="mt-empty">
-                {messages.length === 0
-                  ? '还没有消息。绑定 GitLab 仓库后同步 MR，或等待技术组件中心发布公告。'
-                  : msgSource === 'center-notice'
-                    ? '中心公告暂时为空，可点右上角「立即刷新」。'
-                    : '当前来源没有消息。'}
-              </div>
-            )}
-            {visibleMessages.map((m) => {
-              const shared = m.source === 'center-notice' ? parseSharedAgentNotice(m.body) : null;
-              const sharedPlugin = m.source === 'center-notice' && !shared ? parseSharedPluginNotice(m.body) : null;
-              return (
-              <button key={m.id} className={`gl-item ${m.unread ? 'unread' : ''} ${activeMsg === m.id ? 'on' : ''}`} onClick={() => void openMsg(m)}>
-                {m.source === 'center-notice' ? (
-                  <span className={`gl-kind notice${m.pinned ? ' pinned' : ''}${(shared || sharedPlugin) ? ' shared' : ''}`}>{m.pinned ? '置顶' : shared ? (shared.event === 'version' ? '版本' : '智能体') : sharedPlugin ? (sharedPlugin.event === 'update' ? '插件更新' : '插件') : '公告'}</span>
-                ) : (
-                  <span className={`gl-kind ${m.kind}`}>{m.kind === 'review' || m.kind === 'ai-review' ? '评审' : m.kind === 'test' ? '测试' : 'MR'}</span>
-                )}
-                <span className="gl-item-main">
-                  <span className="t">
-                    {m.source === 'gitlab' && m.kind === 'ai-review' && (
-                      <span className={`gl-result ${String(m.result || '').toLowerCase()}`}>
-                        {m.result === 'BLOCK' ? 'BLOCK' : m.result === 'PASS' ? 'PASS' : '报告'}
-                      </span>
-                    )}
-                    {m.title}
-                  </span>
-                  {m.source === 'center-notice' && m.summary ? <span className="s gl-item-summary">{m.summary}</span> : null}
-                  <span className="s">
-                    {timeText(m.createdAt)}
-                    {m.source === 'center-notice'
-                      ? ` · ${shared?.actor || shared?.sharer || sharedPlugin?.sharer || m.author || '技术组件中心'}`
-                      : (m.projectName ? ` · ${m.projectName}` : '')}
-                  </span>
-                </span>
-                {m.unread && <i className="dot" />}
-              </button>
-              );
-            })}
-          </div>
-          <div className="gl-detail">
-            {!active ? (
-              <div className="mt-empty">选一条消息查看详情</div>
-            ) : (
-              <>
-                <div className="gl-detail-head">
-                  <h3>
-                    {active.source === 'center-notice' && active.pinned ? <span className="gl-pin">置顶</span> : null}
-                    {active.title}
-                  </h3>
-                  <div className="gl-detail-actions">
-                    {active.source === 'gitlab' && active.mrIid && active.projectId && (
-                      <button
-                        className="btn"
-                        onClick={() => {
-                          setTab('mr');
-                          const found = link && link.projectId === active.projectId ? mrs.find((m) => m.iid === active.mrIid) : null;
-                          if (found) void openMr(found);
-                          else void openMr({
-                            iid: active.mrIid!,
-                            title: active.title,
-                            state: 'opened',
-                            author: '',
-                            sourceBranch: String((active.meta as Record<string, unknown> | undefined)?.sourceBranch ?? ''),
-                            targetBranch: String((active.meta as Record<string, unknown> | undefined)?.targetBranch ?? ''),
-                            webUrl: active.url,
-                            updatedAt: '',
-                            sha: String((active.meta as Record<string, unknown> | undefined)?.sha ?? ''),
-                            draft: false,
-                          }, active.projectId);
-                        }}
-                      >
-                        查看 MR 变更
-                      </button>
-                    )}
-                    {active.source === 'gitlab' && active.url ? (
-                      <a className="btn" href={active.url} target="_blank" rel="noreferrer">打开 GitLab</a>
-                    ) : null}
-                  </div>
-                </div>
-                {active.source === 'center-notice' ? (
-                  activeSharedPlugin ? (
-                    <>
-                      <div className="gl-notice-meta">
-                        <span>来源：技术组件中心</span>
-                        <span>{activeSharedPlugin.event === 'update' ? '更新人' : '发布人'}：{activeSharedPlugin.sharer || activeSharedPlugin.author || active.author || '—'}</span>
-                        <span>发布时间：{fullTimeText(activeSharedPlugin.publishedAt || active.createdAt)}</span>
-                        <span>浏览 {Number(active.meta?.viewNums ?? 0)}</span>
-                        <span>点赞 {Number(active.meta?.batterNums ?? 0)}</span>
+                  <Card className="gl-detail-card" variant="borderless">
+                    {!active ? (
+                      <div className="gl-empty-wrap">
+                        <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="选一条消息查看详情" />
                       </div>
-                      <div className="gl-notice-actions">
-                        {onOpenPlugins && (
-                          <button className="btn primary" onClick={() => onOpenPlugins()}>打开插件面板加载</button>
-                        )}
-                        <button
-                          className="btn"
-                          onClick={() => void copyBody([
-                            `【${activeSharedPlugin.event === 'update' ? '插件更新' : '插件发布'}】${activeSharedPlugin.sharer || activeSharedPlugin.author || 'S-BOT 用户'} ${activeSharedPlugin.event === 'update' ? '更新了' : '发布了'}插件「${activeSharedPlugin.name}」v${activeSharedPlugin.version}`,
-                            `插件 ID：${activeSharedPlugin.pluginId}`,
-                            `作者：${activeSharedPlugin.author || '—'}`,
-                            `简介：${activeSharedPlugin.description || '无'}`,
-                            `包含能力：${(activeSharedPlugin.features ?? []).join('、') || '无'}`,
-                            `配置方式：${activeSharedPlugin.configGuide || '—'}`,
-                          ].join('\n'))}
-                        >
-                          复制详情
-                        </button>
-                      </div>
-                      <SharedPluginCard payload={activeSharedPlugin} />
-                    </>
-                  ) : activeSharedAgent ? (
-                    <>
-                      <div className="gl-notice-meta">
-                        <span>来源：技术组件中心</span>
-                        <span>{activeSharedAgent.event === 'version' ? '更新人' : '分享人'}：{activeSharedAgent.actor || activeSharedAgent.sharer || active.author || '—'}</span>
-                        <span>发布时间：{fullTimeText(active.createdAt)}</span>
-                        <span>浏览 {Number(active.meta?.viewNums ?? 0)}</span>
-                        <span>点赞 {Number(active.meta?.batterNums ?? 0)}</span>
-                        {active.meta?.taskId ? <span className="ok">已生成任务</span> : null}
-                      </div>
-                      <div className="gl-notice-actions">
-                        <button className="btn primary" disabled={syncingShared} onClick={() => void syncSharedAgent(activeSharedAgent)}>
-                          {syncingShared ? '同步中…' : '同步到本地'}
-                        </button>
-                        <button className="btn" onClick={() => openNoticeDialog(active, 'interpret')}>让智能体解读</button>
-                        <button className="btn" onClick={() => openNoticeDialog(active, 'task')}>生成任务</button>
-                        <button className="btn" onClick={() => void copyBody(sharedAgentCopyText(activeSharedAgent))}>复制详情</button>
-                        {active.meta?.taskId && active.meta?.taskConversationId && onOpenConversation ? (
-                          <button className="btn" onClick={() => onOpenConversation(String(active.meta?.taskConversationId))}>打开任务会话</button>
-                        ) : null}
-                      </div>
-                      <SharedAgentCard payload={activeSharedAgent} />
-                    </>
-                  ) : (
-                    <>
-                      <div className="gl-notice-meta">
-                        <span>来源：技术组件中心</span>
-                        {active.author ? <span>发布人：{active.author}</span> : null}
-                        <span>发布时间：{fullTimeText(active.createdAt)}</span>
-                        <span>浏览 {Number(active.meta?.viewNums ?? 0)}</span>
-                        <span>点赞 {Number(active.meta?.batterNums ?? 0)}</span>
-                        {active.meta?.taskId ? <span className="ok">已生成任务</span> : null}
-                      </div>
-                      <div className="gl-notice-actions">
-                        <button className="btn primary" onClick={() => openNoticeDialog(active, 'interpret')}>让智能体解读</button>
-                        <button className="btn" onClick={() => openNoticeDialog(active, 'task')}>生成任务</button>
-                        <button className="btn" onClick={() => void copyBody(active.body || active.title)}>复制正文</button>
-                        {active.meta?.taskId && active.meta?.taskConversationId && onOpenConversation ? (
-                          <button className="btn" onClick={() => onOpenConversation(String(active.meta?.taskConversationId))}>打开任务会话</button>
-                        ) : null}
-                      </div>
-                      <div className="gl-markdown gl-notice-body">
-                        <Markdown text={stripSharedAgentMarker(active.body) || '（公告没有正文）'} />
-                      </div>
-                    </>
-                  )
-                ) : active.kind === 'ai-review' ? (
-                <>
-                  <div className="gl-review-meta">
-                    <span className={`gl-result ${String(active.result || '').toLowerCase()}`}>
-                      {active.result === 'BLOCK' ? 'BLOCK · 需修改' : active.result === 'PASS' ? 'PASS · 可通过' : '审查报告'}
-                    </span>
-                    <span>来源：{String((active.meta as Record<string, unknown> | undefined)?.source === 'gitlab-ci' ? 'GitLab CI' : 'S-BOT')}</span>
-                    {active.meta?.sourceBranch ? <span>{String(active.meta.sourceBranch)} → {String(active.meta.targetBranch ?? '')}</span> : null}
-                    {active.meta?.noteUpdatedAt ? <span>更新于 {String(active.meta.noteUpdatedAt).slice(0, 16).replace('T', ' ')}</span> : null}
-                    {active.meta?.taskId ? <span className="ok">已生成任务</span> : null}
-                  </div>
-                  <div className="gl-markdown"><Markdown text={active.body || '（没有正文）'} onFileRef={(f, l) => openFileRef(f, l, active.projectId)} /></div>
-                  <div className="gl-review-actions">
-                    {active.meta?.taskId ? (
-                      <button
-                        className="btn"
-                        onClick={() => {
-                          const convId = String((active.meta as Record<string, unknown>).taskConversationId ?? '');
-                          if (convId && onOpenConversation) onOpenConversation(convId);
-                        }}
-                      >
-                        打开任务会话
-                      </button>
                     ) : (
-                      <button className="btn primary" onClick={() => openTaskDialog(active)}>生成任务</button>
+                      <>
+                        <Flex className="gl-detail-head" justify="space-between" align="flex-start" gap={12} wrap>
+                          <Typography.Title level={5} className="gl-detail-title">
+                            {active.source === 'center-notice' && active.pinned ? <Tag color="error" className="gl-kind-tag">置顶</Tag> : null}
+                            <span>{active.title}</span>
+                          </Typography.Title>
+                          <Space size={8} wrap className="gl-detail-actions">
+                            {active.source === 'gitlab' && active.mrIid && active.projectId && (
+                              <Button size="small" onClick={() => openMrFromMessage(active)}>查看 MR 变更</Button>
+                            )}
+                            {active.source === 'gitlab' && active.url ? (
+                              <Button size="small" icon={<LinkOutlined />} href={active.url} target="_blank" rel="noreferrer">打开 GitLab</Button>
+                            ) : null}
+                          </Space>
+                        </Flex>
+
+                        {active.source === 'center-notice' ? (
+                          activeSharedPlugin ? (
+                            <>
+                              <Flex className="gl-meta-row" gap={12} wrap align="center">
+                                <Typography.Text type="secondary">来源：技术组件中心</Typography.Text>
+                                <Typography.Text type="secondary">{activeSharedPlugin.event === 'update' ? '更新人' : '发布人'}：{activeSharedPlugin.sharer || activeSharedPlugin.author || active.author || '—'}</Typography.Text>
+                                <Typography.Text type="secondary">发布时间：{fullTimeText(activeSharedPlugin.publishedAt || active.createdAt)}</Typography.Text>
+                                <Typography.Text type="secondary">浏览 {Number(active.meta?.viewNums ?? 0)}</Typography.Text>
+                                <Typography.Text type="secondary">点赞 {Number(active.meta?.batterNums ?? 0)}</Typography.Text>
+                              </Flex>
+                              <Space wrap className="gl-action-row">
+                                {onOpenPlugins && (
+                                  <Button type="primary" icon={<AppstoreOutlined />} onClick={() => onOpenPlugins()}>打开插件面板加载</Button>
+                                )}
+                                <Button
+                                  icon={<CopyOutlined />}
+                                  onClick={() => void copyBody([
+                                    `【${activeSharedPlugin.event === 'update' ? '插件更新' : '插件发布'}】${activeSharedPlugin.sharer || activeSharedPlugin.author || 'S-BOT 用户'} ${activeSharedPlugin.event === 'update' ? '更新了' : '发布了'}插件「${activeSharedPlugin.name}」v${activeSharedPlugin.version}`,
+                                    `插件 ID：${activeSharedPlugin.pluginId}`,
+                                    `作者：${activeSharedPlugin.author || '—'}`,
+                                    `简介：${activeSharedPlugin.description || '无'}`,
+                                    `包含能力：${(activeSharedPlugin.features ?? []).join('、') || '无'}`,
+                                    `配置方式：${activeSharedPlugin.configGuide || '—'}`,
+                                  ].join('\n'))}
+                                >
+                                  复制详情
+                                </Button>
+                              </Space>
+                              <SharedPluginCard payload={activeSharedPlugin} />
+                            </>
+                          ) : activeSharedAgent ? (
+                            <>
+                              <Flex className="gl-meta-row" gap={12} wrap align="center">
+                                <Typography.Text type="secondary">来源：技术组件中心</Typography.Text>
+                                <Typography.Text type="secondary">{activeSharedAgent.event === 'version' ? '更新人' : '分享人'}：{activeSharedAgent.actor || activeSharedAgent.sharer || active.author || '—'}</Typography.Text>
+                                <Typography.Text type="secondary">发布时间：{fullTimeText(active.createdAt)}</Typography.Text>
+                                <Typography.Text type="secondary">浏览 {Number(active.meta?.viewNums ?? 0)}</Typography.Text>
+                                <Typography.Text type="secondary">点赞 {Number(active.meta?.batterNums ?? 0)}</Typography.Text>
+                                {active.meta?.taskId ? <Tag color="success" className="gl-done-tag">已生成任务</Tag> : null}
+                              </Flex>
+                              <Space wrap className="gl-action-row">
+                                <Button
+                                  type="primary"
+                                  icon={<CloudDownloadOutlined />}
+                                  loading={syncingShared}
+                                  onClick={() => void syncSharedAgent(activeSharedAgent)}
+                                >
+                                  {syncingShared ? '同步中…' : '同步到本地'}
+                                </Button>
+                                <Button icon={<RobotOutlined />} onClick={() => openNoticeDialog(active, 'interpret')}>让智能体解读</Button>
+                                <Button icon={<PlusOutlined />} onClick={() => openNoticeDialog(active, 'task')}>生成任务</Button>
+                                <Button icon={<CopyOutlined />} onClick={() => void copyBody(sharedAgentCopyText(activeSharedAgent))}>复制详情</Button>
+                                {active.meta?.taskId && active.meta?.taskConversationId && onOpenConversation ? (
+                                  <Button onClick={() => onOpenConversation(String(active.meta?.taskConversationId))}>打开任务会话</Button>
+                                ) : null}
+                              </Space>
+                              <SharedAgentCard payload={activeSharedAgent} />
+                            </>
+                          ) : (
+                            <>
+                              <Flex className="gl-meta-row" gap={12} wrap align="center">
+                                <Typography.Text type="secondary">来源：技术组件中心</Typography.Text>
+                                {active.author ? <Typography.Text type="secondary">发布人：{active.author}</Typography.Text> : null}
+                                <Typography.Text type="secondary">发布时间：{fullTimeText(active.createdAt)}</Typography.Text>
+                                <Typography.Text type="secondary">浏览 {Number(active.meta?.viewNums ?? 0)}</Typography.Text>
+                                <Typography.Text type="secondary">点赞 {Number(active.meta?.batterNums ?? 0)}</Typography.Text>
+                                {active.meta?.taskId ? <Tag color="success" className="gl-done-tag">已生成任务</Tag> : null}
+                              </Flex>
+                              <Space wrap className="gl-action-row">
+                                <Button type="primary" icon={<RobotOutlined />} onClick={() => openNoticeDialog(active, 'interpret')}>让智能体解读</Button>
+                                <Button icon={<PlusOutlined />} onClick={() => openNoticeDialog(active, 'task')}>生成任务</Button>
+                                <Button icon={<CopyOutlined />} onClick={() => void copyBody(active.body || active.title)}>复制正文</Button>
+                                {active.meta?.taskId && active.meta?.taskConversationId && onOpenConversation ? (
+                                  <Button onClick={() => onOpenConversation(String(active.meta?.taskConversationId))}>打开任务会话</Button>
+                                ) : null}
+                              </Space>
+                              <div className="gl-markdown gl-notice-body">
+                                <Markdown text={stripSharedAgentMarker(active.body) || '（公告没有正文）'} />
+                              </div>
+                            </>
+                          )
+                        ) : active.kind === 'ai-review' ? (
+                          <>
+                            <Flex className="gl-meta-row" gap={10} wrap align="center">
+                              <Tag
+                                color={active.result === 'BLOCK' ? 'error' : active.result === 'PASS' ? 'success' : 'default'}
+                                className="gl-result-tag"
+                              >
+                                {active.result === 'BLOCK' ? 'BLOCK · 需修改' : active.result === 'PASS' ? 'PASS · 可通过' : '审查报告'}
+                              </Tag>
+                              <Typography.Text type="secondary">来源：{String((active.meta as Record<string, unknown> | undefined)?.source === 'gitlab-ci' ? 'GitLab CI' : 'S-BOT')}</Typography.Text>
+                              {active.meta?.sourceBranch ? <Typography.Text type="secondary">{String(active.meta.sourceBranch)} → {String(active.meta.targetBranch ?? '')}</Typography.Text> : null}
+                              {active.meta?.noteUpdatedAt ? <Typography.Text type="secondary">更新于 {String(active.meta.noteUpdatedAt).slice(0, 16).replace('T', ' ')}</Typography.Text> : null}
+                              {active.meta?.taskId ? <Tag color="success" className="gl-done-tag">已生成任务</Tag> : null}
+                            </Flex>
+                            <div className="gl-markdown">
+                              <Markdown text={active.body || '（没有正文）'} onFileRef={(f, l) => openFileRef(f, l, active.projectId)} />
+                            </div>
+                            <Space wrap className="gl-action-row gl-action-row-end">
+                              {active.meta?.taskId ? (
+                                <Button
+                                  onClick={() => {
+                                    const convId = String((active.meta as Record<string, unknown>).taskConversationId ?? '');
+                                    if (convId && onOpenConversation) onOpenConversation(convId);
+                                  }}
+                                >
+                                  打开任务会话
+                                </Button>
+                              ) : (
+                                <Button type="primary" icon={<PlusOutlined />} onClick={() => openTaskDialog(active)}>生成任务</Button>
+                              )}
+                              {active.mrIid && active.projectId && (
+                                <Button onClick={() => openMrFromMessage(active)}>查看 MR 变更</Button>
+                              )}
+                              <Button icon={<LinkOutlined />} href={active.url} target="_blank" rel="noreferrer">打开 GitLab</Button>
+                            </Space>
+                          </>
+                        ) : (
+                          <div className="gl-markdown">
+                            <Markdown text={active.body || '（没有正文）'} onFileRef={(f, l) => openFileRef(f, l, active.projectId)} />
+                          </div>
+                        )}
+                      </>
                     )}
-                    {active.mrIid && active.projectId && (
-                      <button
-                        className="btn"
-                        onClick={() => {
-                          setTab('mr');
-                          const found = link && link.projectId === active.projectId ? mrs.find((m) => m.iid === active.mrIid) : null;
-                          if (found) void openMr(found);
-                          else void openMr({
-                            iid: active.mrIid!,
-                            title: active.title,
-                            state: 'opened',
-                            author: '',
-                            sourceBranch: String((active.meta as Record<string, unknown> | undefined)?.sourceBranch ?? ''),
-                            targetBranch: String((active.meta as Record<string, unknown> | undefined)?.targetBranch ?? ''),
-                            webUrl: active.url,
-                            updatedAt: '',
-                            sha: String((active.meta as Record<string, unknown> | undefined)?.sha ?? ''),
-                            draft: false,
-                          }, active.projectId);
+                  </Card>
+                </div>
+              </div>
+            ),
+          },
+          {
+            key: 'repo',
+            label: 'GitLab 仓库',
+            children: status && !status.gitlab.configured ? (
+              <GitlabNotConfigured />
+            ) : status?.gitlab.configured ? (
+              <div className="gl-pane gl-repo-pane">
+                {link && (
+                  <Card size="small" className="gl-repo-bound">
+                    <Flex align="center" gap={12} wrap>
+                      <Flex align="center" gap={8} className="gl-repo-bound-main" wrap>
+                        <LinkOutlined />
+                        <Typography.Text strong>{link.projectPath}</Typography.Text>
+                        <Tag className="gl-soft-tag">分支 {link.branch || '默认'}</Tag>
+                      </Flex>
+                      <Typography.Text type="secondary" className="gl-repo-session">绑定在「{conversation?.title ?? '当前会话'}」</Typography.Text>
+                      <Button
+                        size="small"
+                        danger
+                        onClick={async () => {
+                          if (!conversation) return;
+                          try {
+                            await unbindGitlabRepo(conversation.id);
+                            setLink(null);
+                            setMr(null);
+                            setMrProjectId('');
+                            setBranches([]);
+                            setCommits([]);
+                            setMrs([]);
+                            setViewProjectId('');
+                            setAllLinks((prev) => prev.filter((l) => l.conversationId !== conversation.id));
+                            onToast(`已解绑仓库 ${link.projectPath}`);
+                          } catch (e) {
+                            onToast(String((e as Error).message ?? e));
+                          }
                         }}
                       >
-                        查看 MR 变更
-                      </button>
-                    )}
-                    <a className="btn" href={active.url} target="_blank" rel="noreferrer">打开 GitLab</a>
-                  </div>
-                </>
-              ) : (
-                <div className="gl-markdown">
-                  <Markdown text={active.body || '（没有正文）'} onFileRef={(f, l) => openFileRef(f, l, active.projectId)} />
-                </div>
-              )}
-              </>
-            )}
-          </div>
-        </div>
-        </>
-      )}
-
-      {tab !== 'notify' && status && !status.gitlab.configured && (
-        <div className="gl-empty">
-          <h2>GitLab 还没有配置</h2>
-          <p>去「设置 → GitLab」填地址和 Access Token，然后回来绑定仓库。消息中心的中心公告仍可正常查看。</p>
-        </div>
-      )}
-
-      {tab === 'repo' && status?.gitlab.configured && (
-        <div className="gl-repo">
-          {link && (
-            <div className="gl-link">
-              <b>{link.projectPath}</b>
-              <span>分支 {link.branch || '默认'}</span>
-              <span style={{ marginLeft: 'auto' }}>绑定在「{conversation?.title ?? '当前会话'}」</span>
-              <button
-                className="btn"
-                onClick={async () => {
-                  if (!conversation) return;
-                  try {
-                    await unbindGitlabRepo(conversation.id);
-                    setLink(null);
-                    setMr(null);
-                    setMrProjectId('');
-                    setBranches([]);
-                    setCommits([]);
-                    setMrs([]);
-                    setViewProjectId('');
-                    setAllLinks((prev) => prev.filter((l) => l.conversationId !== conversation.id));
-                    onToast(`已解绑仓库 ${link.projectPath}`);
-                  } catch (e) {
-                    onToast(String((e as Error).message ?? e));
-                  }
-                }}
-              >
-                解绑
-              </button>
-            </div>
-          )}
-          {conversation && (
-            <div className="gl-link" style={{ background: 'transparent', borderColor: 'var(--border-soft)' }}>
-              <div style={{ minWidth: 0, flex: 1 }}>
-                <b>本地代码目录</b>
-                <div className="sub" style={{ margin: '2px 0 0', wordBreak: 'break-all' }}>
-                  {workspaceDir ? workspaceDir : '当前会话还没绑定本地代码目录（绑定后审查报告的文件/行号可直接跳到本地代码）'}
-                </div>
-                {workspaceDir && link && localGitRemote !== undefined && (() => {
-                  if (!localGitRemote) {
-                    return (
-                      <div className="sub" style={{ margin: '2px 0 0', color: '#e8b45a' }}>
-                        ⚠ 本地目录未检测到 Git remote，无法自动确认是否对应 {link.projectPath}
-                      </div>
-                    );
-                  }
-                  const rp = parseGitRemotePath(localGitRemote);
-                  const match = rp.toLowerCase() === link.projectPath.toLowerCase();
-                  return (
-                    <div className="sub" style={{ margin: '2px 0 0', color: match ? '#3ddc97' : '#e8b45a' }}>
-                      {match
-                        ? `✓ 本地 remote 已匹配当前绑定仓库（${rp}）`
-                        : `⚠ 本地 remote（${rp || localGitRemote}）与当前绑定仓库 ${link.projectPath} 不一致`}
-                    </div>
-                  );
-                })()}
-              </div>
-              {onPickCodeDir && (
-                <button className="btn" style={{ marginLeft: 'auto', flex: '0 0 auto' }} onClick={onPickCodeDir}>
-                  {workspaceDir ? '换一个目录' : '选择本地目录'}
-                </button>
-              )}
-            </div>
-          )}
-          {allLinks.length > 0 && (
-            <div className="gl-projects">
-              <div className="sub" style={{ margin: '2px 0 2px' }}>所有已绑定仓库（{allLinks.length}）</div>
-              {allLinks.map((l) => (
-                <div key={l.conversationId} className={`gl-project ${l.projectId === viewProjectId ? 'on' : ''}`}>
-                  <div>
-                    <b>{l.projectPath}</b>
-                    <span>
-                      分支 {l.branch || '默认'} · 会话「{conversations.find((c) => c.id === l.conversationId)?.title ?? l.conversationId}」
-                    </span>
-                  </div>
-                  <div style={{ display: 'flex', gap: 6 }}>
-                    <button
-                      className="btn"
-                      onClick={() => {
-                        setViewProjectId(l.projectId);
-                        setMr(null);
-                        setReport('');
-                        setTab('mr');
-                      }}
-                    >
-                      查看 MR
-                    </button>
-                    <button
-                      className="btn"
-                      onClick={async () => {
-                        try {
-                          await unbindGitlabRepo(l.conversationId);
-                          setAllLinks((prev) => prev.filter((x) => x.conversationId !== l.conversationId));
-                          if (conversation?.id === l.conversationId) setLink(null);
-                          if (viewProjectId === l.projectId) {
-                            setViewProjectId('');
-                            setMr(null);
-                            setReport('');
+                        解绑
+                      </Button>
+                    </Flex>
+                  </Card>
+                )}
+                {conversation && (
+                  <Card size="small" className="gl-repo-local">
+                    <Flex align="center" gap={12} wrap>
+                      <div className="gl-repo-local-main">
+                        <Typography.Text strong>本地代码目录</Typography.Text>
+                        <Typography.Paragraph type="secondary" className="gl-repo-local-path">
+                          {workspaceDir ? workspaceDir : '当前会话还没绑定本地代码目录（绑定后审查报告的文件/行号可直接跳到本地代码）'}
+                        </Typography.Paragraph>
+                        {workspaceDir && link && localGitRemote !== undefined && (() => {
+                          if (!localGitRemote) {
+                            return (
+                              <Typography.Text type="warning" className="gl-repo-remote">
+                                <WarningOutlined /> 本地目录未检测到 Git remote，无法自动确认是否对应 {link.projectPath}
+                              </Typography.Text>
+                            );
                           }
-                          onToast(`已解绑 ${l.projectPath}`);
-                        } catch (e) {
-                          onToast(String((e as Error).message ?? e));
-                        }
-                      }}
-                    >
-                      解绑
-                    </button>
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-          <div className="gl-search">
-            <input className="input" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="搜索项目（留空列出最近项目）" />
-            <button
-              className="btn primary"
-              onClick={() => void searchGitlabProjects(search).then(setProjects).catch((e) => onToast(String(e.message ?? e)))}
-            >
-              搜索
-            </button>
-          </div>
-          <div className="gl-projects">
-            {projects.map((p) => (
-              <div key={p.id} className="gl-project">
-                <div>
-                  <b>{p.path}</b>
-                  <span>默认分支 {p.defaultBranch}</span>
-                </div>
-                <button className="btn" disabled={busy === `bind:${p.id}`} onClick={() => void bindProject(p)}>
-                  {busy === `bind:${p.id}` ? '绑定中…' : '绑定到当前会话'}
-                </button>
-              </div>
-            ))}
-            {projects.length === 0 && <div className="mt-empty">搜索后选择要绑定的项目</div>}
-          </div>
-        </div>
-      )}
-
-      {tab === 'commits' && status?.gitlab.configured && (
-        <div className="gl-commits">
-          {allLinks.length > 1 && (
-            <div className="gl-branch" style={{ marginBottom: 8 }}>
-              <select
-                className="input"
-                value={viewProjectId}
-                onChange={(e) => { setViewProjectId(e.target.value); setMr(null); setReport(''); }}
-              >
-                {allLinks.map((l) => <option key={l.conversationId} value={l.projectId}>{l.projectPath}</option>)}
-              </select>
-            </div>
-          )}
-          {!viewProject ? <div className="mt-empty">先绑定一个仓库</div> : (
-            <>
-              <div className="gl-branch">
-                <select className="input" value={branch} onChange={(e) => void pickBranch(e.target.value)}>
-                  {branches.map((b) => <option key={b.name} value={b.name}>{b.name}{b.default ? '（默认）' : ''}</option>)}
-                </select>
-                <span className="sub">共 {commits.length} 条最近提交</span>
-              </div>
-              <div className="gl-commit-list">
-                {commits.map((c) => (
-                  <a key={c.id} className="gl-commit" href={c.webUrl} target="_blank" rel="noreferrer">
-                    <code>{c.shortId}</code>
-                    <span className="t">{c.title}</span>
-                    <span className="s">{c.author} · {c.createdAt.slice(0, 10)}</span>
-                  </a>
-                ))}
-              </div>
-            </>
-          )}
-        </div>
-      )}
-
-      {tab === 'mr' && status?.gitlab.configured && (
-        <div className="gl-split">
-          <div className="gl-list">
-            {allLinks.length > 1 && (
-              <select
-                className="input"
-                style={{ marginBottom: 8 }}
-                value={viewProjectId}
-                onChange={(e) => { setViewProjectId(e.target.value); setMr(null); setReport(''); }}
-              >
-                {allLinks.map((l) => <option key={l.conversationId} value={l.projectId}>{l.projectPath}</option>)}
-              </select>
-            )}
-            {!viewProject && <div className="mt-empty">先绑定一个仓库</div>}
-            {mrs.map((m) => (
-              <button key={m.iid} className={`gl-item ${mr?.mr.iid === m.iid ? 'on' : ''}`} onClick={() => void openMr(m)}>
-                <span className="gl-kind">!{m.iid}</span>
-                <span className="gl-item-main">
-                  <span className="t">{m.title}</span>
-                  <span className="s">{m.author} · {m.sourceBranch} → {m.targetBranch}</span>
-                </span>
-              </button>
-            ))}
-            {viewProject && mrs.length === 0 && <div className="mt-empty">没有打开的 MR</div>}
-          </div>
-          <div className="gl-detail">
-            {!mr ? <div className="mt-empty">选一个 MR 查看变更</div> : (
-              <>
-                <div className="gl-detail-head">
-                  <h3>!{mr.mr.iid} {mr.mr.title}</h3>
-                  <a className="btn" href={mr.mr.webUrl} target="_blank" rel="noreferrer">打开 MR</a>
-                </div>
-                <div className="gl-mr-meta">{mr.mr.author} · {mr.mr.sourceBranch} → {mr.mr.targetBranch} · {mr.files.length} 个文件</div>
-                <div className="gl-files">
-                  {mr.files.slice(0, 12).map((f) => (
-                    <div key={f.newPath} className="gl-file">
-                      <code>{f.newPath}</code>
-                      <span>{f.newFile ? '新增' : f.deletedFile ? '删除' : '修改'}</span>
-                    </div>
-                  ))}
-                  {mr.files.length > 12 && <div className="sub">还有 {mr.files.length - 12} 个文件…</div>}
-                </div>
-                <div className="gl-review-actions">
-                  <button className="btn primary" disabled={busy === 'review'} onClick={() => void runReview()}>
-                    {busy === 'review' ? '审查中…' : '自动审查并回写'}
-                  </button>
-                  <button className="btn" disabled={busy === 'status:success'} onClick={() => void sendStatus('success')}>回写测试通过</button>
-                  <button className="btn" disabled={busy === 'status:failed'} onClick={() => void sendStatus('failed')}>回写测试失败</button>
-                  <select className="input" defaultValue="" onChange={(e) => { if (e.target.value) void associateTask(e.target.value); }}>
-                    <option value="">关联任务…</option>
-                    {tasks.filter((t) => t.status !== 'done').map((t) => <option key={t.id} value={t.id}>{t.title}</option>)}
-                  </select>
-                </div>
-                {report && (
-                  <div className="gl-report">
-                    <div className="gl-report-head">审查报告 <span>{reportMeta}</span></div>
-                    <div className="gl-markdown gl-review-md"><Markdown text={report} onFileRef={(f, l) => openFileRef(f, l, mrProjectId || link?.projectId)} /></div>
+                          const rp = parseGitRemotePath(localGitRemote);
+                          const match = rp.toLowerCase() === link.projectPath.toLowerCase();
+                          return (
+                            <Typography.Text type={match ? 'success' : 'warning'} className="gl-repo-remote">
+                              {match ? <CheckCircleOutlined /> : <WarningOutlined />}
+                              {match
+                                ? ` 本地 remote 已匹配当前绑定仓库（${rp}）`
+                                : ` 本地 remote（${rp || localGitRemote}）与当前绑定仓库 ${link.projectPath} 不一致`}
+                            </Typography.Text>
+                          );
+                        })()}
+                      </div>
+                      {onPickCodeDir && (
+                        <Button icon={<FolderOpenOutlined />} onClick={onPickCodeDir}>
+                          {workspaceDir ? '换一个目录' : '选择本地目录'}
+                        </Button>
+                      )}
+                    </Flex>
+                  </Card>
+                )}
+                {allLinks.length > 0 && (
+                  <div className="gl-section">
+                    <Typography.Text type="secondary" className="gl-section-title">所有已绑定仓库（{allLinks.length}）</Typography.Text>
+                    <List
+                      className="gl-bound-list"
+                      dataSource={allLinks}
+                      renderItem={(l) => (
+                        <List.Item
+                          key={l.conversationId}
+                          className={`gl-bound-item${l.projectId === viewProjectId ? ' active' : ''}`}
+                          actions={[
+                            <Button
+                              key="mr"
+                              size="small"
+                              onClick={() => {
+                                setViewProjectId(l.projectId);
+                                setMr(null);
+                                setReport('');
+                                setTab('mr');
+                              }}
+                            >
+                              查看 MR
+                            </Button>,
+                            <Button
+                              key="unbind"
+                              size="small"
+                              onClick={async () => {
+                                try {
+                                  await unbindGitlabRepo(l.conversationId);
+                                  setAllLinks((prev) => prev.filter((x) => x.conversationId !== l.conversationId));
+                                  if (conversation?.id === l.conversationId) setLink(null);
+                                  if (viewProjectId === l.projectId) {
+                                    setViewProjectId('');
+                                    setMr(null);
+                                    setReport('');
+                                  }
+                                  onToast(`已解绑 ${l.projectPath}`);
+                                } catch (e) {
+                                  onToast(String((e as Error).message ?? e));
+                                }
+                              }}
+                            >
+                              解绑
+                            </Button>,
+                          ]}
+                        >
+                          <List.Item.Meta
+                            title={<Typography.Text strong>{l.projectPath}</Typography.Text>}
+                            description={`分支 ${l.branch || '默认'} · 会话「${conversations.find((c) => c.id === l.conversationId)?.title ?? l.conversationId}」`}
+                          />
+                        </List.Item>
+                      )}
+                    />
                   </div>
                 )}
-              </>
-            )}
-          </div>
-        </div>
-      )}
+                <Flex className="gl-search-row" gap={8} wrap>
+                  <Input
+                    value={search}
+                    onChange={(e) => setSearch(e.target.value)}
+                    placeholder="搜索项目（留空列出最近项目）"
+                    prefix={<SearchOutlined />}
+                    allowClear
+                    onPressEnter={runProjectSearch}
+                  />
+                  <Button type="primary" icon={<SearchOutlined />} onClick={runProjectSearch}>搜索</Button>
+                </Flex>
+                <div className="gl-project-list">
+                  {projects.map((p) => (
+                    <Card key={p.id} size="small" className="gl-project-card">
+                      <Flex align="center" justify="space-between" gap={12} wrap>
+                        <div className="gl-project-main">
+                          <Typography.Text strong>{p.path}</Typography.Text>
+                          <Typography.Text type="secondary" className="gl-project-sub">默认分支 {p.defaultBranch}</Typography.Text>
+                        </div>
+                        <Button
+                          type="primary"
+                          ghost
+                          loading={busy === `bind:${p.id}`}
+                          onClick={() => void bindProject(p)}
+                        >
+                          {busy === `bind:${p.id}` ? '绑定中…' : '绑定到当前会话'}
+                        </Button>
+                      </Flex>
+                    </Card>
+                  ))}
+                  {projects.length === 0 && (
+                    <div className="gl-empty-wrap gl-empty-inline">
+                      <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="搜索后选择要绑定的项目" />
+                    </div>
+                  )}
+                </div>
+              </div>
+            ) : null,
+          },
+          {
+            key: 'commits',
+            label: '分支与提交',
+            children: status && !status.gitlab.configured ? (
+              <GitlabNotConfigured />
+            ) : (
+              <div className="gl-pane gl-commits-pane">
+                {allLinks.length > 1 && (
+                  <Flex className="gl-commits-toolbar" gap={10} wrap align="center">
+                    <Select
+                      className="gl-project-select"
+                      value={viewProjectId || undefined}
+                      onChange={(v) => { setViewProjectId(v); setMr(null); setReport(''); }}
+                      options={allLinks.map((l) => ({ value: l.projectId, label: l.projectPath }))}
+                    />
+                  </Flex>
+                )}
+                {!viewProject ? (
+                  <div className="gl-empty-wrap">
+                    <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="先绑定一个仓库" />
+                  </div>
+                ) : (
+                  <>
+                    <Flex className="gl-commits-toolbar" gap={10} wrap align="center">
+                      <Select
+                        className="gl-branch-select"
+                        value={branch || undefined}
+                        onChange={(v) => void pickBranch(v)}
+                        placeholder="选择分支"
+                        options={branches.map((b) => ({ value: b.name, label: `${b.name}${b.default ? '（默认）' : ''}` }))}
+                      />
+                      <Typography.Text type="secondary">共 {commits.length} 条最近提交</Typography.Text>
+                    </Flex>
+                    <Card className="gl-commit-card" variant="borderless">
+                      <List
+                        className="gl-commit-list"
+                        dataSource={commits}
+                        split={false}
+                        locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="该分支暂无最近提交" /> }}
+                        renderItem={(c) => (
+                          <List.Item key={c.id} className="gl-commit-item">
+                            <a className="gl-commit-link" href={c.webUrl} target="_blank" rel="noreferrer">
+                              <Tag color="blue" className="gl-commit-sha">{c.shortId}</Tag>
+                              <span className="gl-commit-title">{c.title}</span>
+                              <Typography.Text type="secondary" className="gl-commit-meta">{c.author} · {c.createdAt.slice(0, 10)}</Typography.Text>
+                            </a>
+                          </List.Item>
+                        )}
+                      />
+                    </Card>
+                  </>
+                )}
+              </div>
+            ),
+          },
+          {
+            key: 'mr',
+            label: 'MR',
+            children: status && !status.gitlab.configured ? (
+              <GitlabNotConfigured />
+            ) : (
+              <div className="gl-pane">
+                <div className="gl-split">
+                  <Card className="gl-list-card" variant="borderless">
+                    {allLinks.length > 1 && (
+                      <Select
+                        className="gl-project-select gl-mr-project-select"
+                        value={viewProjectId || undefined}
+                        onChange={(v) => { setViewProjectId(v); setMr(null); setReport(''); }}
+                        options={allLinks.map((l) => ({ value: l.projectId, label: l.projectPath }))}
+                      />
+                    )}
+                    {!viewProject ? (
+                      <div className="gl-empty-wrap">
+                        <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="先绑定一个仓库" />
+                      </div>
+                    ) : mrs.length === 0 ? (
+                      <div className="gl-empty-wrap">
+                        <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="没有打开的 MR" />
+                      </div>
+                    ) : (
+                      <List
+                        className="gl-msg-list"
+                        dataSource={mrs}
+                        split={false}
+                        renderItem={(m) => (
+                          <List.Item key={m.iid} className="gl-list-item">
+                            <Button
+                              type="text"
+                              className={`gl-msg-item${mr?.mr.iid === m.iid ? ' active' : ''}`}
+                              onClick={() => void openMr(m)}
+                            >
+                              <span className="gl-msg-kind"><Tag color="blue" className="gl-kind-tag">!{m.iid}</Tag></span>
+                              <span className="gl-msg-main">
+                                <span className="gl-msg-title">{m.title}</span>
+                                <span className="gl-msg-meta">{m.author} · {m.sourceBranch} → {m.targetBranch}</span>
+                              </span>
+                            </Button>
+                          </List.Item>
+                        )}
+                      />
+                    )}
+                  </Card>
 
-      {taskDialog && (
-        <div className="overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) setTaskDialog(null); }}>
-          <div className="sheet gl-task-sheet">
-            <div className="sheet-head">
-              <h3>
-                {taskDialog.source === 'center-notice'
-                  ? (taskDialog.mode === 'interpret' ? '让智能体解读公告' : '生成公告任务')
+                  <Card className="gl-detail-card" variant="borderless">
+                    {!mr ? (
+                      <div className="gl-empty-wrap">
+                        <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="选一个 MR 查看变更" />
+                      </div>
+                    ) : (
+                      <>
+                        <Flex className="gl-detail-head" justify="space-between" align="flex-start" gap={12} wrap>
+                          <Typography.Title level={5} className="gl-detail-title">
+                            <Tag color="blue" className="gl-kind-tag">!{mr.mr.iid}</Tag>
+                            <span>{mr.mr.title}</span>
+                          </Typography.Title>
+                          <Button size="small" icon={<LinkOutlined />} href={mr.mr.webUrl} target="_blank" rel="noreferrer">打开 MR</Button>
+                        </Flex>
+                        <Typography.Paragraph type="secondary" className="gl-mr-meta">
+                          {mr.mr.author} · {mr.mr.sourceBranch} → {mr.mr.targetBranch} · {mr.files.length} 个文件
+                        </Typography.Paragraph>
+                        <List
+                          className="gl-file-list"
+                          size="small"
+                          dataSource={mr.files.slice(0, 12)}
+                          locale={{ emptyText: null }}
+                          renderItem={(f) => (
+                            <List.Item key={f.newPath} className="gl-file-item">
+                              <Typography.Text code className="gl-file-path">{f.newPath}</Typography.Text>
+                              <Tag
+                                color={f.newFile ? 'success' : f.deletedFile ? 'error' : 'processing'}
+                                className="gl-file-tag"
+                              >
+                                {f.newFile ? '新增' : f.deletedFile ? '删除' : '修改'}
+                              </Tag>
+                            </List.Item>
+                          )}
+                        />
+                        {mr.files.length > 12 && (
+                          <Typography.Text type="secondary" className="gl-files-more">还有 {mr.files.length - 12} 个文件…</Typography.Text>
+                        )}
+                        <Space wrap className="gl-action-row gl-review-actions">
+                          <Button
+                            type="primary"
+                            icon={<RobotOutlined />}
+                            loading={busy === 'review'}
+                            onClick={() => void runReview()}
+                          >
+                            {busy === 'review' ? '审查中…' : '自动审查并回写'}
+                          </Button>
+                          <Button
+                            loading={busy === 'status:success'}
+                            disabled={busy === 'status:failed'}
+                            onClick={() => void sendStatus('success')}
+                          >
+                            回写测试通过
+                          </Button>
+                          <Button
+                            loading={busy === 'status:failed'}
+                            disabled={busy === 'status:success'}
+                            onClick={() => void sendStatus('failed')}
+                          >
+                            回写测试失败
+                          </Button>
+                          <Select
+                            className="gl-task-select"
+                            value={undefined}
+                            placeholder="关联任务…"
+                            showSearch
+                            optionFilterProp="label"
+                            onChange={(v) => { if (v) void associateTask(v); }}
+                            options={tasks.filter((t) => t.status !== 'done').map((t) => ({ value: t.id, label: t.title }))}
+                          />
+                        </Space>
+                        {report && (
+                          <div className="gl-report">
+                            <Flex align="baseline" gap={10} className="gl-report-head">
+                              <Typography.Text strong>审查报告</Typography.Text>
+                              <Typography.Text type="secondary">{reportMeta}</Typography.Text>
+                            </Flex>
+                            <div className="gl-markdown gl-review-md">
+                              <Markdown text={report} onFileRef={(f, l) => openFileRef(f, l, mrProjectId || link?.projectId)} />
+                            </div>
+                          </div>
+                        )}
+                      </>
+                    )}
+                  </Card>
+                </div>
+              </div>
+            ),
+          },
+        ]}
+      />
+
+      <Modal
+        open={!!taskDialog}
+        centered
+        width={680}
+        destroyOnHidden
+        className="gl-task-modal"
+        title={
+          taskDialog
+            ? taskDialog.source === 'center-notice'
+              ? (taskDialog.mode === 'interpret' ? '让智能体解读公告' : '生成公告任务')
+              : '生成任务'
+            : ''
+        }
+        onCancel={() => { if (!taskDialog?.busy) setTaskDialog(null); }}
+        footer={taskDialog ? (
+          <Flex justify="flex-end" gap={8}>
+            <Button disabled={taskDialog.busy} onClick={() => setTaskDialog(null)}>取消</Button>
+            <Button
+              type="primary"
+              loading={taskDialog.busy}
+              disabled={!taskDialog.title.trim()}
+              onClick={() => void submitTask()}
+            >
+              {taskDialog.busy
+                ? '处理中…'
+                : taskDialog.source === 'center-notice' && taskDialog.mode === 'interpret'
+                  ? '开始解读'
                   : '生成任务'}
-              </h3>
-              <p>
-                {taskDialog.source === 'center-notice'
+            </Button>
+          </Flex>
+        ) : null}
+      >
+        {taskDialog && (
+          <Form layout="vertical" className="gl-task-form">
+            <Alert
+              type="info"
+              showIcon
+              className="gl-task-tip"
+              title={
+                taskDialog.source === 'center-notice'
                   ? (taskDialog.mode === 'interpret'
                     ? '会创建一条解读任务并派发给智能体，解读结果可在智能体私聊或任务列表里查看。'
                     : '任务会关联当前会话并派发给智能体，之后走现有任务流程。')
-                  : '任务会挂到绑定会话，并默认指派该会话里的智能体，之后走现有任务流程。'}
-              </p>
+                  : '任务会挂到绑定会话，并默认指派该会话里的智能体，之后走现有任务流程。'
+              }
+            />
+            <Form.Item label="标题" required>
+              <Input
+                value={taskDialog.title}
+                onChange={(e) => setTaskDialog({ ...taskDialog, title: e.target.value })}
+              />
+            </Form.Item>
+            <Form.Item label="描述">
+              <Input.TextArea
+                rows={9}
+                value={taskDialog.description}
+                onChange={(e) => setTaskDialog({ ...taskDialog, description: e.target.value })}
+              />
+            </Form.Item>
+            <Flex gap={12} wrap>
+              <Form.Item label="优先级" className="gl-task-field gl-task-field-priority">
+                <Select
+                  value={taskDialog.priority}
+                  onChange={(v) => setTaskDialog({ ...taskDialog, priority: v as 'high' | 'mid' | 'low' })}
+                  options={[
+                    { value: 'high', label: '高' },
+                    { value: 'mid', label: '中' },
+                    { value: 'low', label: '低' },
+                  ]}
+                />
+              </Form.Item>
+              <Form.Item label="指派智能体" className="gl-task-field gl-task-field-assignee">
+                <Select
+                  value={taskDialog.assigneeId}
+                  onChange={(v) => setTaskDialog({ ...taskDialog, assigneeId: v })}
+                  options={[
+                    {
+                      value: '',
+                      label: taskDialog.source === 'center-notice' ? '自动（当前会话或默认智能体）' : '自动（绑定会话里的智能体）',
+                    },
+                    ...agents.map((a) => ({ value: a.id, label: a.name })),
+                  ]}
+                />
+              </Form.Item>
+            </Flex>
+            <Typography.Text type="secondary" className="gl-task-hint">
+              {taskDialog.source === 'center-notice'
+                ? (taskDialog.conversationId ? '会话：当前打开的会话' : '会话：未打开（会自动选择默认智能体执行）')
+                : (taskDialog.conversationId ? '会话：已绑定到该仓库的会话' : '会话：未绑定（只生成任务，不进会话）')}
+            </Typography.Text>
+          </Form>
+        )}
+      </Modal>
+    </div>
+  );
+}
+
+function messageKindTag(m: UnifiedMessage): ReactNode {
+  if (m.source === 'center-notice') {
+    const shared = parseSharedAgentNotice(m.body);
+    const sharedPlugin = !shared ? parseSharedPluginNotice(m.body) : null;
+    if (m.pinned) return <Tag color="error" className="gl-kind-tag">置顶</Tag>;
+    if (shared) return <Tag color="purple" className="gl-kind-tag">{shared.event === 'version' ? '版本' : '智能体'}</Tag>;
+    if (sharedPlugin) return <Tag color="blue" className="gl-kind-tag">{sharedPlugin.event === 'update' ? '插件更新' : '插件'}</Tag>;
+    return <Tag color="gold" className="gl-kind-tag">公告</Tag>;
+  }
+  if (m.kind === 'review' || m.kind === 'ai-review') return <Tag color="success" className="gl-kind-tag">评审</Tag>;
+  if (m.kind === 'test') return <Tag color="warning" className="gl-kind-tag">测试</Tag>;
+  return <Tag className="gl-kind-tag">MR</Tag>;
+}
+
+function GitlabNotConfigured() {
+  return (
+    <div className="gl-pane">
+      <div className="gl-empty-wrap">
+        <Empty
+          image={Empty.PRESENTED_IMAGE_SIMPLE}
+          description={(
+            <div className="gl-empty-copy">
+              <Typography.Title level={5}>GitLab 还没有配置</Typography.Title>
+              <Typography.Paragraph type="secondary">
+                去「设置 → GitLab」填地址和 Access Token，然后回来绑定仓库。消息中心的中心公告仍可正常查看。
+              </Typography.Paragraph>
             </div>
-            <div className="sheet-body">
-              <label className="field">
-                <span>标题</span>
-                <input className="input" value={taskDialog.title} onChange={(e) => setTaskDialog({ ...taskDialog, title: e.target.value })} />
-              </label>
-              <label className="field">
-                <span>描述</span>
-                <textarea className="input" rows={9} value={taskDialog.description} onChange={(e) => setTaskDialog({ ...taskDialog, description: e.target.value })} />
-              </label>
-              <div className="two">
-                <label className="field">
-                  <span>优先级</span>
-                  <select className="input" value={taskDialog.priority} onChange={(e) => setTaskDialog({ ...taskDialog, priority: e.target.value as 'high' | 'mid' | 'low' })}>
-                    <option value="high">高</option>
-                    <option value="mid">中</option>
-                    <option value="low">低</option>
-                  </select>
-                </label>
-                <label className="field">
-                  <span>指派智能体</span>
-                  <select className="input" value={taskDialog.assigneeId} onChange={(e) => setTaskDialog({ ...taskDialog, assigneeId: e.target.value })}>
-                    <option value="">
-                      {taskDialog.source === 'center-notice' ? '自动（当前会话或默认智能体）' : '自动（绑定会话里的智能体）'}
-                    </option>
-                    {agents.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
-                  </select>
-                </label>
-              </div>
-              <p className="sub" style={{ margin: 0 }}>
-                {taskDialog.source === 'center-notice'
-                  ? (taskDialog.conversationId ? '会话：当前打开的会话' : '会话：未打开（会自动选择默认智能体执行）')
-                  : (taskDialog.conversationId ? '会话：已绑定到该仓库的会话' : '会话：未绑定（只生成任务，不进会话）')}
-              </p>
-            </div>
-            <div className="sheet-foot">
-              <button className="btn" onClick={() => setTaskDialog(null)}>取消</button>
-              <button className="btn primary" disabled={taskDialog.busy || !taskDialog.title.trim()} onClick={() => void submitTask()}>
-                {taskDialog.busy
-                  ? '处理中…'
-                  : taskDialog.source === 'center-notice' && taskDialog.mode === 'interpret'
-                    ? '开始解读'
-                    : '生成任务'}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+          )}
+        />
+      </div>
     </div>
   );
 }
@@ -1111,37 +1340,50 @@ export function GitLabPage({
 function SharedPluginCard({ payload }: { payload: SharedPluginNoticePayload }) {
   const isUpdate = payload.event === 'update';
   const who = payload.sharer || payload.author || '—';
+  const tags = payload.tags ?? [];
+  const features = payload.features ?? [];
   return (
-    <div className="gl-shared-agent">
-      <div className="gl-sa-head">
-        <div className="av" style={{ width: 44, height: 44, flexBasis: 44, fontSize: 18, background: 'rgba(91,140,255,.18)', border: '2px solid #5B8CFF', color: '#8fb0ff' }}>◆</div>
-        <div className="gl-sa-title">
-          <h4>{payload.name || payload.pluginId} <span className="gl-sa-badge">{isUpdate ? '插件更新' : '插件发布'}</span></h4>
-          <div>v{payload.version || '1.0.0'} · {payload.pluginId}</div>
+    <Card size="small" className="gl-shared-card">
+      <Flex align="center" gap={11} wrap className="gl-shared-head">
+        <Avatar shape="square" size={44} icon={<AppstoreOutlined />} className="gl-shared-avatar" />
+        <div className="gl-shared-title-main">
+          <Flex align="center" gap={8} wrap>
+            <Typography.Title level={5} className="gl-shared-name">{payload.name || payload.pluginId}</Typography.Title>
+            <Tag color="blue" className="gl-shared-badge">{isUpdate ? '插件更新' : '插件发布'}</Tag>
+          </Flex>
+          <Typography.Text type="secondary">v{payload.version || '1.0.0'} · {payload.pluginId}</Typography.Text>
         </div>
-        <div className="gl-sa-sharer">{isUpdate ? '更新人' : '发布人'} <b>{who}</b></div>
-      </div>
-      {payload.description ? <p className="gl-sa-desc">{payload.description}</p> : null}
-      <div className="gl-sa-grid">
-        <div><span>作者</span><b>{payload.author || '—'}</b></div>
-        <div><span>所属终端</span><b>{payload.terminalName || '—'}</b></div>
-        <div><span>插件 ID</span><b>{payload.pluginId || '—'}</b></div>
-        <div><span>版本</span><b>{payload.version || '1.0.0'}</b></div>
-      </div>
-      {(payload.tags ?? []).length > 0 && (
-        <div className="gl-sa-lists">
-          <div>
-            <span>标签</span>
-            {(payload.tags ?? []).map((t, i) => <i key={`${t}-${i}`} className="tag">{t}</i>)}
-          </div>
-        </div>
+        <Typography.Text type="secondary" className="gl-shared-sharer">{isUpdate ? '更新人' : '发布人'} <b>{who}</b></Typography.Text>
+      </Flex>
+      {payload.description ? (
+        <Typography.Paragraph className="gl-shared-desc">{payload.description}</Typography.Paragraph>
+      ) : null}
+      <Descriptions
+        size="small"
+        column={2}
+        className="gl-shared-desc-table"
+        items={[
+          { key: 'author', label: '作者', children: payload.author || '—' },
+          { key: 'terminal', label: '所属终端', children: payload.terminalName || '—' },
+          { key: 'id', label: '插件 ID', children: payload.pluginId || '—' },
+          { key: 'version', label: '版本', children: payload.version || '1.0.0' },
+        ]}
+      />
+      {tags.length > 0 && (
+        <Flex className="gl-shared-tags" align="center" gap={6} wrap>
+          <Typography.Text type="secondary" className="gl-shared-tags-label">标签</Typography.Text>
+          {tags.map((t, i) => <Tag key={`${t}-${i}`} className="gl-soft-tag">{t}</Tag>)}
+        </Flex>
       )}
-      {(payload.features ?? []).length > 0 && (
-        <div className="gl-sa-lists">
-          <div>
-            <span>包含能力</span>
-            {(payload.features ?? []).map((f, i) => <i key={`${f}-${i}`}>{f}</i>)}
-          </div>
+      {features.length > 0 && (
+        <div className="gl-shared-section">
+          <Typography.Text type="secondary" className="gl-shared-section-label">包含能力</Typography.Text>
+          <List
+            className="gl-feature-list"
+            dataSource={features}
+            split={false}
+            renderItem={(f, i) => <List.Item key={`${f}-${i}`}>{f}</List.Item>}
+          />
         </div>
       )}
       {payload.configGuide ? (
@@ -1156,7 +1398,7 @@ function SharedPluginCard({ payload }: { payload: SharedPluginNoticePayload }) {
           <div className="gl-markdown gl-sa-md"><Markdown text={payload.readme} /></div>
         </div>
       ) : null}
-    </div>
+    </Card>
   );
 }
 
@@ -1201,44 +1443,60 @@ function SharedAgentCard({ payload }: { payload: SharedAgentNoticePayload }) {
   const kbIds = agent.kbIds ?? [];
   const tools = agent.tools ?? [];
   return (
-    <div className="gl-shared-agent">
-      <div className="gl-sa-head">
-        <div className={`av${agent.avatar ? ' has-img' : ''}`} style={{ width: 44, height: 44, flexBasis: 44, fontSize: 16, background: `${color}22`, border: `2px solid ${color}`, color }}>
-          {agent.avatar ? <img className="av-img" src={agent.avatar} alt="" draggable={false} /> : initial}
+    <Card size="small" className="gl-shared-card">
+      <Flex align="center" gap={11} wrap className="gl-shared-head">
+        <Avatar
+          shape="square"
+          size={44}
+          src={agent.avatar || undefined}
+          className="gl-shared-avatar agent"
+          style={{ background: `${color}22`, border: `2px solid ${color}`, color }}
+        >
+          {initial}
+        </Avatar>
+        <div className="gl-shared-title-main">
+          <Flex align="center" gap={8} wrap>
+            <Typography.Title level={5} className="gl-shared-name">{agent.name || '未命名智能体'}</Typography.Title>
+            <Tag color="blue" className="gl-shared-badge">{isVersion ? '版本更新' : '智能体分享'}</Tag>
+          </Flex>
+          <Typography.Text type="secondary">{agent.role || '—'}</Typography.Text>
         </div>
-        <div className="gl-sa-title">
-          <h4>{agent.name || '未命名智能体'} <span className="gl-sa-badge">{isVersion ? '版本更新' : '智能体分享'}</span></h4>
-          <div>{agent.role || '—'}</div>
-        </div>
-        <div className="gl-sa-sharer">{isVersion ? '更新人' : '分享人'} <b>{who}</b></div>
-      </div>
+        <Typography.Text type="secondary" className="gl-shared-sharer">{isVersion ? '更新人' : '分享人'} <b>{who}</b></Typography.Text>
+      </Flex>
       {isVersion ? (
-        <div className="gl-sa-version">
+        <Flex align="center" gap={9} wrap className="gl-sa-version">
           <b>v{payload.fromVersion ? `${payload.fromVersion} → ` : ''}v{ver}</b>
-          {payload.note ? <span>{payload.note}</span> : <span>发布新版本</span>}
-        </div>
+          <span>{payload.note || '发布新版本'}</span>
+        </Flex>
       ) : null}
-      {agent.description ? <p className="gl-sa-desc">{agent.description}</p> : null}
-      <div className="gl-sa-grid">
-        <div><span>负责人</span><b>{agent.owner || payload.sharer || '—'}</b></div>
-        <div><span>所属终端</span><b>{payload.terminalName || '—'}</b></div>
-        <div><span>模型</span><b>{agent.model || '未绑定'}</b></div>
-        <div><span>版本</span><b>{agent.version || '1.0.0'}</b></div>
-        <div><span>分组</span><b>{agent.group || '—'}</b></div>
-        <div><span>可用工具</span><b>{tools.length ? tools.join('、') : '无'}</b></div>
-      </div>
+      {agent.description ? (
+        <Typography.Paragraph className="gl-shared-desc">{agent.description}</Typography.Paragraph>
+      ) : null}
+      <Descriptions
+        size="small"
+        column={2}
+        className="gl-shared-desc-table"
+        items={[
+          { key: 'owner', label: '负责人', children: agent.owner || payload.sharer || '—' },
+          { key: 'terminal', label: '所属终端', children: payload.terminalName || '—' },
+          { key: 'model', label: '模型', children: agent.model || '未绑定' },
+          { key: 'version', label: '版本', children: agent.version || '1.0.0' },
+          { key: 'group', label: '分组', children: agent.group || '—' },
+          { key: 'tools', label: '可用工具', children: tools.length ? tools.join('、') : '无' },
+        ]}
+      />
       <div className="gl-sa-lists">
         <div>
           <span>绑定技能</span>
-          {skills.length ? skills.map((s, i) => <i key={`${s}-${i}`}>{s}</i>) : <em>无</em>}
+          {skills.length ? skills.map((s, i) => <Tag key={`${s}-${i}`} className="gl-soft-tag">{s}</Tag>) : <em>无</em>}
         </div>
         <div>
           <span>关联知识库</span>
-          {kbIds.length ? kbIds.map((s, i) => <i key={`${s}-${i}`}>{s}</i>) : <em>无</em>}
+          {kbIds.length ? kbIds.map((s, i) => <Tag key={`${s}-${i}`} className="gl-soft-tag">{s}</Tag>) : <em>无</em>}
         </div>
         <div>
           <span>标签</span>
-          {tags.length ? tags.map((s, i) => <i key={`${s}-${i}`} className="tag">{s}</i>) : <em>无</em>}
+          {tags.length ? tags.map((s, i) => <Tag key={`${s}-${i}`} className="gl-soft-tag">{s}</Tag>) : <em>无</em>}
         </div>
       </div>
       {agent.systemPrompt ? (
@@ -1247,6 +1505,6 @@ function SharedAgentCard({ payload }: { payload: SharedAgentNoticePayload }) {
           <div className="gl-markdown gl-sa-md"><Markdown text={agent.systemPrompt} /></div>
         </div>
       ) : null}
-    </div>
+    </Card>
   );
 }

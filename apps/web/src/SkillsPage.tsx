@@ -1,7 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { Alert, Button, Card, Empty, Flex, Input, Modal, Spin, Tag, Typography } from 'antd';
+import type { InputRef } from 'antd';
+import { ImportOutlined, PlusOutlined, ReloadOutlined, SearchOutlined } from '@ant-design/icons';
 import { fetchOpencodeSkills, fetchSettings, importSkillFile, patchSettings, type OpencodeSkill } from './api';
+import AntdThemeProvider from './AntdThemeProvider';
 import SkillCoach from './SkillCoach';
 import { SkillManifestDialog } from './SkillManifestDialog';
+import './skills-antd.css';
 
 const GROUP_ORDER = ['内置', '全局', 'Claude 兼容', 'Agents 兼容', '项目', '工作区'] as const;
 
@@ -26,7 +31,7 @@ export default function SkillsPage() {
   const [coachOpen, setCoachOpen] = useState(false);
   const [notice, setNotice] = useState('');
   const [importing, setImporting] = useState(false);
-  const fileRef = useRef<HTMLInputElement>(null);
+  const fileRef = useRef<InputRef | null>(null);
   /** 已共享到技术组件中心的技能 id */
   const [sharedSkills, setSharedSkills] = useState<string[]>([]);
 
@@ -135,160 +140,208 @@ export default function SkillsPage() {
       setError(String((e as Error).message ?? e));
     } finally {
       setImporting(false);
-      if (fileRef.current) fileRef.current.value = '';
+      if (fileRef.current?.input) fileRef.current.input.value = '';
     }
   }
 
   return (
-    <div className="page skills">
-      <div className="page-head">
-        <div>
-          <h2>技能</h2>
-          <p>模型按描述判断什么时候加载。可以手动放 SKILL.md，也可以让技能教练带你新建。</p>
+    <AntdThemeProvider>
+      <div className="page skills">
+        <div className="page-head skill-page-head">
+          <div className="skill-page-title">
+            <Typography.Title level={2} style={{ margin: 0, fontSize: 20 }}>技能</Typography.Title>
+            <Typography.Paragraph type="secondary" style={{ margin: '4px 0 0' }}>
+              模型按描述判断什么时候加载。可以手动放 SKILL.md，也可以让技能教练带你新建。
+            </Typography.Paragraph>
+          </div>
+          <Flex className="head-actions skill-head-actions" gap={8} wrap align="center">
+            <Input
+              className="skill-search"
+              placeholder="搜索技能"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              prefix={<SearchOutlined />}
+              allowClear
+            />
+            <Button icon={<ReloadOutlined />} loading={loading} onClick={() => void load()}>
+              刷新
+            </Button>
+            <Input
+              ref={fileRef}
+              type="file"
+              accept=".md,text/markdown"
+              style={{ display: 'none' }}
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                if (f) void importSkillFromFile(f);
+              }}
+            />
+            <Button icon={<ImportOutlined />} loading={importing} onClick={() => fileRef.current?.input?.click()}>
+              导入技能
+            </Button>
+            <Button type="primary" icon={<PlusOutlined />} onClick={() => setCoachOpen(true)}>
+              新增技能
+            </Button>
+          </Flex>
         </div>
-        <div className="head-actions">
-          <input
-            className="input skill-search"
-            placeholder="搜索技能"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
+
+        {notice && <Alert type="success" showIcon title={notice} style={{ marginBottom: 14, maxWidth: 1000 }} />}
+
+        {error && (
+          <Alert
+            type="error"
+            showIcon
+            title={error}
+            style={{ marginBottom: 16, maxWidth: 1000 }}
+            action={<Button className="btn" onClick={() => void load()}>重试</Button>}
           />
-          <button className="btn" disabled={loading} onClick={() => void load()}>
-            {loading ? '读取中…' : '刷新'}
-          </button>
-          <input
-            ref={fileRef}
-            type="file"
-            accept=".md,text/markdown"
-            style={{display: 'none'}}
-            onChange={(e) => {
-              const f = e.target.files?.[0];
-              if (f) void importSkillFromFile(f);
+        )}
+
+        {loading && skills.length === 0 ? (
+          <div className="skill-loading">
+            <Spin size="small" />
+            <Typography.Text type="secondary">正在读取技能（首次会启动引擎，可能要几秒）</Typography.Text>
+          </div>
+        ) : groups.length === 0 ? (
+          <div className="skill-empty">
+            <Empty
+              image={Empty.PRESENTED_IMAGE_SIMPLE}
+              description={(
+                <>
+                  <Typography.Title level={5} style={{ margin: '0 0 6px', fontSize: 13 }}>
+                    {error ? '没读到技能' : skills.length ? '没有匹配的技能' : '还没有发现技能'}
+                  </Typography.Title>
+                  <Typography.Paragraph type="secondary" style={{ margin: 0, fontSize: 11.5, lineHeight: 1.9 }}>
+                    把 <Typography.Text code>SKILL.md</Typography.Text> 放到{' '}
+                    <Typography.Text code>~/.config/opencode/skills/&lt;id&gt;/</Typography.Text>{' '}
+                    或项目的 <Typography.Text code>.opencode/skills/</Typography.Text> 下，然后点「刷新」。
+                  </Typography.Paragraph>
+                </>
+              )}
+            />
+          </div>
+        ) : (
+          groups.map((group) => (
+            <section key={group.label} className="skill-group">
+              <Flex className="skill-group-head" align="center" gap={8} wrap>
+                <Typography.Title level={5} className="skill-group-title">{group.label}</Typography.Title>
+                <Tag className="skill-group-count">{group.items.length}</Tag>
+                <Typography.Text type="secondary" className="skill-group-hint">
+                  {sourceOf(group.items[0]!.path).hint}
+                </Typography.Text>
+              </Flex>
+              <div className="skill-grid">
+                {group.items.map((s) => (
+                  <Card
+                    key={s.id}
+                    className="skill-card"
+                    hoverable
+                    role="button"
+                    tabIndex={0}
+                    onClick={() => setOpenId(s.id)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        setOpenId(s.id);
+                      }
+                    }}
+                  >
+                    <div className="skill-card-head">
+                      <div className="skill-card-avatar">{s.name.slice(0, 1).toUpperCase()}</div>
+                      <div className="skill-card-title-wrap">
+                        <Typography.Text className="skill-card-title" strong title={s.name}>{s.name}</Typography.Text>
+                        <Typography.Text className="skill-card-id" type="secondary" title={s.id}>{s.id}</Typography.Text>
+                      </div>
+                    </div>
+                    <Typography.Paragraph className="skill-card-desc" title={s.description || undefined}>
+                      {s.description || '这个技能没有写描述，模型不会自动发现它。'}
+                    </Typography.Paragraph>
+                    <div className="skill-card-foot">
+                      <Tag color={s.autoinvoke === false ? 'warning' : 'success'} className="skill-card-status">
+                        {s.autoinvoke === false ? '仅手动调用' : '可自动调用'}
+                      </Tag>
+                      <Typography.Text className="skill-card-path" type="secondary" title={s.path}>
+                        {s.path}
+                      </Typography.Text>
+                    </div>
+                  </Card>
+                ))}
+              </div>
+            </section>
+          ))
+        )}
+
+        {current && (
+          <Modal
+            open={!!current}
+            onCancel={() => setOpenId(null)}
+            width={640}
+            destroyOnHidden
+            title={<Typography.Title level={5} style={{ margin: 0, fontSize: 15 }}>{current.name}</Typography.Title>}
+            footer={(
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10, flexWrap: 'wrap' }}>
+                {current.path.replace(/\\/g, '/').includes('/skills/') && (
+                  <Button className="btn" onClick={() => setManifestFor({ id: current.id, name: current.name })}>
+                    结构化定义 / 版本
+                  </Button>
+                )}
+                <Button className="btn" onClick={() => void copyContent(current)}>
+                  {copied ? '已复制' : '复制全文'}
+                </Button>
+                <Button
+                  type={sharedSkills.includes(current.id) ? 'default' : 'primary'}
+                  className={`btn ${sharedSkills.includes(current.id) ? '' : 'primary'}`}
+                  onClick={() => void toggleShared(current.id)}
+                >
+                  {sharedSkills.includes(current.id) ? '取消共享' : '共享到技术组件中心'}
+                </Button>
+                <Button className="btn" onClick={() => setOpenId(null)}>关闭</Button>
+              </div>
+            )}
+            styles={{ body: { maxHeight: '64vh', overflowY: 'auto' } }}
+          >
+            <Typography.Paragraph type="secondary" style={{ marginTop: 0 }}>
+              {current.id} · {current.path}
+            </Typography.Paragraph>
+            <div className="skill-meta">
+              <Tag color="blue" className="skill-tag">{sourceOf(current.path).label}</Tag>
+              <Tag
+                color={current.autoinvoke === false ? 'warning' : 'success'}
+                className={`skill-tag ${current.autoinvoke === false ? 'manual' : ''}`}
+              >
+                {current.autoinvoke === false ? '只能手动加载' : '模型可自动调用'}
+              </Tag>
+            </div>
+            {current.description && (
+              <Typography.Paragraph className="skill-desc">{current.description}</Typography.Paragraph>
+            )}
+            <pre className="skill-content">{current.content}</pre>
+          </Modal>
+        )}
+
+        {coachOpen && (
+          <SkillCoach
+            onClose={() => setCoachOpen(false)}
+            onToast={(m) => setNotice(m)}
+            onSaved={(name) => {
+              setCoachOpen(false);
+              setNotice(`技能「${name}」已写入，正在刷新…`);
+              void load().then(() => {
+                window.setTimeout(() => setNotice(''), 4000);
+              });
             }}
           />
-          <button className="btn" disabled={importing} onClick={() => fileRef.current?.click()}>
-            {importing ? '导入中…' : '导入技能'}
-          </button>
-          <button className="btn primary" onClick={() => setCoachOpen(true)}>+ 新增技能</button>
-        </div>
+        )}
+
+        {manifestFor && (
+          <SkillManifestDialog
+            skill={manifestFor}
+            onClose={() => setManifestFor(null)}
+            onSaved={() => { void load(); }}
+            onToast={(m) => setNotice(m)}
+          />
+        )}
       </div>
-
-      {notice && <div className="skill-notice">{notice}</div>}
-
-      {error && (
-        <div className="skill-error">
-          <span>{error}</span>
-          <button className="btn" onClick={() => void load()}>重试</button>
-        </div>
-      )}
-
-      {loading && skills.length === 0 ? (
-        <div className="skill-loading">
-          <div className="skill-loading-dot" />
-          正在读取技能（首次会启动引擎，可能要几秒）
-        </div>
-      ) : groups.length === 0 ? (
-        <div className="skill-empty">
-          <h3>{error ? '没读到技能' : skills.length ? '没有匹配的技能' : '还没有发现技能'}</h3>
-          <p>
-            把 <code>SKILL.md</code> 放到 <code>~/.config/opencode/skills/&lt;id&gt;/</code>
-            或项目的 <code>.opencode/skills/</code> 下，然后点「刷新」。
-          </p>
-        </div>
-      ) : (
-        groups.map((group) => (
-          <section key={group.label} className="skill-group">
-            <div className="skill-group-head">
-              <h3>{group.label}</h3>
-              <span>{sourceOf(group.items[0]!.path).hint} · {group.items.length} 个</span>
-            </div>
-            <div className="agent-grid">
-              {group.items.map((s) => (
-                <div key={s.id} className="card skill-card" onClick={() => setOpenId(s.id)}>
-                  <div className="card-top">
-                    <div className="av skill-av">{s.name.slice(0, 1).toUpperCase()}</div>
-                    <div>
-                      <h3>{s.name}</h3>
-                      <div className="role">{s.id}</div>
-                    </div>
-                  </div>
-                  <p>{s.description || '这个技能没有写描述，模型不会自动发现它。'}</p>
-                  <div className="kb-tags">
-                    <span className={`skill-tag ${s.autoinvoke === false ? 'manual' : ''}`}>
-                      {s.autoinvoke === false ? '只能手动加载' : '模型可自动调用'}
-                    </span>
-                  </div>
-                  <div className="card-foot">
-                    <span className="tag">SKILL.md</span>
-                    <span className="visibility" title={s.path}>{s.path}</span>
-                  </div>
-                </div>
-              ))}
-            </div>
-          </section>
-        ))
-      )}
-
-      {current && (
-        <div className="overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) setOpenId(null); }}>
-          <div className="sheet">
-            <div className="sheet-head">
-              <h3>{current.name}</h3>
-              <p>{current.id} · {current.path}</p>
-            </div>
-            <div className="sheet-body">
-              <div className="skill-meta">
-                <span className="skill-tag">{sourceOf(current.path).label}</span>
-                <span className={`skill-tag ${current.autoinvoke === false ? 'manual' : ''}`}>
-                  {current.autoinvoke === false ? '只能手动加载' : '模型可自动调用'}
-                </span>
-              </div>
-              {current.description && <p className="skill-desc">{current.description}</p>}
-              <pre className="skill-content">{current.content}</pre>
-            </div>
-            <div className="sheet-foot">
-              {current.path.replace(/\\/g, '/').includes('/skills/') && (
-                <button className="btn" onClick={() => setManifestFor({ id: current.id, name: current.name })}>
-                  结构化定义 / 版本
-                </button>
-              )}
-              <button className="btn" onClick={() => void copyContent(current)}>
-                {copied ? '已复制' : '复制全文'}
-              </button>
-              <button
-                className={`btn ${sharedSkills.includes(current.id) ? '' : 'primary'}`}
-                onClick={() => void toggleShared(current.id)}
-              >
-                {sharedSkills.includes(current.id) ? '取消共享' : '共享到技术组件中心'}
-              </button>
-              <button className="btn" onClick={() => setOpenId(null)}>关闭</button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {coachOpen && (
-        <SkillCoach
-          onClose={() => setCoachOpen(false)}
-          onToast={(m) => setNotice(m)}
-          onSaved={(name) => {
-            setCoachOpen(false);
-            setNotice(`技能「${name}」已写入，正在刷新…`);
-            void load().then(() => {
-              window.setTimeout(() => setNotice(''), 4000);
-            });
-          }}
-        />
-      )}
-
-      {manifestFor && (
-        <SkillManifestDialog
-          skill={manifestFor}
-          onClose={() => setManifestFor(null)}
-          onSaved={() => { void load(); }}
-          onToast={(m) => setNotice(m)}
-        />
-      )}
-    </div>
+    </AntdThemeProvider>
   );
 }

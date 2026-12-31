@@ -1,4 +1,6 @@
 import { useMemo, useState } from 'react';
+import { Button, Empty, Input, Tooltip, Typography } from 'antd';
+import { SearchOutlined } from '@ant-design/icons';
 
 export const EMOJI_RECENT_KEY = 'sbot.emoji.recent.v1';
 
@@ -135,53 +137,63 @@ export function EmojiPicker({ onPick }: { onPick: (emoji: string) => void }) {
   return (
     <div className="emoji-panel" onMouseDown={(e) => e.stopPropagation()}>
       <div className="emoji-search">
-        <span>🔍</span>
-        <input
+        <Input
+          size="small"
+          prefix={<SearchOutlined />}
+          allowClear
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           placeholder="搜索表情：笑、赞、庆祝、ok…"
         />
-        {query && <button onClick={() => setQuery('')} title="清空">✕</button>}
       </div>
       <div className="emoji-tabs">
-        <button
-          className={cat === 'recent' && !query ? 'on' : ''}
-          title="最近使用"
-          onClick={() => { setQuery(''); setCat('recent'); }}
-        >
-          🕘
-        </button>
-        {CATEGORIES.map((c) => (
-          <button
-            key={c.id}
-            className={cat === c.id && !query ? 'on' : ''}
-            title={c.label}
-            onClick={() => { setQuery(''); setCat(c.id); }}
+        <Tooltip title="最近使用">
+          <Button
+            type="text"
+            size="small"
+            className={cat === 'recent' && !query ? 'on' : ''}
+            onClick={() => { setQuery(''); setCat('recent'); }}
           >
-            {c.icon}
-          </button>
+            🕘
+          </Button>
+        </Tooltip>
+        {CATEGORIES.map((c) => (
+          <Tooltip key={c.id} title={c.label}>
+            <Button
+              type="text"
+              size="small"
+              className={cat === c.id && !query ? 'on' : ''}
+              onClick={() => { setQuery(''); setCat(c.id); }}
+            >
+              {c.icon}
+            </Button>
+          </Tooltip>
         ))}
       </div>
       <div className={`emoji-grid${cat === 'kaomoji' ? ' kaomoji' : ''}`}>
         {shown.length === 0 && (
           <div className="emoji-empty">
-            {cat === 'recent' && !query ? '还没有最近使用的表情' : '没有找到匹配的表情'}
+            <Empty
+              image={Empty.PRESENTED_IMAGE_SIMPLE}
+              description={cat === 'recent' && !query ? '还没有最近使用的表情' : '没有找到匹配的表情'}
+            />
           </div>
         )}
         {shown.map((e, i) => (
-          <button
+          <Button
             key={`${e}_${i}`}
+            type="text"
             className={cat === 'kaomoji' ? 'kao' : ''}
             title={HINTS[e] ?? e}
             onClick={() => pick(e)}
           >
             {e}
-          </button>
+          </Button>
         ))}
       </div>
       <div className="emoji-foot">
-        <span>{cat === 'kaomoji' ? '颜文字' : '点击表情插入到输入框'}</span>
-        <span>{shown.length} 个</span>
+        <Typography.Text type="secondary">{cat === 'kaomoji' ? '颜文字' : '点击表情插入到输入框'}</Typography.Text>
+        <Typography.Text type="secondary">{shown.length} 个</Typography.Text>
       </div>
     </div>
   );

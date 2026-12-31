@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
+import { Alert, Button, Flex, Input, Modal, Tag, Typography } from 'antd';
+import { CopyOutlined, ExclamationCircleOutlined, RobotOutlined, ThunderboltOutlined } from '@ant-design/icons';
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import '@xterm/xterm/css/xterm.css';
@@ -16,8 +18,10 @@ import {
 interface Props {
   serverId: string;
   serverLabel: string;
-  onClose: () => void;
+  /** 是否为当前激活的终端页签；隐藏的页签保持连接，切回时重新适配尺寸 */
+  active?: boolean;
   onToast?: (msg: string) => void;
+  onStatusChange?: (status: ServerTerminalStatus) => void;
 }
 
 function b64ToBytes(b64: string): Uint8Array {
@@ -27,13 +31,20 @@ function b64ToBytes(b64: string): Uint8Array {
   return out;
 }
 
-type TerminalStatus = 'connecting' | 'connected' | 'closed' | 'error';
+export type ServerTerminalStatus = 'connecting' | 'connected' | 'closed' | 'error';
 
-const STATUS_TEXT: Record<TerminalStatus, string> = {
+const STATUS_TEXT: Record<ServerTerminalStatus, string> = {
   connecting: '连接中…',
   connected: '已连接',
   closed: '已断开',
   error: '连接失败',
+};
+
+const STATUS_COLOR: Record<ServerTerminalStatus, string> = {
+  connecting: 'processing',
+  connected: 'success',
+  closed: 'default',
+  error: 'error',
 };
 
 const RISK_TEXT: Record<ServerTerminalAiPlan['riskLevel'], string> = {
@@ -42,10 +53,46 @@ const RISK_TEXT: Record<ServerTerminalAiPlan['riskLevel'], string> = {
   high: '高风险',
 };
 
-/** 页面内嵌 SSH 终端：xterm.js + 服务端 ssh2 会话 */
-export default function ServerTerminal({ serverId, serverLabel, onClose, onToast }: Props) {
+const RISK_COLOR: Record<ServerTerminalAiPlan['riskLevel'], string> = {
+  low: 'success',
+  medium: 'warning',
+  high: 'error',
+};
+
+function AiPlanContent({ plan, className }: { plan: ServerTerminalAiPlan; className?: string }) {
+  return (
+    <div className={className}>
+      <Flex className="server-terminal-plan-head" align="center" gap={8}>
+        <Tag color={RISK_COLOR[plan.riskLevel]} className="server-terminal-risk-tag">
+          {RISK_TEXT[plan.riskLevel]}
+        </Tag>
+        <Typography.Text className="server-terminal-plan-desc">
+          {plan.explanation || 'AI 生成的命令'}
+        </Typography.Text>
+      </Flex>
+      <pre className="server-terminal-cmd">{plan.command}</pre>
+      {plan.warning && (
+        <Alert
+          className="server-terminal-plan-warn"
+          type="warning"
+          showIcon
+          message={plan.warning}
+        />
+      )}
+    </div>
+  );
+}
+
+/** 单个 SSH 终端页签内容：xterm.js + 服务端 ssh2 会话 */
+export default function ServerTerminal({
+  serverId,
+  serverLabel,
+  active = true,
+  onToast,
+  onStatusChange,
+}: Props) {
   const containerRef = useRef<HTMLDivElement>(null);
-  const cardRef = useRef<HTMLDivElement>(null);
+  const paneRef = useRef<HTMLDivElement>(null);
   const terminalRef = useRef<Terminal | null>(null);
   const fitRef = useRef<FitAddon | null>(null);
   const sessionIdRef = useRef<string | null>(null);
@@ -53,7 +100,9 @@ export default function ServerTerminal({ serverId, serverLabel, onClose, onToast
   const pendingInputRef = useRef('');
   const inputTimerRef = useRef<number | null>(null);
   const resizeTimerRef = useRef<number | null>(null);
-  const [status, setStatus] = useState<TerminalStatus>('connecting');
+  const statusCbRef = useRef(onStatusChange);
+  statusCbRef.current = onStatusChange;
+  const [status, setStatus] = useState<ServerTerminalStatus>('connecting');
   const [message, setMessage] = useState('');
   const [info, setInfo] = useState<ServerTerminalSession | null>(null);
   const [aiInstruction, setAiInstruction] = useState('');
@@ -61,6 +110,28 @@ export default function ServerTerminal({ serverId, serverLabel, onClose, onToast
   const [aiError, setAiError] = useState('');
   const [aiPlan, setAiPlan] = useState<ServerTerminalAiPlan | null>(null);
   const [authPlan, setAuthPlan] = useState<ServerTerminalAiPlan | null>(null);
+  const lastAuthPlanRef = useRef<ServerTerminalAiPlan | null>(null);
+  if (authPlan) lastAuthPlanRef.current = authPlan;
+  const authView = authPlan ?? lastAuthPlanRef.current;
+
+  useEffect(() => {
+    statusCbRef.current?.(status);
+  }, [status]);
+
+  useEffect(() => {
+    if (!active) {
+      setAuthPlan(null);
+      return;
+    }
+    const raf = requestAnimationFrame(() => {
+      try {
+        const el = containerRef.current;
+        if (el && el.clientWidth > 0 && el.clientHeight > 0) fitRef.current?.fit();
+      } catch { /* 容器暂时不可见 */ }
+      terminalRef.current?.focus();
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [active]);
 
   useEffect(() => {
     const el = containerRef.current;
@@ -68,7 +139,7 @@ export default function ServerTerminal({ serverId, serverLabel, onClose, onToast
     setStatus('connecting');
     setMessage('');
     setInfo(null);
-    cardRef.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    paneRef.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
 
     const term = new Terminal({
       cursorBlink: true,
@@ -282,7 +353,7 @@ export default function ServerTerminal({ serverId, serverLabel, onClose, onToast
     }
     try {
       const command = plan.command.replace(/\r?\n/g, '\r');
-      await writeServerTerminal(serverId, sid, command + '\r');
+      await writeServerTerminal(serverId, sid, command + '\r', 'ai');
       setAiPlan(null);
       setAiError('');
       setAiInstruction('');
@@ -312,104 +383,132 @@ export default function ServerTerminal({ serverId, serverLabel, onClose, onToast
   const target = info ? `${info.username}@${info.host}:${info.port}` : serverLabel;
 
   return (
-    <>
-      <div className="server-terminal-card" ref={cardRef}>
-        <div className="server-terminal-head">
-          <div className="server-terminal-title">
-            <b>内嵌 SSH 终端</b>
-            <span className={`server-terminal-status ${status}`}>{STATUS_TEXT[status]}</span>
+    <div className="server-terminal-pane" ref={paneRef}>
+      <Flex className="server-terminal-bar" align="center" justify="space-between" gap={10} wrap>
+        <Flex className="server-terminal-bar-main" align="center" gap={8}>
+          <Tag color={STATUS_COLOR[status]} className="server-terminal-status-tag">
+            {STATUS_TEXT[status]}
+          </Tag>
+          <Typography.Text className="server-terminal-target" ellipsis={{ tooltip: target }}>
+            {target}
+          </Typography.Text>
+        </Flex>
+        <Typography.Text className="server-terminal-bar-hint">Ctrl+Shift+C / V 复制粘贴</Typography.Text>
+      </Flex>
+
+      {message && (
+        <Alert
+          className="server-terminal-msg"
+          type={status === 'error' ? 'error' : 'warning'}
+          showIcon
+          message={message}
+        />
+      )}
+
+      <div className="server-terminal-ai">
+        <Flex className="server-terminal-ai-row" gap={8} align="center" wrap>
+          <Input
+            className="server-terminal-ai-input"
+            value={aiInstruction}
+            disabled={aiBusy || status !== 'connected'}
+            placeholder="用自然语言描述要执行的命令，例如：查看磁盘占用最高的目录"
+            aria-label="AI 终端指令"
+            prefix={<RobotOutlined />}
+            onChange={(e) => { setAiInstruction(e.target.value); setAiError(''); }}
+            onPressEnter={(e) => {
+              if (!e.nativeEvent.isComposing) {
+                e.preventDefault();
+                if (!aiBusy && status === 'connected' && aiInstruction.trim()) void generateAiCommand();
+              }
+            }}
+          />
+          <Button
+            type="primary"
+            icon={<ThunderboltOutlined />}
+            loading={aiBusy}
+            disabled={aiBusy || status !== 'connected' || !aiInstruction.trim()}
+            onClick={() => void generateAiCommand()}
+          >
+            {aiBusy ? 'AI 生成中…' : 'AI 生成命令'}
+          </Button>
+        </Flex>
+        {aiError && (
+          <Alert
+            className="server-terminal-ai-alert"
+            type="error"
+            showIcon
+            message={aiError}
+          />
+        )}
+        {aiPlan && (
+          <div className={`server-terminal-ai-plan risk-${aiPlan.riskLevel}`}>
+            <AiPlanContent plan={aiPlan} />
+            <Flex className="server-terminal-ai-actions" justify="flex-end" align="center" gap={6} wrap>
+              <Button size="small" onClick={() => setAiPlan(null)}>取消</Button>
+              <Button
+                size="small"
+                icon={<CopyOutlined />}
+                onClick={() => {
+                  void navigator.clipboard?.writeText(aiPlan.command)
+                    .then(() => onToast?.('已复制命令'))
+                    .catch(() => onToast?.('复制失败'));
+                }}
+              >
+                复制命令
+              </Button>
+              <Button
+                size="small"
+                type="primary"
+                danger={aiPlan.riskLevel !== 'low'}
+                onClick={() => requestExecuteAiPlan(aiPlan)}
+              >
+                {aiPlan.riskLevel === 'low' ? '执行' : '授权并执行'}
+              </Button>
+            </Flex>
           </div>
-          <span className="server-terminal-target" title={target}>{target}</span>
-          <button className="btn" onClick={onClose}>关闭终端</button>
-        </div>
-        {message && <div className={`server-terminal-msg ${status}`}>{message}</div>}
-        <div className="server-terminal-ai">
-          <div className="server-terminal-ai-row">
-            <input
-              className="input"
-              value={aiInstruction}
-              disabled={aiBusy || status !== 'connected'}
-              placeholder="用自然语言描述要执行的命令，例如：查看磁盘占用最高的目录"
-              aria-label="AI 终端指令"
-              onChange={(e) => { setAiInstruction(e.target.value); setAiError(''); }}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
-                  e.preventDefault();
-                  if (!aiBusy && status === 'connected' && aiInstruction.trim()) void generateAiCommand();
-                }
-              }}
-            />
-            <button
-              type="button"
-              className="btn primary"
-              disabled={aiBusy || status !== 'connected' || !aiInstruction.trim()}
-              onClick={() => void generateAiCommand()}
-            >
-              {aiBusy ? 'AI 生成中…' : 'AI 生成命令'}
-            </button>
-          </div>
-          {aiError && <div className="server-terminal-ai-error">{aiError}</div>}
-          {aiPlan && (
-            <div className={`server-terminal-ai-plan risk-${aiPlan.riskLevel}`}>
-              <div className="server-terminal-ai-plan-head">
-                <span className={`server-terminal-risk ${aiPlan.riskLevel}`}>{RISK_TEXT[aiPlan.riskLevel]}</span>
-                <span className="server-terminal-ai-desc">{aiPlan.explanation || 'AI 生成的命令'}</span>
-              </div>
-              <pre className="server-terminal-ai-cmd">{aiPlan.command}</pre>
-              {aiPlan.warning && <div className="server-terminal-ai-warn">{aiPlan.warning}</div>}
-              <div className="server-terminal-ai-actions">
-                <button type="button" className="btn" onClick={() => setAiPlan(null)}>取消</button>
-                <button
-                  type="button"
-                  className="btn"
-                  onClick={() => {
-                    void navigator.clipboard?.writeText(aiPlan.command)
-                      .then(() => onToast?.('已复制命令'))
-                      .catch(() => onToast?.('复制失败'));
-                  }}
-                >
-                  复制命令
-                </button>
-                <button
-                  type="button"
-                  className={`btn ${aiPlan.riskLevel === 'low' ? 'primary' : 'danger'}`}
-                  onClick={() => requestExecuteAiPlan(aiPlan)}
-                >
-                  {aiPlan.riskLevel === 'low' ? '执行' : '授权并执行'}
-                </button>
-              </div>
-            </div>
-          )}
-        </div>
-        <div className="server-terminal-body" ref={containerRef} />
-        <div className="server-terminal-foot">凭据只在服务端使用，不会出现在页面或日志中。Ctrl+Shift+C 复制选中内容，Ctrl+Shift+V 粘贴；AI 生成的命令需预览确认后才会写入终端。</div>
+        )}
       </div>
 
-      {authPlan && (
-        <div className="overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) setAuthPlan(null); }}>
-          <div className="sheet server-terminal-auth-sheet">
-            <div className="sheet-head">
-              <h3>关键命令需要授权确认</h3>
-              <p>该命令被判定为{RISK_TEXT[authPlan.riskLevel]}，确认后才会写入当前 SSH 终端执行。</p>
+      <div className="server-terminal-body" ref={containerRef} />
+      <div className="server-terminal-foot">
+        <Typography.Text className="server-terminal-foot-text">
+          凭据只在服务端使用，不会出现在页面或日志中。Ctrl+Shift+C 复制选中内容，Ctrl+Shift+V 粘贴；AI 生成的命令需预览确认后才会写入终端。
+        </Typography.Text>
+      </div>
+
+      <Modal
+        open={!!authPlan}
+        className="server-terminal-auth-modal"
+        classNames={{ root: 'server-terminal-auth-modal' }}
+        title={(
+          <span className="server-terminal-auth-title">
+            <ExclamationCircleOutlined />
+            <span>关键命令需要授权确认</span>
+          </span>
+        )}
+        width={560}
+        centered
+        okText="确认授权并执行"
+        cancelText="取消"
+        okButtonProps={{ danger: true }}
+        onOk={confirmAuthExecute}
+        onCancel={() => setAuthPlan(null)}
+        afterClose={() => { lastAuthPlanRef.current = null; }}
+      >
+        {authView && (
+          <>
+            <Typography.Paragraph type="secondary" className="server-terminal-auth-desc">
+              该命令被判定为{RISK_TEXT[authView.riskLevel]}，确认后才会写入当前 SSH 终端执行。
+            </Typography.Paragraph>
+            <div className="server-terminal-auth-plan">
+              <AiPlanContent plan={authView} />
             </div>
-            <div className="sheet-body">
-              <div className="server-terminal-ai-plan-head">
-                <span className={`server-terminal-risk ${authPlan.riskLevel}`}>{RISK_TEXT[authPlan.riskLevel]}</span>
-                <span className="server-terminal-ai-desc">{authPlan.explanation || 'AI 生成的命令'}</span>
-              </div>
-              <pre className="server-terminal-ai-cmd">{authPlan.command}</pre>
-              {authPlan.warning && <div className="server-terminal-ai-warn">{authPlan.warning}</div>}
-              <p className="sub" style={{ margin: '10px 0 0' }}>
-                目标服务器：{info ? `${info.username}@${info.host}:${info.port}` : serverLabel}
-              </p>
-            </div>
-            <div className="sheet-foot">
-              <button type="button" className="btn" onClick={() => setAuthPlan(null)}>取消</button>
-              <button type="button" className="btn danger" onClick={confirmAuthExecute}>确认授权并执行</button>
-            </div>
-          </div>
-        </div>
-      )}
-    </>
+            <Typography.Paragraph type="secondary" className="server-terminal-auth-target">
+              目标服务器：{info ? `${info.username}@${info.host}:${info.port}` : serverLabel}
+            </Typography.Paragraph>
+          </>
+        )}
+      </Modal>
+    </div>
   );
 }

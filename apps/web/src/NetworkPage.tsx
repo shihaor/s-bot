@@ -1,4 +1,32 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import {
+  Alert,
+  Badge,
+  Button,
+  Card,
+  Descriptions,
+  Drawer,
+  Empty,
+  Flex,
+  Input,
+  Popconfirm,
+  Select,
+  Space,
+  Table,
+  Tag,
+  Typography,
+  theme,
+  type TableProps,
+} from 'antd';
+import {
+  DeleteOutlined,
+  PauseCircleOutlined,
+  PlayCircleOutlined,
+  SearchOutlined,
+  SyncOutlined,
+} from '@ant-design/icons';
+import AntdThemeProvider from './AntdThemeProvider';
+import { LogoLoading } from './LogoLoading';
 import {
   clearNetworkPackets,
   fetchNetworkPacketDetail,
@@ -14,6 +42,17 @@ import {
 interface Props {
   onToast: (msg: string) => void;
 }
+
+const MONO = 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
+
+const PROTO_OPTIONS = [
+  { label: '全部协议', value: 'ALL' },
+  { label: 'TCP', value: 'TCP' },
+  { label: 'UDP', value: 'UDP' },
+  { label: 'ICMP', value: 'ICMP' },
+  { label: 'ARP', value: 'ARP' },
+  { label: 'IPv6', value: 'IPv6' },
+];
 
 function fmtTime(ts: number): string {
   const d = new Date(ts);
@@ -32,7 +71,18 @@ function addr(ip: string, port?: number): string {
   return port ? `${ip}:${port}` : ip;
 }
 
-export default function NetworkPage({ onToast }: Props) {
+function protoColor(proto: string): string {
+  if (proto.startsWith('TCP')) return 'blue';
+  if (proto.startsWith('UDP')) return 'green';
+  if (proto === 'ICMP' || proto === 'ARP') return 'orange';
+  if (proto === 'IPv6') return 'purple';
+  return 'default';
+}
+
+const monoStyle: CSSProperties = { fontFamily: MONO, fontSize: 12 };
+
+function NetworkPageContent({ onToast }: Props) {
+  const { token } = theme.useToken();
   const [status, setStatus] = useState<NetStatus | null>(null);
   const [packets, setPackets] = useState<NetPacket[]>([]);
   const [busy, setBusy] = useState(false);
@@ -97,6 +147,9 @@ export default function NetworkPage({ onToast }: Props) {
     });
   }, [packets, query, proto]);
 
+  // 最新的报文显示在最前面
+  const rows = useMemo(() => [...visible].reverse(), [visible]);
+
   async function toggleCapture() {
     if (busy) return;
     setBusy(true);
@@ -142,171 +195,312 @@ export default function NetworkPage({ onToast }: Props) {
     }
   }
 
+  const columns: TableProps<NetPacket>['columns'] = useMemo(() => [
+    {
+      title: '时间',
+      dataIndex: 'ts',
+      key: 'ts',
+      width: 116,
+      render: (ts: number) => <span style={monoStyle}>{fmtTime(ts)}</span>,
+    },
+    {
+      title: '进程',
+      dataIndex: 'process',
+      key: 'process',
+      width: 150,
+      ellipsis: true,
+      render: (_: unknown, p) => p.process ?? (p.pid ? `PID ${p.pid}` : '系统'),
+    },
+    {
+      title: '协议',
+      dataIndex: 'proto',
+      key: 'proto',
+      width: 88,
+      render: (v: string) => <Tag color={protoColor(v)} style={{ marginInlineEnd: 0 }}>{v}</Tag>,
+    },
+    {
+      title: '源',
+      key: 'src',
+      width: 230,
+      ellipsis: true,
+      render: (_: unknown, p) => <span style={monoStyle}>{addr(p.src, p.sport)}</span>,
+    },
+    {
+      title: '目的',
+      key: 'dst',
+      width: 230,
+      ellipsis: true,
+      render: (_: unknown, p) => <span style={monoStyle}>{addr(p.dst, p.dport)}</span>,
+    },
+    {
+      title: '包大小',
+      dataIndex: 'len',
+      key: 'len',
+      width: 96,
+      align: 'right',
+      render: (n: number) => <span style={monoStyle}>{fmtBytes(n)}</span>,
+    },
+  ], []);
+
+  const preStyle: CSSProperties = {
+    margin: 0,
+    padding: 12,
+    borderRadius: 8,
+    border: `1px solid ${token.colorBorderSecondary}`,
+    background: token.colorFillAlter,
+    color: token.colorTextSecondary,
+    fontFamily: MONO,
+    fontSize: 12,
+    lineHeight: 1.6,
+    overflow: 'auto',
+    maxHeight: 240,
+    whiteSpace: 'pre',
+  };
+
+  const capturing = !!status?.capturing;
+
   return (
-    <div className="page network">
-      <div className="net-head">
-        <div>
-          <h2>网络监控</h2>
-          <p>
-            {status?.capturing
-              ? `抓包中 · 已捕获 ${status.packets} 个报文 · ${status.cycles} 轮`
-              : '用系统自带 pktmon 抓包，第一次开始会弹管理员授权（UAC）。'}
-          </p>
-        </div>
-        <div className="net-actions">
-          <button className={`btn ${status?.capturing ? '' : 'primary'}`} disabled={busy} onClick={toggleCapture}>
-            {busy ? '处理中…' : status?.capturing ? '停止抓包' : '开始抓包'}
-          </button>
-          <button className="btn" onClick={() => setPaused((v) => !v)} disabled={!status?.capturing}>
-            {paused ? '继续刷新' : '暂停刷新'}
-          </button>
-          <button className="btn" onClick={onClear}>清空</button>
-        </div>
-      </div>
+    <div className="page network-ui">
+      <Flex vertical gap={14}>
+        <Flex justify="space-between" align="flex-start" gap={12} wrap>
+          <Flex vertical gap={4}>
+            <Typography.Title level={4} style={{ margin: 0, fontSize: 18 }}>
+              网络监控
+            </Typography.Title>
+            <Flex align="center" gap={8} wrap>
+              <Badge status={capturing ? 'processing' : 'default'} text={capturing ? '抓包中' : '未抓包'} />
+              <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                {capturing
+                  ? `已捕获 ${status?.packets ?? 0} 个报文 · ${status?.cycles ?? 0} 轮${paused ? ' · 已暂停刷新' : ''}`
+                  : '用系统自带 pktmon 抓包，第一次开始会弹管理员授权（UAC）。'}
+              </Typography.Text>
+            </Flex>
+          </Flex>
+          <Space wrap>
+            <Button
+              type={capturing ? 'default' : 'primary'}
+              icon={capturing ? <PauseCircleOutlined /> : <PlayCircleOutlined />}
+              loading={busy}
+              onClick={() => void toggleCapture()}
+            >
+              {busy ? '处理中…' : capturing ? '停止抓包' : '开始抓包'}
+            </Button>
+            <Button
+              icon={paused ? <SyncOutlined /> : <PauseCircleOutlined />}
+              disabled={!capturing}
+              onClick={() => setPaused((v) => !v)}
+            >
+              {paused ? '继续刷新' : '暂停刷新'}
+            </Button>
+            <Popconfirm
+              title="清空已捕获报文"
+              description="只清空当前列表，不影响抓包状态。"
+              okText="清空"
+              cancelText="取消"
+              onConfirm={() => void onClear()}
+            >
+              <Button icon={<DeleteOutlined />}>清空</Button>
+            </Popconfirm>
+          </Space>
+        </Flex>
 
-      {status?.lastError && <div className="net-alert">{status.lastError}</div>}
+        {status?.lastError && <Alert type="warning" showIcon message={status.lastError} />}
 
-      <div className="net-toolbar">
-        <input
-          className="input"
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          placeholder="过滤：进程名 / IP / 端口 / 协议"
-        />
-        <select className="input net-proto" value={proto} onChange={(e) => setProto(e.target.value)}>
-          <option value="ALL">全部协议</option>
-          <option value="TCP">TCP</option>
-          <option value="UDP">UDP</option>
-          <option value="ICMP">ICMP</option>
-          <option value="ARP">ARP</option>
-          <option value="IPv6">IPv6</option>
-        </select>
-        <span className="net-count">{visible.length} / {packets.length} 条</span>
-      </div>
+        <Flex gap={8} wrap align="center">
+          <Input
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="过滤：进程名 / IP / 端口 / 协议"
+            prefix={<SearchOutlined />}
+            allowClear
+            style={{ width: 320, maxWidth: '100%' }}
+          />
+          <Select
+            value={proto}
+            onChange={setProto}
+            options={PROTO_OPTIONS}
+            style={{ width: 132 }}
+          />
+          <Typography.Text type="secondary" style={{ marginLeft: 'auto', fontSize: 12 }}>
+            {visible.length} / {packets.length} 条
+          </Typography.Text>
+        </Flex>
 
-      <div className="net-table">
-        <div className="net-body">
-          <div className="net-row net-header">
-            <span>时间</span>
-            <span>进程</span>
-            <span>协议</span>
-            <span>源</span>
-            <span>目的</span>
-            <span className="r">包大小</span>
-          </div>
-          {visible.length === 0 ? (
-            <div className="net-empty">
-              {status?.capturing ? '还没有报文，稍等一下…' : '点「开始抓包」后这里会列出经过本机的网络报文'}
-            </div>
-          ) : (
-            [...visible].reverse().map((p) => (
-              <button key={p.id} className="net-row net-item" onClick={() => void openDetail(p)} title={p.summary}>
-                <span className="mono">{fmtTime(p.ts)}</span>
-                <span className="net-proc">{p.process ?? (p.pid ? `PID ${p.pid}` : '系统')}</span>
-                <span><i className={`net-badge ${p.proto.toLowerCase()}`}>{p.proto}</i></span>
-                <span className="mono">{addr(p.src, p.sport)}</span>
-                <span className="mono">{addr(p.dst, p.dport)}</span>
-                <span className="r mono">{fmtBytes(p.len)}</span>
-              </button>
-            ))
-          )}
-        </div>
-      </div>
+        <Card styles={{ body: { padding: 0, overflow: 'hidden' } }}>
+          <Table<NetPacket>
+            rowKey="id"
+            size="small"
+            columns={columns}
+            dataSource={rows}
+            scroll={{ x: 940 }}
+            locale={{
+              emptyText: (
+                <Empty
+                  image={Empty.PRESENTED_IMAGE_SIMPLE}
+                  description={capturing ? '还没有报文，稍等一下…' : '点「开始抓包」后这里会列出经过本机的网络报文'}
+                />
+              ),
+            }}
+            pagination={{
+              defaultPageSize: 100,
+              showSizeChanger: true,
+              pageSizeOptions: [50, 100, 200, 500],
+              showTotal: (total) => `共 ${total} 条`,
+              size: 'small',
+            }}
+            onRow={(p) => ({
+              onClick: () => void openDetail(p),
+              title: p.summary,
+              style: { cursor: 'pointer' },
+            })}
+          />
+        </Card>
 
-      <p className="net-note">报文只保存在本机内存，停止抓包或退出后清空；不会上传。</p>
+        <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+          报文只保存在本机内存，停止抓包或退出后清空；不会上传。
+        </Typography.Text>
+      </Flex>
 
-      {(detail || detailBusy) && (
-        <div className="overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) setDetail(null); }}>
-          <div className="sheet net-detail">
-            <div className="sheet-head">
-              <h3>报文详情</h3>
-              <button className="net-close" onClick={() => setDetail(null)}>✕</button>
-            </div>
-            {detailBusy && !detail ? (
-              <div className="kb-empty">解析中…</div>
-            ) : detail ? (
-              <div className="sheet-body net-detail-body">
-                <section>
-                  <h4>概要</h4>
-                  <dl>
-                    <dt>时间</dt><dd>{new Date(detail.packet.ts).toLocaleString()}</dd>
-                    <dt>进程</dt><dd>{detail.packet.process ?? (detail.packet.pid ? `PID ${detail.packet.pid}` : '未知')}</dd>
-                    <dt>协议</dt><dd>{detail.packet.proto} · {detail.packet.summary}</dd>
-                    <dt>包大小</dt><dd>{fmtBytes(detail.packet.len)}（截获 {fmtBytes(detail.packet.capLen)}）</dd>
-                    <dt>源 / 目的</dt><dd>{addr(detail.packet.src, detail.packet.sport)} → {addr(detail.packet.dst, detail.packet.dport)}</dd>
-                  </dl>
-                </section>
+      <Drawer
+        open={!!detail || detailBusy}
+        onClose={() => setDetail(null)}
+        size="min(780px, 94vw)"
+        styles={{
+          root: { top: 'var(--titlebar-h)' },
+          header: { padding: '14px 18px', borderBottom: `1px solid ${token.colorBorderSecondary}` },
+          body: { padding: '14px 18px' },
+        }}
+        title={(
+          <Flex align="center" gap={8}>
+            <span>报文详情</span>
+            {detail && <Tag color={protoColor(detail.packet.proto)} style={{ marginInlineEnd: 0 }}>{detail.packet.proto}</Tag>}
+          </Flex>
+        )}
+        extra={detailBusy ? <LogoLoading inline size="xs" text="解析中…" /> : undefined}
+      >
+        {detailBusy && !detail ? (
+          <LogoLoading text="解析中…" style={{ padding: '44px 0' }} />
+        ) : detail ? (
+          <Flex vertical gap={14}>
+            <Descriptions
+              size="small"
+              bordered
+              column={1}
+              title="概要"
+              styles={{ label: { width: 118 } }}
+              items={[
+                { key: 'time', label: '时间', children: new Date(detail.packet.ts).toLocaleString() },
+                { key: 'process', label: '进程', children: detail.packet.process ?? (detail.packet.pid ? `PID ${detail.packet.pid}` : '未知') },
+                { key: 'proto', label: '协议', children: `${detail.packet.proto} · ${detail.packet.summary}` },
+                { key: 'size', label: '包大小', children: `${fmtBytes(detail.packet.len)}（截获 ${fmtBytes(detail.packet.capLen)}）` },
+                {
+                  key: 'addr',
+                  label: '源 / 目的',
+                  children: (
+                    <span style={monoStyle}>
+                      {addr(detail.packet.src, detail.packet.sport)} → {addr(detail.packet.dst, detail.packet.dport)}
+                    </span>
+                  ),
+                },
+              ]}
+            />
 
-                {detail.ethernet && (
-                  <section>
-                    <h4>以太网</h4>
-                    <dl>
-                      <dt>源 MAC</dt><dd>{detail.ethernet.srcMac}</dd>
-                      <dt>目的 MAC</dt><dd>{detail.ethernet.dstMac}</dd>
-                      <dt>类型</dt><dd>{detail.ethernet.etherType}</dd>
-                    </dl>
-                  </section>
-                )}
+            {detail.ethernet && (
+              <Descriptions
+                size="small"
+                bordered
+                column={1}
+                title="以太网"
+                styles={{ label: { width: 118 } }}
+                items={[
+                  { key: 'srcMac', label: '源 MAC', children: <span style={monoStyle}>{detail.ethernet.srcMac}</span> },
+                  { key: 'dstMac', label: '目的 MAC', children: <span style={monoStyle}>{detail.ethernet.dstMac}</span> },
+                  { key: 'etherType', label: '类型', children: <span style={monoStyle}>{detail.ethernet.etherType}</span> },
+                ]}
+              />
+            )}
 
-                {detail.ip && (
-                  <section>
-                    <h4>IP · IPv{detail.ip.version}</h4>
-                    <dl>
-                      <dt>源</dt><dd>{detail.ip.src}</dd>
-                      <dt>目的</dt><dd>{detail.ip.dst}</dd>
-                      {detail.ip.ttl !== undefined && <><dt>TTL / Hop</dt><dd>{detail.ip.ttl}</dd></>}
-                      {detail.ip.protocol && <><dt>上层协议</dt><dd>{detail.ip.protocol}</dd></>}
-                      {detail.ip.totalLength !== undefined && <><dt>总长度</dt><dd>{detail.ip.totalLength} B</dd></>}
-                      {detail.ip.identification !== undefined && <><dt>标识 / 分片</dt><dd>{detail.ip.identification} · {detail.ip.fragment}</dd></>}
-                    </dl>
-                  </section>
-                )}
+            {detail.ip && (
+              <Descriptions
+                size="small"
+                bordered
+                column={1}
+                title={`IP · IPv${detail.ip.version}`}
+                styles={{ label: { width: 118 } }}
+                items={[
+                  { key: 'src', label: '源', children: <span style={monoStyle}>{detail.ip.src}</span> },
+                  { key: 'dst', label: '目的', children: <span style={monoStyle}>{detail.ip.dst}</span> },
+                  ...(detail.ip.ttl !== undefined
+                    ? [{ key: 'ttl', label: 'TTL / Hop', children: String(detail.ip.ttl) }]
+                    : []),
+                  ...(detail.ip.protocol
+                    ? [{ key: 'protocol', label: '上层协议', children: detail.ip.protocol }]
+                    : []),
+                  ...(detail.ip.totalLength !== undefined
+                    ? [{ key: 'totalLength', label: '总长度', children: `${detail.ip.totalLength} B` }]
+                    : []),
+                  ...(detail.ip.identification !== undefined
+                    ? [{ key: 'fragment', label: '标识 / 分片', children: `${detail.ip.identification} · ${detail.ip.fragment}` }]
+                    : []),
+                ]}
+              />
+            )}
 
-                {detail.transport && (
-                  <section>
-                    <h4>{String(detail.transport.protocol ?? '传输层')}</h4>
-                    <dl>
-                      {Object.entries(detail.transport).map(([k, v]) => (
-                        <div key={k} style={{ display: 'contents' }}>
-                          <dt>{k}</dt>
-                          <dd>{Array.isArray(v) ? (v.join(', ') || '无') : String(v)}</dd>
-                        </div>
-                      ))}
-                    </dl>
-                  </section>
-                )}
+            {detail.transport && (
+              <Descriptions
+                size="small"
+                bordered
+                column={1}
+                title={String(detail.transport.protocol ?? '传输层')}
+                styles={{ label: { width: 118 } }}
+                items={Object.entries(detail.transport).map(([k, v]) => ({
+                  key: k,
+                  label: k,
+                  children: Array.isArray(v) ? (v.join(', ') || '无') : String(v),
+                }))}
+              />
+            )}
 
-                {detail.arp && (
-                  <section>
-                    <h4>ARP</h4>
-                    <dl>
-                      {Object.entries(detail.arp).map(([k, v]) => (
-                        <div key={k} style={{ display: 'contents' }}>
-                          <dt>{k}</dt><dd>{v}</dd>
-                        </div>
-                      ))}
-                    </dl>
-                  </section>
-                )}
+            {detail.arp && (
+              <Descriptions
+                size="small"
+                bordered
+                column={1}
+                title="ARP"
+                styles={{ label: { width: 118 } }}
+                items={Object.entries(detail.arp).map(([k, v]) => ({
+                  key: k,
+                  label: k,
+                  children: v,
+                }))}
+              />
+            )}
 
-                <section>
-                  <h4>载荷 {detail.payload.length ? `（${fmtBytes(detail.payload.length)}${detail.payload.length > 256 ? '，仅显示前 256 字节' : ''}）` : '（无）'}</h4>
-                  {detail.payload.lines.length > 0 ? (
-                    <pre className="net-hex">{detail.payload.lines.join('\n')}</pre>
-                  ) : (
-                    <p className="sub" style={{ margin: 0 }}>这个报文没有载荷（比如握手/确认包）。</p>
-                  )}
-                </section>
+            <Card
+              size="small"
+              title={`载荷 ${detail.payload.length ? `（${fmtBytes(detail.payload.length)}${detail.payload.length > 256 ? '，仅显示前 256 字节' : ''}）` : '（无）'}`}
+            >
+              {detail.payload.lines.length > 0 ? (
+                <pre style={preStyle}>{detail.payload.lines.join('\n')}</pre>
+              ) : (
+                <Typography.Text type="secondary">这个报文没有载荷（比如握手/确认包）。</Typography.Text>
+              )}
+            </Card>
 
-                <section>
-                  <h4>完整报文（{detail.hexdump.length} 行）</h4>
-                  <pre className="net-hex">{detail.hexdump.join('\n')}</pre>
-                </section>
-              </div>
-            ) : null}
-          </div>
-        </div>
-      )}
+            <Card size="small" title={`完整报文（${detail.hexdump.length} 行）`}>
+              <pre style={preStyle}>{detail.hexdump.join('\n')}</pre>
+            </Card>
+          </Flex>
+        ) : null}
+      </Drawer>
     </div>
+  );
+}
+
+export default function NetworkPage(props: Props) {
+  return (
+    <AntdThemeProvider>
+      <NetworkPageContent {...props} />
+    </AntdThemeProvider>
   );
 }

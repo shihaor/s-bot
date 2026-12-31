@@ -50,6 +50,23 @@ contextBridge.exposeInMainWorld('sbot', {
     return () => ipcRenderer.removeListener('app:minimized-to-tray', handler);
   },
   setTitleBarTheme: (theme: 'dark' | 'light') => ipcRenderer.send('titlebar-theme', theme),
+  /** 状态宠物（独立悬浮窗）状态同步 */
+  petUpdate: (state: unknown) => ipcRenderer.send('pet:update', state),
+  onPetState: (cb: (state: any) => void) => {
+    const handler = (_e: unknown, state: any) => cb(state);
+    ipcRenderer.on('pet:state', handler);
+    return () => ipcRenderer.removeListener('pet:state', handler);
+  },
+  /** 宠物悬浮窗上的操作（停止、查看未读等）回传给主窗口 */
+  petAction: (action: string) => ipcRenderer.send('pet:action', action),
+  /** 独立宠物悬浮窗拖动 */
+  petDragStart: () => ipcRenderer.send('pet:drag-start'),
+  petDragEnd: () => ipcRenderer.send('pet:drag-end'),
+  onPetAction: (cb: (action: string) => void) => {
+    const handler = (_e: unknown, action: string) => cb(String(action ?? ''));
+    ipcRenderer.on('pet:action', handler);
+    return () => ipcRenderer.removeListener('pet:action', handler);
+  },
   /** 用系统默认浏览器打开外部链接（单点登录授权页等） */
   openExternal: (url: string) =>
     ipcRenderer.invoke('sbot:open-external', url) as Promise<{ ok: boolean; error?: string }>,

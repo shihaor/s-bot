@@ -3,7 +3,7 @@ import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { addAgentRun, addMessage, addWorkflowStep, createWorkflowRun, getAgent, getModel, setWorkflowDone, tasksForConversation, updateWorkflowRun, type AgentRunStep } from './repo.js';
 import { ensureSession, runAgent, workspaceDirFor } from './opencode.js';
-import { agentBehaviorPrompt, normalizeAgentTools, normalizeModelParams } from './agentSchema.js';
+import { agentBehaviorPrompt, normalizeModelParams } from './agentSchema.js';
 import { loopStopNotice } from './loopGuard.js';
 import { generateReply, type ModelConfig } from './runtime.js';
 import { pickModelFor, markModelFailure, isCooling, recordRouteEvent } from './router.js';
@@ -101,6 +101,8 @@ export interface WorkflowRunInput {
   aborted: () => boolean;
   signal: AbortSignal;
   stream: WorkflowStream;
+  /** 审批请求产生时通知外层（登记待处理审批并广播，和主聊天链路保持一致） */
+  onPermission?: (agentId: string, ev: { requestID: string; action: string; resources: string[] }) => void;
 }
 
 const TEXT_EXT = /\.(txt|md|markdown|json|jsonl|yaml|yml|xml|html?|css|js|jsx|ts|tsx|py|go|java|kt|rs|c|cpp|h|hpp|sql|sh|log|toml|ini|conf|env)$/i;
@@ -226,7 +228,7 @@ export async function runWorkflow(input: WorkflowRunInput): Promise<{ produced: 
         await withModelSlot(
           { modelId: picked?.id ?? '', modelName: picked?.name ?? '执行引擎', kind: 'opencode', label: `${agent.name}${label ? ` · ${label}` : ''}`, conversationId: conv.id, agentId: agent.id },
           async () => {
-            for await (const ev of runAgent({ sessionId: sess.sessionId, prompt: promptText2, signal, autoApprove: normalizeAgentTools(agent?.tools).shell })) {
+            for await (const ev of runAgent({ sessionId: sess.sessionId, prompt: promptText2, signal, permissionMode: conv.permissionMode ?? 'supervised' })) {
               if (input.aborted()) break;
               if (ev.type === 'delta') {
                 full += ev.text;
@@ -261,6 +263,7 @@ export async function runWorkflow(input: WorkflowRunInput): Promise<{ produced: 
                   }),
                 });
               } else if (ev.type === 'permission') {
+                input.onPermission?.(agent.id, ev);
                 await stream.writeSSE({
                   event: 'permission.ask',
                   data: JSON.stringify({ agentId: agent.id, messageId, requestID: ev.requestID, action: ev.action, resources: ev.resources }),

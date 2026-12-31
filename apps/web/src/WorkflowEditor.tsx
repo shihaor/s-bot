@@ -15,6 +15,7 @@ import {
   type Node,
 } from '@xyflow/react';
 import dagre from 'dagre';
+import { Button, Checkbox, Form, Input, InputNumber, Select, Space, Tooltip } from 'antd';
 import '@xyflow/react/dist/style.css';
 import type { Agent, GroupWorkflow, WorkflowEdge, WorkflowNode, WorkflowWhen } from '@sbot/shared';
 
@@ -259,24 +260,40 @@ export default function WorkflowEditor({ graph, agents, onClose, onSave }: Props
           <p>这张图决定群里谁在什么时候说话。改完点保存，下一轮生效。</p>
         </div>
         <div className="wf-editor-actions">
-          <button className="btn" onClick={() => layout()}>自动布局</button>
-          <button className="btn" onClick={onClose}>取消</button>
-          <button className="btn primary" onClick={save}>保存</button>
+          <Space size={8}>
+            <Tooltip title="根据连线重新排列节点位置">
+              <Button onClick={() => layout()}>自动布局</Button>
+            </Tooltip>
+            <Button onClick={onClose}>取消</Button>
+            <Tooltip title="保存后下一轮对话生效">
+              <Button type="primary" onClick={save}>保存</Button>
+            </Tooltip>
+          </Space>
         </div>
       </div>
 
       <div className="wf-editor-body">
         <div className="wf-canvas">
           <div className="wf-toolbar">
-            <select className="dselect" value={addAgentId} onChange={(e) => setAddAgentId(e.target.value)}>
-              {agents.map((a) => <option key={a.id} value={a.id}>{a.name} · {a.role}</option>)}
-            </select>
-            <button className="btn" onClick={() => addNode('agent')}>+ 发言</button>
-            <button className="btn" onClick={() => addNode('parallel')}>+ 并行</button>
-            <button className="btn" onClick={() => addNode('accept')}>+ 验收</button>
-            <button className="btn" onClick={() => addNode('human')}>+ 真人确认</button>
-            <button className="btn" onClick={() => addNode('end')}>+ 结束</button>
-            {(selectedNode || selectedEdge) && <button className="btn danger" onClick={removeSelected}>删除选中</button>}
+            <Select
+              style={{ width: 220 }}
+              value={addAgentId || undefined}
+              placeholder="选择智能体"
+              onChange={(v) => setAddAgentId(v)}
+              options={agents.map((a) => ({ value: a.id, label: `${a.name} · ${a.role}` }))}
+            />
+            <Space size={6} wrap>
+              <Button size="small" onClick={() => addNode('agent')}>+ 发言</Button>
+              <Button size="small" onClick={() => addNode('parallel')}>+ 并行</Button>
+              <Button size="small" onClick={() => addNode('accept')}>+ 验收</Button>
+              <Button size="small" onClick={() => addNode('human')}>+ 真人确认</Button>
+              <Button size="small" onClick={() => addNode('end')}>+ 结束</Button>
+              {(selectedNode || selectedEdge) && (
+                <Tooltip title="删除选中的节点或连线">
+                  <Button size="small" danger onClick={removeSelected}>删除选中</Button>
+                </Tooltip>
+              )}
+            </Space>
             {error && <span className="wf-error">{error}</span>}
           </div>
           <ReactFlow
@@ -301,57 +318,62 @@ export default function WorkflowEditor({ graph, agents, onClose, onSave }: Props
           {!current && !currentEdge && <div className="wf-config-empty">选中一个节点或连线来编辑</div>}
 
           {current && (
-            <>
+            <Form layout="vertical" size="small" component="div">
               <div className="wf-config-title">{current.data.kicker}</div>
-              <label className="field"><span>名称</span>
-                <input className="input" value={String(current.data.label ?? '')} onChange={(e) => patchNode({ label: e.target.value })} />
-              </label>
+              <Form.Item label="名称" style={{ marginBottom: 12 }}>
+                <Input value={String(current.data.label ?? '')} onChange={(e) => patchNode({ label: e.target.value })} />
+              </Form.Item>
               {current.data.kind === 'agent' && (
                 <>
-                  <label className="field"><span>智能体（可多选，依次发言）</span>
+                  <Form.Item label="智能体（可多选，依次发言）" style={{ marginBottom: 12 }}>
                     <div className="wf-agent-check-list">
                       {agents.map((a) => (
-                        <label key={a.id} className="wf-agent-check">
-                          <input type="checkbox" checked={nodeAgentIds(current.data).includes(a.id)} onChange={() => toggleNodeAgent(a.id)} />
+                        <Checkbox
+                          key={a.id}
+                          className="wf-agent-check"
+                          checked={nodeAgentIds(current.data).includes(a.id)}
+                          onChange={() => toggleNodeAgent(a.id)}
+                        >
                           <span>{a.name}</span>
-                          <span className="wf-agent-role">{a.role}</span>
-                        </label>
+                          <span className="wf-agent-role" style={{ marginLeft: 6 }}>{a.role}</span>
+                        </Checkbox>
                       ))}
                     </div>
-                  </label>
-                  <label className="field"><span>这一步要做什么</span>
-                    <textarea className="input" rows={4} value={String(current.data.prompt ?? '')} onChange={(e) => patchNode({ prompt: e.target.value })} placeholder="比如：先复述目标和约束，再给方案" />
-                  </label>
-                  <label className="wf-check">
-                    <input type="checkbox" checked={!!current.data.producesVerdict} onChange={(e) => patchNode({ producesVerdict: e.target.checked })} />
+                  </Form.Item>
+                  <Form.Item label="这一步要做什么" style={{ marginBottom: 12 }}>
+                    <Input.TextArea rows={4} value={String(current.data.prompt ?? '')} onChange={(e) => patchNode({ prompt: e.target.value })} placeholder="比如：先复述目标和约束，再给方案" />
+                  </Form.Item>
+                  <Checkbox className="wf-check" checked={!!current.data.producesVerdict} onChange={(e) => patchNode({ producesVerdict: e.target.checked })}>
                     这一步会给出 pass / changes 结论（用于分支）
-                  </label>
-                  <label className="wf-check">
-                    <input type="checkbox" checked={!!current.data.withHuman} onChange={(e) => patchNode({ withHuman: e.target.checked })} />
+                  </Checkbox>
+                  <Checkbox className="wf-check" checked={!!current.data.withHuman} onChange={(e) => patchNode({ withHuman: e.target.checked })}>
                     这个节点还需要真人拍板（智能体说完后暂停，等群里真人确认）
-                  </label>
+                  </Checkbox>
                 </>
               )}
               {current.data.kind === 'accept' && (
                 <>
-                  <label className="field"><span>验收智能体（可多选，依次验收）</span>
+                  <Form.Item label="验收智能体（可多选，依次验收）" style={{ marginBottom: 12 }}>
                     <div className="wf-agent-check-list">
                       {agents.map((a) => (
-                        <label key={a.id} className="wf-agent-check">
-                          <input type="checkbox" checked={nodeAgentIds(current.data).includes(a.id)} onChange={() => toggleNodeAgent(a.id)} />
+                        <Checkbox
+                          key={a.id}
+                          className="wf-agent-check"
+                          checked={nodeAgentIds(current.data).includes(a.id)}
+                          onChange={() => toggleNodeAgent(a.id)}
+                        >
                           <span>{a.name}</span>
-                          <span className="wf-agent-role">{a.role}</span>
-                        </label>
+                          <span className="wf-agent-role" style={{ marginLeft: 6 }}>{a.role}</span>
+                        </Checkbox>
                       ))}
                     </div>
-                  </label>
-                  <label className="field"><span>验收要求</span>
-                    <textarea className="input" rows={3} value={String(current.data.prompt ?? '')} onChange={(e) => patchNode({ prompt: e.target.value })} placeholder="对照需求验收工作区里的产物" />
-                  </label>
-                  <label className="wf-check">
-                    <input type="checkbox" checked={!!current.data.withHuman} onChange={(e) => patchNode({ withHuman: e.target.checked })} />
+                  </Form.Item>
+                  <Form.Item label="验收要求" style={{ marginBottom: 12 }}>
+                    <Input.TextArea rows={3} value={String(current.data.prompt ?? '')} onChange={(e) => patchNode({ prompt: e.target.value })} placeholder="对照需求验收工作区里的产物" />
+                  </Form.Item>
+                  <Checkbox className="wf-check" checked={!!current.data.withHuman} onChange={(e) => patchNode({ withHuman: e.target.checked })}>
                     验收后还需要真人拍板
-                  </label>
+                  </Checkbox>
                   <p className="wf-hint">会读取前面智能体落地的工作区文件，对照需求给「通过 / 要改」。</p>
                 </>
               )}
@@ -359,78 +381,80 @@ export default function WorkflowEditor({ graph, agents, onClose, onSave }: Props
                 <>
                   <div className="wf-parallel-head">
                     <span>子任务（同时执行）</span>
-                    <button className="btn mini-btn" onClick={() => {
+                    <Button size="small" onClick={() => {
                       const children = Array.isArray(current.data.children) ? [...current.data.children] : [];
                       const childAgent = agents.find((a) => a.id === addAgentId);
                       children.push({ id: `c_${Date.now().toString(36)}`, agentId: childAgent?.id ?? '', label: childAgent?.name ?? '子任务', prompt: '' });
                       patchNode({ children });
-                    }}>+ 添加</button>
+                    }}>+ 添加</Button>
                   </div>
                   {(Array.isArray(current.data.children) ? current.data.children : []).map((c: any, i: number) => (
                     <div key={c.id} className="wf-child">
-                      <select
-                        className="input"
+                      <Select
+                        style={{ width: '100%' }}
                         value={c.agentId ?? ''}
-                        onChange={(e) => {
+                        placeholder="未绑定"
+                        onChange={(v) => {
                           const children = [...(current.data.children ?? [])];
-                          children[i] = { ...children[i], agentId: e.target.value };
+                          children[i] = { ...children[i], agentId: v };
                           patchNode({ children });
                         }}
-                      >
-                        <option value="">未绑定</option>
-                        {agents.map((a) => <option key={a.id} value={a.id}>{a.name} · {a.role}</option>)}
-                      </select>
-                      <input className="input" value={c.label ?? ''} placeholder="任务名" onChange={(e) => {
+                        options={[
+                          { value: '', label: '未绑定' },
+                          ...agents.map((a) => ({ value: a.id, label: `${a.name} · ${a.role}` })),
+                        ]}
+                      />
+                      <Input value={c.label ?? ''} placeholder="任务名" onChange={(e) => {
                         const children = [...(current.data.children ?? [])];
                         children[i] = { ...children[i], label: e.target.value };
                         patchNode({ children });
                       }} />
-                      <textarea className="input" rows={2} value={c.prompt ?? ''} placeholder="这一步要做什么" onChange={(e) => {
+                      <Input.TextArea rows={2} value={c.prompt ?? ''} placeholder="这一步要做什么" onChange={(e) => {
                         const children = [...(current.data.children ?? [])];
                         children[i] = { ...children[i], prompt: e.target.value };
                         patchNode({ children });
                       }} />
-                      <button className="btn mini-btn danger" onClick={() => {
+                      <Button size="small" danger onClick={() => {
                         const children = (current.data.children ?? []).filter((_: any, j: number) => j !== i);
                         patchNode({ children });
-                      }}>删除</button>
+                      }}>删除</Button>
                     </div>
                   ))}
                 </>
               )}
               {current.data.kind === 'human' && <p className="wf-hint">走到这里会暂停，等群里真人点「通过 / 要改」；120 秒不处理按超时走。</p>}
-            </>
+            </Form>
           )}
 
           {currentEdge && (
-            <>
+            <Form layout="vertical" size="small" component="div">
               <div className="wf-config-title">连线</div>
-              <label className="field"><span>什么时候走这条线</span>
-                <select
-                  className="input"
+              <Form.Item label="什么时候走这条线" style={{ marginBottom: 12 }}>
+                <Select
+                  style={{ width: '100%' }}
                   value={String(currentEdge.data?.when ?? 'always')}
-                  onChange={(e) => {
-                    const when = e.target.value as WorkflowWhen;
+                  onChange={(v) => {
+                    const when = v as WorkflowWhen;
                     patchEdge({ when });
                     setEdges((prev) => prev.map((x) => (x.id === currentEdge.id ? { ...x, label: when === 'always' ? '' : WHEN_LABEL[when] } : x)));
                   }}
-                >
-                  <option value="always">总是</option>
-                  <option value="pass">通过（pass）</option>
-                  <option value="changes">要改（changes）</option>
-                  <option value="timeout">超时</option>
-                </select>
-              </label>
-              <label className="field"><span>最多走几次（0 = 不限）</span>
-                <input
-                  className="input"
-                  type="number"
-                  min={0}
-                  value={Number(currentEdge.data?.maxLoops ?? 0)}
-                  onChange={(e) => patchEdge({ maxLoops: Number(e.target.value) })}
+                  options={[
+                    { value: 'always', label: '总是' },
+                    { value: 'pass', label: '通过（pass）' },
+                    { value: 'changes', label: '要改（changes）' },
+                    { value: 'timeout', label: '超时' },
+                  ]}
                 />
-              </label>
-            </>
+              </Form.Item>
+              <Form.Item label="最多走几次（0 = 不限）" style={{ marginBottom: 12 }}>
+                <InputNumber
+                  min={0}
+                  style={{ width: '100%' }}
+                  value={Number(currentEdge.data?.maxLoops ?? 0)}
+                  onChange={(v) => patchEdge({ maxLoops: Number(v ?? 0) })}
+                />
+              </Form.Item>
+            </Form>
           )}
         </aside>
       </div>

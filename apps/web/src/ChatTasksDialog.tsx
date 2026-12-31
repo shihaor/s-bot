@@ -1,5 +1,8 @@
 import { useMemo, useState } from 'react';
+import { Button, Empty, List, Modal, Tag, Typography } from 'antd';
 import type { Agent, Task } from '@sbot/shared';
+import AntdThemeProvider from './AntdThemeProvider';
+import './dialog-antd.css';
 
 interface Props {
   tasks: Task[];
@@ -17,6 +20,14 @@ const STATUS: Record<Task['status'], { label: string; cls: string }> = {
   canceled: { label: '已取消', cls: 'canceled' },
 };
 
+const STATUS_TAG_COLOR: Record<Task['status'], string> = {
+  todo: 'processing',
+  doing: 'purple',
+  awaiting: 'warning',
+  done: 'success',
+  canceled: 'default',
+};
+
 const PRIORITY: Record<Task['priority'], string> = { high: '高', mid: '中', low: '低' };
 
 function fmtTime(ts?: number | null): string {
@@ -26,7 +37,15 @@ function fmtTime(ts?: number | null): string {
   return `${d.getMonth() + 1}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
 }
 
-export default function ChatTasksDialog({ tasks, agents, onClose, onToggle, onEdit }: Props) {
+export default function ChatTasksDialog(props: Props) {
+  return (
+    <AntdThemeProvider>
+      <ChatTasksDialogContent {...props} />
+    </AntdThemeProvider>
+  );
+}
+
+function ChatTasksDialogContent({ tasks, agents, onClose, onToggle, onEdit }: Props) {
   const [selectedId, setSelectedId] = useState<string | null>(null);
 
   const list = useMemo(() => {
@@ -43,65 +62,105 @@ export default function ChatTasksDialog({ tasks, agents, onClose, onToggle, onEd
   };
 
   return (
-    <div className="overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-      <div className="sheet task-sheet">
-        <div className="sheet-head task-sheet-head">
-          <div>
-            <h3>{selected ? '任务详情' : '任务列表'}</h3>
-            <p>{selected ? selected.title : `共 ${tasks.length} 个任务${doing ? `，${doing} 个进行中` : ''}`}</p>
+    <Modal
+      open
+      centered
+      width={620}
+      onCancel={onClose}
+      footer={null}
+      title={(
+        <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 12, paddingRight: 24 }}>
+          <div style={{ minWidth: 0 }}>
+            <Typography.Title level={5} className="sbot-dialog-title">
+              {selected ? '任务详情' : '任务列表'}
+            </Typography.Title>
+            <Typography.Text type="secondary" className="sbot-dialog-desc">
+              {selected ? selected.title : `共 ${tasks.length} 个任务${doing ? `，${doing} 个进行中` : ''}`}
+            </Typography.Text>
           </div>
-          <div className="task-head-actions">
-            {selected && <button className="btn" onClick={() => setSelectedId(null)}>返回列表</button>}
-            <button className="icon-btn" onClick={onClose} title="关闭">
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><path d="M6 6l12 12M18 6 6 18" /></svg>
-            </button>
+          {selected && <Button size="small" onClick={() => setSelectedId(null)}>返回列表</Button>}
+        </div>
+      )}
+    >
+      {selected ? (
+        <div className="task-detail" style={{ padding: 0 }}>
+          <div className="task-detail-title">
+            <Tag color={STATUS_TAG_COLOR[selected.status]} style={{ marginInlineEnd: 0 }}>
+              {STATUS[selected.status].label}
+            </Tag>
+            <Typography.Title level={5} style={{ margin: 0, fontSize: 14 }}>
+              {selected.title}
+            </Typography.Title>
+          </div>
+          <dl className="task-meta">
+            <dt>优先级</dt>
+            <dd><Typography.Text style={{ fontSize: 12 }}>{PRIORITY[selected.priority]}</Typography.Text></dd>
+            <dt>负责人</dt>
+            <dd><Typography.Text style={{ fontSize: 12 }}>{assigneeName(selected)}</Typography.Text></dd>
+            <dt>创建人</dt>
+            <dd><Typography.Text style={{ fontSize: 12 }}>{selected.creatorName || '-'}</Typography.Text></dd>
+            <dt>创建时间</dt>
+            <dd><Typography.Text style={{ fontSize: 12 }}>{fmtTime(selected.createdAt)}</Typography.Text></dd>
+            <dt>截止时间</dt>
+            <dd><Typography.Text style={{ fontSize: 12 }}>{selected.dueDate ? fmtTime(selected.dueDate) : '-'}</Typography.Text></dd>
+            <dt>完成时间</dt>
+            <dd><Typography.Text style={{ fontSize: 12 }}>{selected.completedAt ? fmtTime(selected.completedAt) : '-'}</Typography.Text></dd>
+            <dt>任务 ID</dt>
+            <dd><Typography.Text className="mono" style={{ fontSize: 11 }}>{selected.id}</Typography.Text></dd>
+          </dl>
+          <div className="task-desc">
+            <Typography.Text strong style={{ display: 'block', fontSize: 12, marginBottom: 6 }}>描述</Typography.Text>
+            <Typography.Paragraph style={{ fontSize: 12, color: 'var(--text-dim)', whiteSpace: 'pre-wrap', lineHeight: 1.7, margin: 0 }}>
+              {selected.description?.trim() || '（没有填写描述）'}
+            </Typography.Paragraph>
+          </div>
+          <div className="task-detail-actions">
+            <Button type="primary" onClick={() => onToggle(selected)}>
+              {selected.status === 'done' ? '重新打开任务' : '标记完成'}
+            </Button>
+            <Button onClick={() => onEdit(selected)}>编辑任务</Button>
           </div>
         </div>
-
-        {selected ? (
-          <div className="sheet-body task-detail">
-            <div className="task-detail-title">
-              <span className={`tstatus ${STATUS[selected.status].cls}`}>{STATUS[selected.status].label}</span>
-              <h4>{selected.title}</h4>
-            </div>
-            <dl className="task-meta">
-              <dt>优先级</dt><dd>{PRIORITY[selected.priority]}</dd>
-              <dt>负责人</dt><dd>{assigneeName(selected)}</dd>
-              <dt>创建人</dt><dd>{selected.creatorName || '-'}</dd>
-              <dt>创建时间</dt><dd>{fmtTime(selected.createdAt)}</dd>
-              <dt>截止时间</dt><dd>{selected.dueDate ? fmtTime(selected.dueDate) : '-'}</dd>
-              <dt>完成时间</dt><dd>{selected.completedAt ? fmtTime(selected.completedAt) : '-'}</dd>
-              <dt>任务 ID</dt><dd className="mono">{selected.id}</dd>
-            </dl>
-            <div className="task-desc">
-              <h5>描述</h5>
-              <p>{selected.description?.trim() || '（没有填写描述）'}</p>
-            </div>
-            <div className="task-detail-actions">
-              <button className="btn primary" onClick={() => onToggle(selected)}>
-                {selected.status === 'done' ? '重新打开任务' : '标记完成'}
-              </button>
-              <button className="btn" onClick={() => onEdit(selected)}>编辑任务</button>
-            </div>
-          </div>
-        ) : (
-          <div className="sheet-body task-list">
-            {list.length === 0 && <div className="kb-empty">这个会话还没有任务</div>}
-            {list.map((t) => (
-              <button key={t.id} className={`task-item ${t.status === 'done' ? 'done' : ''}`} onClick={() => setSelectedId(t.id)}>
-                <span className={`tdot ${STATUS[t.status].cls}`} />
-                <span className="task-item-main">
-                  <span className="task-item-title">{t.title}</span>
-                  <span className="task-item-sub">
-                    {STATUS[t.status].label} · {assigneeName(t)} · {fmtTime(t.createdAt)}
-                  </span>
-                </span>
-                <span className="task-item-pri">{PRIORITY[t.priority]}优先级</span>
-              </button>
-            ))}
-          </div>
-        )}
-      </div>
-    </div>
+      ) : (
+        <div className="task-list" style={{ padding: 0 }}>
+          {list.length === 0 ? (
+            <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="这个会话还没有任务" />
+          ) : (
+            <List
+              className="sbot-dialog-list"
+              split={false}
+              dataSource={list}
+              renderItem={(t) => (
+                <List.Item key={t.id} style={{ marginBottom: 4 }}>
+                  <Button
+                    type="text"
+                    className={`task-item ${t.status === 'done' ? 'done' : ''}`}
+                    style={{
+                      height: 'auto',
+                      padding: '9px 10px',
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: 10,
+                      justifyContent: 'flex-start',
+                      textAlign: 'left',
+                    }}
+                    onClick={() => setSelectedId(t.id)}
+                  >
+                    <span className={`tdot ${STATUS[t.status].cls}`} />
+                    <span className="task-item-main">
+                      <span className="task-item-title">{t.title}</span>
+                      <span className="task-item-sub">
+                        {STATUS[t.status].label} · {assigneeName(t)} · {fmtTime(t.createdAt)}
+                      </span>
+                    </span>
+                    <span className="task-item-pri">{PRIORITY[t.priority]}优先级</span>
+                  </Button>
+                </List.Item>
+              )}
+            />
+          )}
+        </div>
+      )}
+    </Modal>
   );
 }

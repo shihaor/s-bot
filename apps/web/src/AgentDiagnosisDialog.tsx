@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Agent } from '@sbot/shared';
-import { Button, Input, Select } from 'antd';
+import { Alert, Button, Empty, Input, Modal, Select, Spin, Tag, Typography } from 'antd';
+import AntdThemeProvider from './AntdThemeProvider';
+import './agentAntd.css';
 import {
   applyOptimizationProposal,
   fetchAgentDiagnosis,
@@ -13,7 +15,6 @@ import {
   type OptimizationProposalInfo,
   type OptimizationTaskInfo,
 } from './api';
-import { LogoLoading } from './LogoLoading';
 
 const SEVERITY_LABEL: Record<string, string> = { high: '高', mid: '中', low: '低' };
 const STATUS_LABEL: Record<string, string> = { pending: '待处理', applied: '已发布', ignored: '已忽略', running: '生成中', done: '已完成', error: '失败' };
@@ -173,12 +174,26 @@ export function AgentDiagnosisDialog({
   const t = report?.totals;
 
   return (
-    <div className="overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-      <div className="sheet diagnosis-sheet">
-        <div className="sheet-head">
-          <h3>效能诊断 · {agent.name}</h3>
-          <p>基于真实任务、工作流评审/验收结论、消息工具轨迹、Token 用量与人工反馈聚合，不依赖模型自评。</p>
-        </div>
+    <AntdThemeProvider>
+      <Modal
+        open
+        centered
+        width={980}
+        className="diagnosis-modal-ant"
+        onCancel={onClose}
+        title={
+          <div className="sheet-head modal-sheet-head">
+            <Typography.Title level={4} className="sheet-title">效能诊断 · {agent.name}</Typography.Title>
+            <Typography.Paragraph type="secondary" className="sheet-desc">基于真实任务、工作流评审/验收结论、消息工具轨迹、Token 用量与人工反馈聚合，不依赖模型自评。</Typography.Paragraph>
+          </div>
+        }
+        footer={(
+          <div className="sheet-foot">
+            <Typography.Text type="secondary" className="manifest-foot-hint">AI 方案只会生成候选草稿版本，必须人工确认后才会发布；发布后可在版本历史里回滚。</Typography.Text>
+            <Button className="btn" onClick={onClose}>关闭</Button>
+          </div>
+        )}
+      >
         <div className="sheet-body diagnosis-body">
           <div className="diag-toolbar">
             <label className="diag-days">
@@ -196,7 +211,7 @@ export function AgentDiagnosisDialog({
                 onChange={(value) => setDays(Number(value) || 30)}
               />
             </label>
-            <Button className="btn" onClick={() => void load()} disabled={loading}>{loading ? '分析中…' : '重新诊断'}</Button>
+            <Button className="btn" loading={loading} onClick={() => void load()} disabled={loading}>{loading ? '分析中…' : '重新诊断'}</Button>
             <span className="spacer" />
             <Input
               className="input diag-goal"
@@ -205,12 +220,12 @@ export function AgentDiagnosisDialog({
               placeholder="可选：本次优化目标（如 提高评审一次通过率）"
               disabled={optimizing}
             />
-            <Button type="primary" className="btn primary" onClick={() => void startOptimization()} disabled={optimizing || loading || !t}>
+            <Button type="primary" className="btn primary" loading={optimizing} onClick={() => void startOptimization()} disabled={optimizing || loading || !t}>
               {optimizing ? 'AI 生成方案中…' : '生成 AI 优化方案'}
             </Button>
           </div>
 
-          {error && <div className="office-error">{error}</div>}
+          {error && <Alert type="error" showIcon message={error} className="agent-alert-ant" />}
 
           {t && (
             <div className="diag-metrics">
@@ -225,18 +240,22 @@ export function AgentDiagnosisDialog({
 
           {report && (
             <>
-              <div className="diag-section-title">
+              <Typography.Text strong className="diag-section-title">
                 诊断问题（{report.issues.length}）
-                {report.currentVersion && <span>当前生产版本 v{report.currentVersion.version} · 指纹 {report.currentVersion.configHash.slice(0, 8) || '—'}</span>}
-              </div>
+                {report.currentVersion && (
+                  <Typography.Text type="secondary" className="diag-section-meta">
+                    当前生产版本 v{report.currentVersion.version} · 指纹 {report.currentVersion.configHash.slice(0, 8) || '—'}
+                  </Typography.Text>
+                )}
+              </Typography.Text>
               <div className="diag-issues">
                 {report.issues.map((it) => (
                   <div key={it.key} className={`diag-issue ${it.severity}`}>
                     <div className="diag-issue-head">
-                      <span className={`diag-sev ${it.severity}`}>{SEVERITY_LABEL[it.severity] ?? it.severity}</span>
-                      <b>{it.title}</b>
-                      <span className="diag-dim">{it.dimension}</span>
-                      <span className="diag-count">{it.count}/{it.total}</span>
+                      <Tag className={`diag-sev ${it.severity}`}>{SEVERITY_LABEL[it.severity] ?? it.severity}</Tag>
+                      <Typography.Text strong className="diag-issue-title">{it.title}</Typography.Text>
+                      <Tag className="diag-dim">{it.dimension}</Tag>
+                      <Typography.Text type="secondary" className="diag-count">{it.count}/{it.total}</Typography.Text>
                     </div>
                     <p className="diag-issue-detail">{it.detail}</p>
                     {it.evidence.length > 0 && (
@@ -255,7 +274,7 @@ export function AgentDiagnosisDialog({
                 ))}
               </div>
 
-              <div className="diag-section-title">人工反馈</div>
+              <Typography.Text strong className="diag-section-title">人工反馈</Typography.Text>
               <div className="diag-feedback-form">
                 <Input
                   className="input"
@@ -272,10 +291,10 @@ export function AgentDiagnosisDialog({
                 <div className="diag-feedback-list">
                   {report.recentFeedback.slice(0, 8).map((f) => (
                     <div key={f.id} className="diag-feedback-row">
-                      <span className={`diag-fb ${f.rating}`}>{f.rating === 'adopt' ? '采纳' : f.rating === 'reject' ? '未采纳' : '返工'}</span>
-                      <span className="note">{f.note || '（无备注）'}</span>
-                      <span className="src">{f.source}</span>
-                      <span className="time">{fmtTime(f.createdAt)}</span>
+                      <Tag className={`diag-fb ${f.rating}`}>{f.rating === 'adopt' ? '采纳' : f.rating === 'reject' ? '未采纳' : '返工'}</Tag>
+                      <Typography.Text type="secondary" className="diag-feedback-note">{f.note || '（无备注）'}</Typography.Text>
+                      <Typography.Text type="secondary" className="src">{f.source}</Typography.Text>
+                      <Typography.Text type="secondary" className="time">{fmtTime(f.createdAt)}</Typography.Text>
                     </div>
                   ))}
                 </div>
@@ -283,28 +302,39 @@ export function AgentDiagnosisDialog({
             </>
           )}
 
-          <div className="diag-section-title">
+          <Typography.Text strong className="diag-section-title">
             AI 优化方案
-            {tasks.length > 0 && <span>最近任务：{STATUS_LABEL[tasks[0]!.status] ?? tasks[0]!.status}{tasks[0]!.error ? ` · ${tasks[0]!.error}` : ''}</span>}
-          </div>
+            {tasks.length > 0 && (
+              <Typography.Text type="secondary" className="diag-section-meta">
+                最近任务：{STATUS_LABEL[tasks[0]!.status] ?? tasks[0]!.status}{tasks[0]!.error ? ` · ${tasks[0]!.error}` : ''}
+              </Typography.Text>
+            )}
+          </Typography.Text>
           {proposals.length === 0 && !optimizing && (
-            <div className="diag-empty">还没有优化方案。点右上角「生成 AI 优化方案」，会基于上面的诊断证据生成候选版本（不会直接修改生产配置）。</div>
+            <Empty
+              image={Empty.PRESENTED_IMAGE_SIMPLE}
+              description="还没有优化方案。点右上角「生成 AI 优化方案」，会基于上面的诊断证据生成候选版本（不会直接修改生产配置）。"
+              className="diag-empty-ant"
+            />
           )}
           {optimizing && (
-            <LogoLoading className="diag-empty" text="正在结合诊断证据生成候选优化方案，通常需要十几秒…" />
+            <div className="diag-empty diag-empty-loading">
+              <Spin size="small" />
+              <Typography.Text type="secondary">正在结合诊断证据生成候选优化方案，通常需要十几秒…</Typography.Text>
+            </div>
           )}
           <div className="diag-proposals">
             {proposals.map((p) => (
               <div key={p.id} className={`diag-proposal ${p.status}`}>
                 <div className="diag-proposal-head">
-                  <b>{p.summary || 'AI 优化方案'}</b>
-                  <span className={`diag-prop-status ${p.status}`}>{STATUS_LABEL[p.status] ?? p.status}</span>
-                  {p.candidateVersion && <span className="diag-candidate">候选版本 v{p.candidateVersion}</span>}
-                  <span className="time">{fmtTime(p.createdAt)}</span>
+                  <Typography.Text strong className="diag-proposal-title">{p.summary || 'AI 优化方案'}</Typography.Text>
+                  <Tag className={`diag-prop-status ${p.status}`}>{STATUS_LABEL[p.status] ?? p.status}</Tag>
+                  {p.candidateVersion && <Tag color="blue" className="diag-candidate">候选版本 v{p.candidateVersion}</Tag>}
+                  <Typography.Text type="secondary" className="diag-proposal-time">{fmtTime(p.createdAt)}</Typography.Text>
                 </div>
                 {p.diagnosis?.problem && (
                   <div className="diag-proposal-block">
-                    <span>问题诊断</span>
+                    <Typography.Text type="secondary" className="diag-block-label">问题诊断</Typography.Text>
                     <p>{p.diagnosis.problem}</p>
                     {Array.isArray(p.diagnosis.rootCauses) && p.diagnosis.rootCauses.length > 0 && (
                       <ul className="diag-roots">
@@ -315,7 +345,7 @@ export function AgentDiagnosisDialog({
                 )}
                 {p.changes.length > 0 && (
                   <div className="diag-proposal-block">
-                    <span>修改项（{p.changes.length}）</span>
+                    <Typography.Text type="secondary" className="diag-block-label">修改项（{p.changes.length}）</Typography.Text>
                     <div className="diag-changes">
                       {p.changes.map((c, i) => (
                         <div key={i} className="diag-change">
@@ -338,19 +368,19 @@ export function AgentDiagnosisDialog({
                 )}
                 {p.reasoning && (
                   <div className="diag-proposal-block">
-                    <span>修改理由</span>
+                    <Typography.Text type="secondary" className="diag-block-label">修改理由</Typography.Text>
                     <p>{p.reasoning}</p>
                   </div>
                 )}
                 {Array.isArray(p.riskAssessment?.risks) && p.riskAssessment.risks.length > 0 && (
                   <div className="diag-proposal-block">
-                    <span>潜在风险</span>
+                    <Typography.Text type="secondary" className="diag-block-label">潜在风险</Typography.Text>
                     <ul>{p.riskAssessment.risks.map((r, i) => <li key={i}>{r}</li>)}</ul>
                   </div>
                 )}
                 {p.testCases.length > 0 && (
                   <div className="diag-proposal-block">
-                    <span>建议验证用例</span>
+                    <Typography.Text type="secondary" className="diag-block-label">建议验证用例</Typography.Text>
                     <ul>{p.testCases.map((x, i) => <li key={i}>{x}</li>)}</ul>
                   </div>
                 )}
@@ -378,11 +408,7 @@ export function AgentDiagnosisDialog({
             ))}
           </div>
         </div>
-        <div className="sheet-foot">
-          <span className="manifest-foot-hint">AI 方案只会生成候选草稿版本，必须人工确认后才会发布；发布后可在版本历史里回滚。</span>
-          <Button className="btn" onClick={onClose}>关闭</Button>
-        </div>
-      </div>
-    </div>
+      </Modal>
+    </AntdThemeProvider>
   );
 }

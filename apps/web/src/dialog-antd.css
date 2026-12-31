@@ -1,0 +1,82 @@
+/* 通用 Ant Design 弹窗内容样式：找同事 / 群邀请 / 任务 / 流程教练 / 使用手册 */
+.sbot-dialog-title.ant-typography {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.sbot-dialog-desc.ant-typography {
+  display: block;
+  margin-top: 4px;
+  font-size: 11.5px;
+  line-height: 1.6;
+}
+
+.sbot-dialog-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.sbot-dialog-stack > .ant-alert {
+  margin: 0;
+}
+
+.sbot-dialog-foot {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.sbot-dialog-foot-note {
+  margin-right: auto;
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+
+.sbot-dialog-loading {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 24px 0;
+}
+
+.sbot-dialog-link-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.sbot-dialog-link-row .ant-input {
+  flex: 1;
+  min-width: 0;
+}
+
+.sbot-dialog-search-suffix {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+}
+
+.sbot-dialog-list .ant-list-item {
+  padding: 0;
+  border: 0;
+}
+
+.sbot-dialog-list .colleague-row {
+  width: 100%;
+}
+
+.sbot-dialog-list .ant-list-empty-text {
+  padding: 0;
+}
+
+.sbot-dialog-field .ant-input,
+.sbot-dialog-field .ant-select {
+  width: 100%;
+}

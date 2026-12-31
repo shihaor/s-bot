@@ -1,7 +1,14 @@
 import { randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import ssh2 from 'ssh2';
-import { getServer, getServerCredentials } from './repo.js';
+import {
+  addServerConnectionCommand,
+  createServerConnection,
+  finishServerConnection,
+  getServer,
+  getServerCredentials,
+  markServerConnectionConnected,
+} from './repo.js';
 
 const { Client } = ssh2;
 
@@ -22,6 +29,8 @@ export interface TerminalSessionInfo {
 
 interface TerminalSession {
   id: string;
+  /** 本次连接在 server_connections 中的记录 ID */
+  connectionId: string;
   serverId: string;
   host: string;
   port: number;
@@ -36,6 +45,13 @@ interface TerminalSession {
   /** 最近输出环形缓存（供 AI 指令生成上下文） */
   recentChunks: Buffer[];
   recentBytes: number;
+  /** 命令历史解析：当前输入行缓冲、来源、本次会话历史（用于上下方向键） */
+  inputBuffer: string;
+  lineSource: 'keyboard' | 'ai';
+  commandHistory: string[];
+  historyIndex: number;
+  inPaste: boolean;
+  lastWasCR: boolean;
   closed: boolean;
   createdAt: number;
   lastActiveAt: number;
@@ -71,6 +87,7 @@ function clampRows(value: unknown): number {
 function finalizeSession(s: TerminalSession, reason: string, closeTransport: boolean): void {
   if (s.closed) return;
   s.closed = true;
+  if (s.connectionId) finishServerConnection(s.connectionId, 'closed', reason);
   if (sessions.get(s.id) === s) sessions.delete(s.id);
   const closes = [...s.closeListeners];
   s.closeListeners.clear();
@@ -114,8 +131,153 @@ function broadcastData(s: TerminalSession, chunk: Buffer): void {
   }
 }
 
+function commitTerminalInputLine(s: TerminalSession): void {
+  const command = s.inputBuffer.trim();
+  const source = s.lineSource;
+  s.inputBuffer = '';
+  s.historyIndex = -1;
+  s.lineSource = 'keyboard';
+  if (!command) return;
+  if (s.commandHistory[s.commandHistory.length - 1] !== command) s.commandHistory.push(command);
+  if (s.commandHistory.length > 200) s.commandHistory.shift();
+  addServerConnectionCommand(s.connectionId, s.serverId, command, source);
+}
+
+function stepTerminalHistory(s: TerminalSession, dir: -1 | 1): void {
+  const hist = s.commandHistory;
+  if (!hist.length) return;
+  if (dir < 0) {
+    if (s.historyIndex === -1) s.historyIndex = hist.length - 1;
+    else s.historyIndex = Math.max(0, s.historyIndex - 1);
+    s.inputBuffer = hist[s.historyIndex] ?? '';
+  } else {
+    if (s.historyIndex === -1) return;
+    s.historyIndex += 1;
+    if (s.historyIndex >= hist.length) {
+      s.historyIndex = -1;
+      s.inputBuffer = '';
+    } else {
+      s.inputBuffer = hist[s.historyIndex] ?? '';
+    }
+  }
+  s.lineSource = 'keyboard';
+}
+
+/** 把用户写入终端的按键流解析成命令行，记录到本次连接历史（处理退格 / Ctrl+C / 历史命令 / 括号粘贴） */
+function recordTerminalInput(s: TerminalSession, text: string, source: 'keyboard' | 'ai'): void {
+  let i = 0;
+  while (i < text.length) {
+    const ch = text[i]!;
+    if (ch === '\x1b') {
+      s.lastWasCR = false;
+      const next = text[i + 1];
+      if (next === '[') {
+        let j = i + 2;
+        while (j < text.length && !/[@-~]/.test(text[j]!)) j += 1;
+        const seq = text.slice(i, Math.min(j + 1, text.length));
+        i = Math.min(j + 1, text.length);
+        if (seq === '\x1b[A') {
+          stepTerminalHistory(s, -1);
+        } else if (seq === '\x1b[B') {
+          stepTerminalHistory(s, 1);
+        } else if (seq === '\x1b[200~') {
+          s.inPaste = true;
+        } else if (seq === '\x1b[201~') {
+          s.inPaste = false;
+          s.historyIndex = -1;
+        } else if (seq === '\x1b[3~') {
+          // Delete 键：近似删除行尾一个字符
+          const chars = Array.from(s.inputBuffer);
+          if (chars.length) {
+            chars.pop();
+            s.inputBuffer = chars.join('');
+            s.historyIndex = -1;
+          }
+        }
+        continue;
+      }
+      if (next === 'O' && i + 2 < text.length) {
+        const code = text[i + 2];
+        i += 3;
+        if (code === 'A') stepTerminalHistory(s, -1);
+        else if (code === 'B') stepTerminalHistory(s, 1);
+        continue;
+      }
+      if (next === ']') {
+        let j = i + 2;
+        while (j < text.length) {
+          if (text[j] === '\x07') { j += 1; break; }
+          if (text[j] === '\x1b' && text[j + 1] === '\\') { j += 2; break; }
+          j += 1;
+        }
+        i = j;
+        continue;
+      }
+      i += 2;
+      continue;
+    }
+    if (ch === '\r') {
+      i += 1;
+      s.lastWasCR = true;
+      if (s.inPaste) {
+        s.inputBuffer += '\n';
+          s.historyIndex = -1;
+          if (source === 'ai') s.lineSource = 'ai';
+          continue;
+      }
+      commitTerminalInputLine(s);
+      continue;
+    }
+    if (ch === '\n') {
+      i += 1;
+      if (s.lastWasCR) {
+        s.lastWasCR = false;
+        continue;
+      }
+      if (s.inPaste) {
+        s.inputBuffer += '\n';
+        s.historyIndex = -1;
+        if (source === 'ai') s.lineSource = 'ai';
+        continue;
+      }
+      commitTerminalInputLine(s);
+      continue;
+    }
+    s.lastWasCR = false;
+    i += 1;
+    const code = ch.charCodeAt(0);
+    if (code === 0x7f || code === 0x08) {
+      const chars = Array.from(s.inputBuffer);
+      if (chars.length) {
+        chars.pop();
+        s.inputBuffer = chars.join('');
+        s.historyIndex = -1;
+      }
+      continue;
+    }
+    if (code === 0x03 || code === 0x15) {
+      s.inputBuffer = '';
+      s.historyIndex = -1;
+      s.lineSource = 'keyboard';
+      continue;
+    }
+    if (code === 0x17) {
+      const chars = Array.from(s.inputBuffer);
+      while (chars.length && /\s/.test(chars[chars.length - 1]!)) chars.pop();
+      while (chars.length && !/\s/.test(chars[chars.length - 1]!)) chars.pop();
+      s.inputBuffer = chars.join('');
+      s.historyIndex = -1;
+      continue;
+    }
+    if (code === 0x09 || code < 0x20) continue;
+    s.inputBuffer += ch;
+    s.historyIndex = -1;
+    if (source === 'ai') s.lineSource = 'ai';
+  }
+}
+
 /** 建立 SSH 交互 shell 会话 */
-export function createTerminalSession(serverId: string, colsInput: unknown, rowsInput: unknown): Promise<TerminalSessionInfo> {
+export function createTerminalSession(serverId: string, colsInput: unknown, rowsInput: unknown, operator = ''): Promise<TerminalSessionInfo> {
   return new Promise((resolve, reject) => {
     const server = getServer(serverId);
     if (!server) {
@@ -141,12 +303,21 @@ export function createTerminalSession(serverId: string, colsInput: unknown, rows
     const cols = clampCols(colsInput);
     const rows = clampRows(rowsInput);
     const id = `term_${randomBytes(8).toString('hex')}`;
+    const connectionId = createServerConnection({
+      serverId,
+      host: server.host,
+      port: server.port,
+      username: server.username,
+      operator: operator || '本机用户',
+      source: 'terminal',
+    });
     const conn = new Client();
     let settled = false;
     let session: TerminalSession | null = null;
     const timer = setTimeout(() => {
       if (settled) return;
       settled = true;
+      finishServerConnection(connectionId, 'error', 'SSH 连接超时（20 秒）');
       try { conn.end(); } catch { /* ignore */ }
       try { conn.destroy?.(); } catch { /* ignore */ }
       reject(new Error('SSH 连接超时（20 秒）'));
@@ -157,6 +328,7 @@ export function createTerminalSession(serverId: string, colsInput: unknown, rows
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      finishServerConnection(connectionId, 'error', message);
       try { conn.end(); } catch { /* ignore */ }
       try { conn.destroy?.(); } catch { /* ignore */ }
       reject(new Error(message));
@@ -175,6 +347,7 @@ export function createTerminalSession(serverId: string, colsInput: unknown, rows
           const now = Date.now();
           session = {
             id,
+            connectionId,
             serverId,
             host: server.host,
             port: server.port,
@@ -187,12 +360,19 @@ export function createTerminalSession(serverId: string, colsInput: unknown, rows
             pendingBytes: 0,
             recentChunks: [],
             recentBytes: 0,
+            inputBuffer: '',
+            lineSource: 'keyboard',
+            commandHistory: [],
+            historyIndex: -1,
+            inPaste: false,
+            lastWasCR: false,
             closed: false,
             createdAt: now,
             lastActiveAt: now,
           };
           sessions.set(id, session);
           ensureCleanupTimer();
+          markServerConnectionConnected(connectionId);
           stream.on('data', (chunk: Buffer) => broadcastData(session!, Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)));
           stream.stderr?.on('data', (chunk: Buffer) => broadcastData(session!, Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)));
           stream.on('close', () => finalizeSession(session!, '远程终端已断开', false));
@@ -292,7 +472,7 @@ export function getTerminalRecentOutput(sessionId: string, maxChars = 12000): st
   return text.length > maxChars ? text.slice(-maxChars) : text;
 }
 
-export function writeTerminalInput(sessionId: string, data: string | Buffer): boolean {
+export function writeTerminalInput(sessionId: string, data: string | Buffer, source: 'keyboard' | 'ai' = 'keyboard'): boolean {
   const s = sessions.get(sessionId);
   if (!s || s.closed) return false;
   const text = typeof data === 'string' ? data : '';
@@ -301,6 +481,7 @@ export function writeTerminalInput(sessionId: string, data: string | Buffer): bo
   s.lastActiveAt = Date.now();
   try {
     s.stream.write(buf);
+    recordTerminalInput(s, Buffer.isBuffer(data) ? data.toString('utf8') : text, source === 'ai' ? 'ai' : 'keyboard');
     return true;
   } catch {
     return false;

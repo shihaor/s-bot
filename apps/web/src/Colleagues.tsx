@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
+import { Alert, Button, Empty, Input, List, Modal, Spin, Tag, Typography, type InputRef } from 'antd';
+import { SearchOutlined } from '@ant-design/icons';
 import {
   addLanPeer,
   fetchColleagues,
@@ -11,6 +13,8 @@ import {
   type LanSelf,
   type MattermostMeta,
 } from './api';
+import AntdThemeProvider from './AntdThemeProvider';
+import './dialog-antd.css';
 
 const STATUS_LABEL: Record<string, string> = {
   online: '在线',
@@ -20,6 +24,35 @@ const STATUS_LABEL: Record<string, string> = {
 };
 
 export function ColleagueSearchDialog({
+  onClose,
+  onOpenLocal,
+  onInviteMattermost,
+  inviteConversationId,
+  onInviteLan,
+  onToast,
+}: {
+  onClose: () => void;
+  onOpenLocal: (id: string) => void;
+  onInviteMattermost: (username: string) => void;
+  inviteConversationId?: string;
+  onInviteLan?: (peer: LanPeer) => void;
+  onToast: (msg: string) => void;
+}) {
+  return (
+    <AntdThemeProvider>
+      <ColleagueSearchDialogContent
+        onClose={onClose}
+        onOpenLocal={onOpenLocal}
+        onInviteMattermost={onInviteMattermost}
+        inviteConversationId={inviteConversationId}
+        onInviteLan={onInviteLan}
+        onToast={onToast}
+      />
+    </AntdThemeProvider>
+  );
+}
+
+function ColleagueSearchDialogContent({
   onClose,
   onOpenLocal,
   onInviteMattermost,
@@ -44,7 +77,7 @@ export function ColleagueSearchDialog({
   const [manualError, setManualError] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
-  const inputRef = useRef<HTMLInputElement | null>(null);
+  const inputRef = useRef<InputRef | null>(null);
 
   useEffect(() => {
     inputRef.current?.focus();
@@ -122,162 +155,235 @@ export function ColleagueSearchDialog({
   const onlineCount = rows.filter((r) => r.online).length;
 
   return (
-    <div className="overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-      <div className="sheet colleague-sheet">
-        <div className="sheet-head">
-          <h3>找同事</h3>
-          <p>
+    <Modal
+      open
+      centered
+      width={720}
+      onCancel={onClose}
+      title={(
+        <div>
+          <Typography.Title level={5} className="sbot-dialog-title">找同事</Typography.Title>
+          <Typography.Text type="secondary" className="sbot-dialog-desc">
             服务端搜索 S-BOT 同事和 Mattermost 账号，在线 / 离线都会列出来。
             {mm?.mock ? ' 当前使用服务端模拟 Mattermost。' : mm?.configured ? ` Mattermost 已连接${mm.bot ? ` · ${mm.bot.name}` : ''}。` : ''}
-          </p>
+          </Typography.Text>
+        </div>
+      )}
+      footer={(
+        <div className="sbot-dialog-foot">
+          <Typography.Text type="secondary" className="sbot-dialog-foot-note">
+            点击本地同事直接单聊；Mattermost 账号走私信邀请。
+          </Typography.Text>
+          <Button onClick={onClose}>关闭</Button>
+        </div>
+      )}
+    >
+      <div className="colleague-body" style={{ padding: 0, maxHeight: 'none', overflow: 'visible' }}>
+        <Input
+          ref={inputRef}
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          placeholder="输入姓名、角色或 Mattermost 账号"
+          prefix={<SearchOutlined style={{ color: 'var(--text-faint)' }} />}
+          suffix={loading ? (
+            <span className="sbot-dialog-search-suffix">
+              <Spin size="small" />
+              <Typography.Text type="secondary" style={{ fontSize: 10.5 }}>搜索中…</Typography.Text>
+            </span>
+          ) : undefined}
+        />
+
+        {mm?.mock && (
+          <Alert
+            style={{ marginTop: 10 }}
+            type="info"
+            showIcon
+            title="Mattermost 还没接真实服务，当前用服务端模拟数据（周敏/李强/王璐）。填了地址和 Token 后自动切换。"
+          />
+        )}
+        {mm && !mm.mock && !mm.configured && (
+          <Alert
+            style={{ marginTop: 10 }}
+            type="info"
+            showIcon
+            title="还没配置 Mattermost，现在只能搜到 S-BOT 里的同事。配置地址和 Token 后，这里会同时搜索公司通讯录。"
+          />
+        )}
+        {mm?.configured && !mm.ok && (
+          <Alert
+            style={{ marginTop: 10 }}
+            type="warning"
+            showIcon
+            title={`Mattermost 连接失败：${mm.error ?? '请检查地址和 Token'}`}
+          />
+        )}
+        {error && <Alert style={{ marginTop: 10 }} type="error" showIcon title={error} />}
+
+        <div className="lan-manual">
+          <div className="colleague-count" style={{ margin: 0 }}>
+            <Typography.Text type="secondary" style={{ fontSize: 10.5 }}>手动添加同事</Typography.Text>
+            <Tag color="blue" style={{ marginInlineStart: 6, fontSize: 9.5, lineHeight: '16px', padding: '0 4px' }}>内网互通</Tag>
+          </div>
+          {lanSelf && lanSelf.addrs.length > 0 && (
+            <div className="lan-self">
+              本机地址：<b>{lanSelf.addrs.join('　')}</b>
+              <span className="lan-self-port">端口 17070</span>
+            </div>
+          )}
+          <div className="lan-manual-row">
+            <Input
+              value={manualAddr}
+              onChange={(e) => setManualAddr(e.target.value)}
+              placeholder="对方 IP，如 10.201.2.5"
+              onPressEnter={() => void addManualPeer()}
+            />
+            <Button disabled={manualBusy || !manualAddr.trim()} loading={manualBusy} onClick={() => void addManualPeer()}>
+              {manualBusy ? '添加中…' : '添加'}
+            </Button>
+          </div>
+          {manualError && <Alert style={{ margin: 0 }} type="error" showIcon title={manualError} />}
+          {lanPeers.length === 0 && (
+            <Alert
+              style={{ margin: 0 }}
+              type="info"
+              showIcon
+              title="没自动发现到同事？如果公司网络屏蔽了广播/组播，把上面的「本机地址」告诉对方，让对方在这里输入你的 IP 即可。"
+            />
+          )}
         </div>
 
-        <div className="colleague-body">
-          <div className="colleague-search">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-              <circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5" />
-            </svg>
-            <input
-              ref={inputRef}
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder="输入姓名、角色或 Mattermost 账号"
-            />
-            {loading && <span className="colleague-loading">搜索中…</span>}
-          </div>
-
-          {mm?.mock && (
-            <div className="colleague-note">
-              Mattermost 还没接真实服务，当前用服务端模拟数据（周敏/李强/王璐）。填了地址和 Token 后自动切换。
+        {lanPeers.length > 0 && (
+          <div className="lan-peers">
+            <div className="colleague-count">
+              <Typography.Text type="secondary" style={{ fontSize: 10.5 }}>内网发现 {lanPeers.length} 位同事</Typography.Text>
+              <Tag color="blue" style={{ marginInlineStart: 6, fontSize: 9.5, lineHeight: '16px', padding: '0 4px' }}>自动发现</Tag>
             </div>
-          )}
-          {mm && !mm.mock && !mm.configured && (
-            <div className="colleague-note">
-              还没配置 Mattermost，现在只能搜到 S-BOT 里的同事。配置地址和 Token 后，这里会同时搜索公司通讯录。
-            </div>
-          )}
-          {mm?.configured && !mm.ok && (
-            <div className="colleague-note warn">Mattermost 连接失败：{mm.error ?? '请检查地址和 Token'}</div>
-          )}
-          {error && <div className="colleague-note warn">{error}</div>}
-
-          <div className="lan-manual">
-            <div className="colleague-count">手动添加同事 <span className="lan-tag">内网互通</span></div>
-            {lanSelf && lanSelf.addrs.length > 0 && (
-              <div className="lan-self">
-                本机地址：<b>{lanSelf.addrs.join('　')}</b>
-                <span className="lan-self-port">端口 17070</span>
-              </div>
-            )}
-            <div className="lan-manual-row">
-              <input
-                className="input"
-                value={manualAddr}
-                onChange={(e) => setManualAddr(e.target.value)}
-                placeholder="对方 IP，如 10.201.2.5"
-                onKeyDown={(e) => { if (e.key === 'Enter') void addManualPeer(); }}
-              />
-              <button className="btn" disabled={manualBusy || !manualAddr.trim()} onClick={() => void addManualPeer()}>
-                {manualBusy ? '添加中…' : '添加'}
-              </button>
-            </div>
-            {manualError && <div className="colleague-note warn">{manualError}</div>}
-            {lanPeers.length === 0 && (
-              <div className="colleague-note">
-                没自动发现到同事？如果公司网络屏蔽了广播/组播，把上面的「本机地址」告诉对方，让对方在这里输入你的 IP 即可。
-              </div>
-            )}
-          </div>
-
-          {lanPeers.length > 0 && (
-            <div className="lan-peers">
-              <div className="colleague-count">
-                内网发现 {lanPeers.length} 位同事 <span className="lan-tag">自动发现</span>
-              </div>
-              {lanPeers.map((p) => (
-                <div
-                  key={p.id}
-                  className="colleague-row"
-                  title={`${p.host} · ${p.role || '同事'}`}
-                  onClick={() => {
-                    if (inviteConversationId && onInviteLan) onInviteLan(p);
-                    else onToast('打开一个群聊后，可以把内网同事邀请进来');
-                  }}
-                >
-                  <span
-                    className="colleague-av"
-                    style={{ background: `${p.color}22`, borderColor: p.color, color: p.color }}
+            <List
+              className="sbot-dialog-list"
+              split={false}
+              dataSource={lanPeers}
+              renderItem={(p) => (
+                <List.Item key={p.id}>
+                  <div
+                    className="colleague-row"
+                    title={`${p.host} · ${p.role || '同事'}`}
+                    onClick={() => {
+                      if (inviteConversationId && onInviteLan) onInviteLan(p);
+                      else onToast('打开一个群聊后，可以把内网同事邀请进来');
+                    }}
                   >
-                    {p.initial || p.name.slice(0, 1)}
-                    <i className="human-online" />
-                  </span>
-                  <span className="colleague-main">
-                    <span className="colleague-name">{p.name}</span>
-                    <span className="colleague-role">{p.role || '同事'} · {p.host}</span>
-                  </span>
-                  <span className="colleague-state on">在线</span>
-                  <span className="colleague-action">{inviteConversationId ? '邀请入群' : '已发现'}</span>
-                </div>
-              ))}
-            </div>
-          )}
+                    <span
+                      className="colleague-av"
+                      style={{ background: `${p.color}22`, borderColor: p.color, color: p.color }}
+                    >
+                      {p.initial || p.name.slice(0, 1)}
+                      <i className="human-online" />
+                    </span>
+                    <span className="colleague-main">
+                      <span className="colleague-name">{p.name}</span>
+                      <span className="colleague-role">{p.role || '同事'} · {p.host}</span>
+                    </span>
+                    <Tag color="success" style={{ marginInlineEnd: 0, fontSize: 10.5 }}>在线</Tag>
+                    <span className="colleague-action">{inviteConversationId ? '邀请入群' : '已发现'}</span>
+                  </div>
+                </List.Item>
+              )}
+            />
+          </div>
+        )}
 
-          <div className="colleague-count">
+        <div className="colleague-count">
+          <Typography.Text type="secondary" style={{ fontSize: 10.5 }}>
             {rows.length ? `${rows.length} 个结果 · ${onlineCount} 个在线` : query ? '没有匹配的同事' : 'S-BOT 里的同事'}
-          </div>
+          </Typography.Text>
+        </div>
 
-          <div className="colleague-list">
-            {rows.map((r) => (
-              <div
-                key={`${r.source}-${r.id}`}
-                className={`colleague-row ${r.online ? 'on' : 'off'}`}
-                onClick={() => {
-                  if (r.source === 'local') onOpenLocal(r.id);
-                  else onInviteMattermost(r.username ?? r.name);
-                }}
-                title={r.source === 'local' ? '打开单聊' : '用 Mattermost 给 TA 发消息'}
-              >
-                <span
-                  className="colleague-av"
-                  style={r.color ? { background: `${r.color}22`, borderColor: r.color, color: r.color } : undefined}
-                >
-                  {r.initial || r.name.slice(0, 1)}
-                  {r.online && <i className="human-online" />}
-                </span>
-                <span className="colleague-main">
-                  <span className="colleague-name">
-                    {r.name}
-                    {r.source === 'mattermost' && <em>@{r.username}</em>}
-                    {r.simulated && <i className="colleague-sim">模拟</i>}
-                  </span>
-                  <span className="colleague-role">{r.role}</span>
-                </span>
-                <span className={`colleague-state ${r.online ? 'on' : ''}`}>
-                  {STATUS_LABEL[r.status] ?? (r.online ? '在线' : '离线')}
-                </span>
-                <span className="colleague-action">
-                  {r.source === 'local' ? '单聊' : '发消息'}
-                </span>
-              </div>
-            ))}
-            {!rows.length && !loading && (
-              <div className="colleague-empty">
-                {query ? '换个名字或账号再试试' : '还没有同事，去「邀请更多」发个 Mattermost 邀请。'}
-              </div>
-            )}
-          </div>
-
-          <div className="sheet-foot" style={{ padding: '12px 0 0', background: 'transparent', border: 0 }}>
-            <span className="foot-note">点击本地同事直接单聊；Mattermost 账号走私信邀请。</span>
-            <button className="btn" onClick={onClose}>关闭</button>
-          </div>
+        <div className="colleague-list">
+          {rows.length > 0 ? (
+            <List
+              className="sbot-dialog-list"
+              split={false}
+              dataSource={rows}
+              renderItem={(r) => (
+                <List.Item key={`${r.source}-${r.id}`}>
+                  <div
+                    className={`colleague-row ${r.online ? 'on' : 'off'}`}
+                    onClick={() => {
+                      if (r.source === 'local') onOpenLocal(r.id);
+                      else onInviteMattermost(r.username ?? r.name);
+                    }}
+                    title={r.source === 'local' ? '打开单聊' : '用 Mattermost 给 TA 发消息'}
+                  >
+                    <span
+                      className="colleague-av"
+                      style={r.color ? { background: `${r.color}22`, borderColor: r.color, color: r.color } : undefined}
+                    >
+                      {r.initial || r.name.slice(0, 1)}
+                      {r.online && <i className="human-online" />}
+                    </span>
+                    <span className="colleague-main">
+                      <span className="colleague-name">
+                        {r.name}
+                        {r.source === 'mattermost' && <em>@{r.username}</em>}
+                        {r.simulated && (
+                          <Tag color="success" style={{ marginInlineEnd: 0, fontSize: 9.5, lineHeight: '16px', padding: '0 4px' }}>模拟</Tag>
+                        )}
+                      </span>
+                      <span className="colleague-role">{r.role}</span>
+                    </span>
+                    <Tag color={r.online ? 'success' : 'default'} style={{ marginInlineEnd: 0, fontSize: 10.5 }}>
+                      {STATUS_LABEL[r.status] ?? (r.online ? '在线' : '离线')}
+                    </Tag>
+                    <span className="colleague-action">
+                      {r.source === 'local' ? '单聊' : '发消息'}
+                    </span>
+                  </div>
+                </List.Item>
+              )}
+            />
+          ) : !loading ? (
+            <Empty
+              image={Empty.PRESENTED_IMAGE_SIMPLE}
+              description={(
+                <Typography.Text type="secondary" style={{ fontSize: 11.5 }}>
+                  {query ? '换个名字或账号再试试' : '还没有同事，去「邀请更多」发个 Mattermost 邀请。'}
+                </Typography.Text>
+              )}
+            />
+          ) : null}
         </div>
       </div>
-    </div>
+    </Modal>
   );
 }
 
 export function MattermostInviteDialog({
+  username: initialUsername = '',
+  message: initialMessage = '',
+  onClose,
+  onOpenSettings,
+  onToast,
+}: {
+  username?: string;
+  message?: string;
+  onClose: () => void;
+  onOpenSettings: () => void;
+  onToast: (msg: string) => void;
+}) {
+  return (
+    <AntdThemeProvider>
+      <MattermostInviteDialogContent
+        username={initialUsername}
+        message={initialMessage}
+        onClose={onClose}
+        onOpenSettings={onOpenSettings}
+        onToast={onToast}
+      />
+    </AntdThemeProvider>
+  );
+}
+
+function MattermostInviteDialogContent({
   username: initialUsername = '',
   message: initialMessage = '',
   onClose,
@@ -295,7 +401,7 @@ export function MattermostInviteDialog({
   const [status, setStatus] = useState<MattermostMeta | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const inputRef = useRef<HTMLInputElement | null>(null);
+  const inputRef = useRef<InputRef | null>(null);
 
   useEffect(() => {
     inputRef.current?.focus();
@@ -329,63 +435,84 @@ export function MattermostInviteDialog({
   }
 
   return (
-    <div className="overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-      <div className="sheet">
-        <div className="sheet-head">
-          <h3>邀请更多同事</h3>
-          <p>服务端会通过 Mattermost 给指定账号发一条私信。</p>
+    <Modal
+      open
+      centered
+      width={560}
+      onCancel={onClose}
+      title={(
+        <div>
+          <Typography.Title level={5} className="sbot-dialog-title">邀请更多同事</Typography.Title>
+          <Typography.Text type="secondary" className="sbot-dialog-desc">
+            服务端会通过 Mattermost 给指定账号发一条私信。
+          </Typography.Text>
         </div>
-        <div className="sheet-body">
-          {status?.mock && (
-            <div className="colleague-note">
-              当前使用服务端模拟 Mattermost：邀请会记录在服务端，不会真的发到 Mattermost。填了地址和 Token 后自动切到真实发送。
-            </div>
-          )}
-          {status && !status.mock && !status.configured && (
-            <div className="colleague-note warn">
-              还没配置 Mattermost。先在设置里填地址和 Token，才能给账号发消息。
-            </div>
-          )}
-          {status?.configured && !status.ok && (
-            <div className="colleague-note warn">Mattermost 连接失败：{status.error ?? '请检查配置'}</div>
-          )}
-          {status?.ok && !status.mock && status.bot && (
-            <div className="colleague-note">Mattermost 已连接 · 发送身份 {status.bot.name}</div>
-          )}
-
-          <label className="field">
-            <span>Mattermost 账号</span>
-            <input
-              ref={inputRef}
-              className="input"
-              value={username}
-              onChange={(e) => setUsername(e.target.value)}
-              placeholder="例如 zhangsan 或 @zhangsan"
-              onKeyDown={(e) => { if (e.key === 'Enter') void send(); }}
-            />
-          </label>
-
-          <label className="field">
-            <span>邀请消息</span>
-            <textarea
-              className="input"
-              rows={4}
-              value={message}
-              onChange={(e) => setMessage(e.target.value)}
-              placeholder="告诉对方为什么邀请他，以及去哪里打开"
-            />
-          </label>
-
-          {error && <div className="colleague-note warn">{error}</div>}
-        </div>
-        <div className="sheet-foot">
-          <button className="btn" onClick={onOpenSettings}>打开设置</button>
-          <button className="btn" onClick={onClose}>取消</button>
-          <button className="btn primary" disabled={busy} onClick={() => void send()}>
+      )}
+      footer={(
+        <div className="sbot-dialog-foot">
+          <Button onClick={onOpenSettings}>打开设置</Button>
+          <Button onClick={onClose}>取消</Button>
+          <Button type="primary" disabled={busy} loading={busy} onClick={() => void send()}>
             {busy ? '发送中…' : '发送邀请'}
-          </button>
+          </Button>
         </div>
-      </div>
-    </div>
+      )}
+    >
+      {status?.mock && (
+        <Alert
+          style={{ marginBottom: 10 }}
+          type="info"
+          showIcon
+          title="当前使用服务端模拟 Mattermost：邀请会记录在服务端，不会真的发到 Mattermost。填了地址和 Token 后自动切到真实发送。"
+        />
+      )}
+      {status && !status.mock && !status.configured && (
+        <Alert
+          style={{ marginBottom: 10 }}
+          type="warning"
+          showIcon
+          title="还没配置 Mattermost。先在设置里填地址和 Token，才能给账号发消息。"
+        />
+      )}
+      {status?.configured && !status.ok && (
+        <Alert
+          style={{ marginBottom: 10 }}
+          type="warning"
+          showIcon
+          title={`Mattermost 连接失败：${status.error ?? '请检查配置'}`}
+        />
+      )}
+      {status?.ok && !status.mock && status.bot && (
+        <Alert
+          style={{ marginBottom: 10 }}
+          type="info"
+          showIcon
+          title={`Mattermost 已连接 · 发送身份 ${status.bot.name}`}
+        />
+      )}
+
+      <label className="field">
+        <span>Mattermost 账号</span>
+        <Input
+          ref={inputRef}
+          value={username}
+          onChange={(e) => setUsername(e.target.value)}
+          placeholder="例如 zhangsan 或 @zhangsan"
+          onPressEnter={() => void send()}
+        />
+      </label>
+
+      <label className="field">
+        <span>邀请消息</span>
+        <Input.TextArea
+          rows={4}
+          value={message}
+          onChange={(e) => setMessage(e.target.value)}
+          placeholder="告诉对方为什么邀请他，以及去哪里打开"
+        />
+      </label>
+
+      {error && <Alert type="error" showIcon title={error} />}
+    </Modal>
   );
 }
