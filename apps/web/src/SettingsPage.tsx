@@ -1295,32 +1295,60 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
         </label>
       </div>
 
-      <div className="set-card">
-        <div className="card-head">
-          <div>
-            <h3>软件更新</h3>
-            <p className="sub" style={{ marginBottom: 0 }}>
-              {appVersion ? `当前版本 v${appVersion}` : '当前版本未知'}
-              {updateInfo?.latest ? ` · 最新 v${updateInfo.latest}${updateInfo.hasUpdate ? '（有新版本）' : ''}` : ''}
-            </p>
+      <div className="settings-inline-grid">
+        <div className="set-card">
+          <div className="card-head">
+            <div>
+              <h3>软件更新</h3>
+              <p className="sub" style={{ marginBottom: 0 }}>
+                {appVersion ? `当前版本 v${appVersion}` : '当前版本未知'}
+                {updateInfo?.latest ? ` · 最新 v${updateInfo.latest}${updateInfo.hasUpdate ? '（有新版本）' : ''}` : ''}
+              </p>
+            </div>
+            <Button type="primary" className="btn primary" disabled={updateBusy} onClick={() => void checkUpdate()}>
+              {updateBusy ? '检查中…' : '检查更新'}
+            </Button>
           </div>
-          <Button type="primary" className="btn primary" disabled={updateBusy} onClick={() => void checkUpdate()}>
-            {updateBusy ? '检查中…' : '检查更新'}
-          </Button>
+          {updateInfo?.hasUpdate && (
+            <p className="sub" style={{ margin: '8px 0 0' }}>
+              {updateInfo.belowMin
+                ? `当前版本已低于最低支持版本 v${updateInfo.minVersion}，请尽快升级；启动和定时检查也会弹出升级提示。`
+                : '有新版本时，右上角会出现醒目入口并自动弹出提示，点开即可查看更新内容并下载安装。'}
+            </p>
+          )}
+          {updateInfo?.error && (
+            <p className="sub" style={{ margin: '8px 0 0', color: 'var(--warn)' }}>{updateInfo.error}</p>
+          )}
         </div>
-        {updateInfo?.hasUpdate && (
-          <p className="sub" style={{ margin: '8px 0 0' }}>
-            {updateInfo.belowMin
-              ? `当前版本已低于最低支持版本 v${updateInfo.minVersion}，请尽快升级；启动和定时检查也会弹出升级提示。`
-              : '有新版本时，右上角会出现醒目入口并自动弹出提示，点开即可查看更新内容并下载安装。'}
-          </p>
-        )}
-        {updateInfo?.error && (
-          <p className="sub" style={{ margin: '8px 0 0', color: 'var(--warn)' }}>{updateInfo.error}</p>
-        )}
+
+        <div className="set-card">
+          <div className="card-head">
+            <div>
+              <h3>开机自启</h3>
+              <p className="sub" style={{ marginBottom: 0 }}>
+                登录系统后自动启动 S-BOT 并直接显示首页；关闭窗口不会退出程序（最小化到系统托盘）。
+              </p>
+            </div>
+            <Button type="primary"
+              className={`btn ${autoLaunch?.enabled ? 'primary' : ''}`}
+              disabled={autoLaunchBusy || autoLaunch == null || autoLaunch.supported === false}
+              onClick={() => void toggleAutoLaunch()}
+            >
+              {autoLaunchBusy ? '设置中…' : autoLaunch == null ? '读取中…' : autoLaunch.enabled ? '已开启' : '已关闭'}
+            </Button>
+          </div>
+          {autoLaunch && autoLaunch.supported === false && (
+            <p className="sub" style={{ margin: '8px 0 0' }}>
+              {autoLaunch.dev ? '当前为开发模式，开机自启需在安装版 S-BOT 中设置。' : (autoLaunch.error || '当前系统不支持开机自启。')}
+            </p>
+          )}
+          {autoLaunch?.error && autoLaunch.supported !== false && (
+            <p className="sub" style={{ margin: '8px 0 0', color: 'var(--warn)' }}>{autoLaunch.error}</p>
+          )}
+        </div>
       </div>
 
-      <div className="set-card">
+      <div className="set-card settings-appearance-card">
         <h3>外观</h3>
         <p className="sub">选择界面配色，跟随系统会随操作系统的亮/暗模式自动切换。</p>
         <div className="theme-options">
@@ -1344,32 +1372,6 @@ export default function SettingsPage({ onToast, onSaved, onKbChanged, onMattermo
             </Button>
           ))}
         </div>
-      </div>
-
-      <div className="set-card">
-        <div className="card-head">
-          <div>
-            <h3>开机自启</h3>
-            <p className="sub" style={{ marginBottom: 0 }}>
-              默认开启：登录系统后自动启动 S-BOT 并直接显示首页；关闭窗口不会退出程序（最小化到系统托盘）。
-            </p>
-          </div>
-          <Button type="primary"
-            className={`btn ${autoLaunch?.enabled ? 'primary' : ''}`}
-            disabled={autoLaunchBusy || autoLaunch == null || autoLaunch.supported === false}
-            onClick={() => void toggleAutoLaunch()}
-          >
-            {autoLaunchBusy ? '设置中…' : autoLaunch == null ? '读取中…' : autoLaunch.enabled ? '已开启' : '已关闭'}
-          </Button>
-        </div>
-        {autoLaunch && autoLaunch.supported === false && (
-          <p className="sub" style={{ margin: '8px 0 0' }}>
-            {autoLaunch.dev ? '当前为开发模式，开机自启需在安装版 S-BOT 中设置。' : (autoLaunch.error || '当前系统不支持开机自启。')}
-          </p>
-        )}
-        {autoLaunch?.error && autoLaunch.supported !== false && (
-          <p className="sub" style={{ margin: '8px 0 0', color: 'var(--warn)' }}>{autoLaunch.error}</p>
-        )}
       </div>
 
       <div className="set-card">
