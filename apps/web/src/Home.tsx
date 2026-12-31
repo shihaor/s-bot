@@ -1,8 +1,27 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Agent, Conversation, Message, Task } from '@sbot/shared';
+import { Bubble, Prompts, Sender, Welcome, XProvider } from '@ant-design/x';
+import { theme as antdTheme } from 'antd';
 import { fetchHomeGreeting, fetchMessageCenter, fetchMessages, type HomeActionView, type HomeGreetingResult, type HomeGreetingStats, type UnifiedMessage } from './api';
 import { EmojiPicker } from './EmojiPicker';
 import { Markdown } from './markdown';
+import { getThemeMode, onThemeChange, resolveTheme, type ResolvedTheme } from './theme';
+
+/** 首页 Ant Design X 试点：让 X 组件跟随 S-BOT 现有深色/浅色主题 */
+function useResolvedTheme(): ResolvedTheme {
+  const [resolved, setResolved] = useState<ResolvedTheme>(() => resolveTheme(getThemeMode()));
+  useEffect(() => {
+    const update = () => setResolved(resolveTheme(getThemeMode()));
+    const off = onThemeChange(update);
+    const mq = window.matchMedia('(prefers-color-scheme: light)');
+    mq.addEventListener?.('change', update);
+    return () => {
+      off();
+      mq.removeEventListener?.('change', update);
+    };
+  }, []);
+  return resolved;
+}
 
 export interface ChainPendingHandoff {
   type?: string;
@@ -822,8 +841,24 @@ export default function Home({
   const [pickerError, setPickerError] = useState('');
   const [newAgent, setNewAgent] = useState({ name: '', role: '', skills: '', description: '', systemPrompt: '' });
 
-  const inputRef = useRef<HTMLTextAreaElement | null>(null);
+  const senderRef = useRef<React.ComponentRef<typeof Sender> | null>(null);
   const emojiWrapRef = useRef<HTMLDivElement | null>(null);
+  const resolvedTheme = useResolvedTheme();
+  const antdThemeConfig = useMemo(() => ({
+    algorithm: resolvedTheme === 'dark' ? antdTheme.darkAlgorithm : antdTheme.defaultAlgorithm,
+    token: {
+      colorPrimary: '#5b8cff',
+      colorBgBase: resolvedTheme === 'dark' ? '#0a0c10' : '#f4f6fb',
+      colorBgContainer: resolvedTheme === 'dark' ? '#11141a' : '#ffffff',
+      colorBgElevated: resolvedTheme === 'dark' ? '#161a21' : '#ffffff',
+      colorBorder: resolvedTheme === 'dark' ? '#222833' : '#d7dfeb',
+      colorText: resolvedTheme === 'dark' ? '#e6eaf2' : '#1b2333',
+      colorTextSecondary: resolvedTheme === 'dark' ? '#8a93a6' : '#59657c',
+      colorFillSecondary: resolvedTheme === 'dark' ? '#171b22' : '#edf1f8',
+      borderRadius: 10,
+      fontFamily: "system-ui, -apple-system, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', sans-serif",
+    },
+  }), [resolvedTheme]);
   const agentThreadRefs = useRef<Record<string, HTMLDivElement | null>>({});
   const lastGreetingSubRef = useRef('');
   const greetingStatsRef = useRef<HomeGreetingStats>({
@@ -855,14 +890,6 @@ export default function Home({
       .catch(() => { /* 消息中心未配置时忽略 */ });
     return () => { cancelled = true; };
   }, [resetKey]);
-
-  // 输入框高度随内容自动增长（与聊天输入框一致的 textarea 体验）
-  useEffect(() => {
-    const el = inputRef.current;
-    if (!el) return;
-    el.style.height = 'auto';
-    el.style.height = `${Math.min(el.scrollHeight, 176)}px`;
-  }, [prompt]);
 
   useEffect(() => {
     if (!emojiOpen) return;
@@ -1134,12 +1161,7 @@ export default function Home({
     setCareVisible(false);
     careDismissedRef.current = false;
     scheduleIdle();
-    requestAnimationFrame(() => {
-      const el = inputRef.current;
-      if (!el) return;
-      el.focus();
-      el.setSelectionRange(el.value.length, el.value.length);
-    });
+    requestAnimationFrame(() => senderRef.current?.focus());
     onToast('已填入输入框，可补充后按 Enter 发送');
   }
 
@@ -1147,7 +1169,7 @@ export default function Home({
     const value = String(textOverride ?? prompt).trim();
     if (!value) {
       onToast('先输入一句话，或点击待办 / 项目卡片自动填入');
-      inputRef.current?.focus();
+      senderRef.current?.focus();
       return;
     }
     if (busy) return;
@@ -1261,48 +1283,22 @@ export default function Home({
   }
 
   function insertEmoji(emoji: string) {
-    const el = inputRef.current;
-    const start = el?.selectionStart ?? prompt.length;
-    const end = el?.selectionEnd ?? prompt.length;
-    setPrompt(prompt.slice(0, start) + emoji + prompt.slice(end));
+    senderRef.current?.insert(emoji, 'cursor');
     setEmojiOpen(false);
-    requestAnimationFrame(() => {
-      const node = inputRef.current;
-      if (!node) return;
-      node.focus();
-      const pos = start + emoji.length;
-      node.setSelectionRange(pos, pos);
-    });
   }
 
   function insertChar(ch: string) {
-    const el = inputRef.current;
-    const start = el?.selectionStart ?? prompt.length;
-    const end = el?.selectionEnd ?? prompt.length;
-    setPrompt(prompt.slice(0, start) + ch + prompt.slice(end));
-    requestAnimationFrame(() => {
-      const node = inputRef.current;
-      if (!node) return;
-      node.focus();
-      const pos = start + ch.length;
-      node.setSelectionRange(pos, pos);
-    });
+    senderRef.current?.insert(ch, 'cursor');
   }
 
-  function onComposerKeyDown(e: React.KeyboardEvent<HTMLTextAreaElement>) {
-    if (e.key === 'Escape') {
-      if (emojiOpen) {
-        setEmojiOpen(false);
-        return;
-      }
-      setComposerFocused(false);
-      inputRef.current?.blur();
+  function onComposerKeyDown(e: React.KeyboardEvent) {
+    if (e.key !== 'Escape') return;
+    if (emojiOpen) {
+      setEmojiOpen(false);
       return;
     }
-    if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
-      e.preventDefault();
-      void submitText();
-    }
+    setComposerFocused(false);
+    senderRef.current?.blur();
   }
 
   const careStuckAlert = alerts.find((a) => a.kind === 'stuck');
@@ -1427,6 +1423,7 @@ export default function Home({
       : 'green';
 
   return (
+    <XProvider theme={antdThemeConfig}>
     <div
       className={`page home-new${typing ? ' typing' : ''}${chain ? ' has-chain' : ''}${companion.length > 0 ? ' has-companion' : ''}${action ? ' has-action' : ''}`}
       onPointerDown={bumpActivity}
@@ -1653,21 +1650,32 @@ export default function Home({
         {/* 主区域：问候 + AI 任务链/关怀 */}
         <section className="hp-col hp-center">
           <div className={`hp-hero${chain ? ' has-chain' : ''}`}>
-            <div className="hp-date">
-              <span>{dateText}</span>
-              {aiGreeting?.source === 'ai' && <span className="hp-ai-tag" title="结合当前时间、节日和任务概况由 AI 生成">✦ AI 问候</span>}
-              {heroFestival && (
-                <span className="hp-festival-tag">
-                  {heroFestival.daysUntil <= 0 ? `今天${heroFestival.name}` : `距${heroFestival.name} ${heroFestival.daysUntil} 天`}
-                  {heroFestival.restDays && heroFestival.restDays >= 2 ? ` · 预计连休 ${heroFestival.restDays} 天` : ''}
+            <Welcome
+              variant="borderless"
+              className="hp-x-welcome"
+              icon={<span className="hp-x-welcome-icon">S</span>}
+              title={(
+                <>
+                  <div className="hp-date">
+                    <span>{dateText}</span>
+                    {aiGreeting?.source === 'ai' && <span className="hp-ai-tag" title="结合当前时间、节日和任务概况由 AI 生成">✦ AI 问候</span>}
+                    {heroFestival && (
+                      <span className="hp-festival-tag">
+                        {heroFestival.daysUntil <= 0 ? `今天${heroFestival.name}` : `距${heroFestival.name} ${heroFestival.daysUntil} 天`}
+                        {heroFestival.restDays && heroFestival.restDays >= 2 ? ` · 预计连休 ${heroFestival.restDays} 天` : ''}
+                      </span>
+                    )}
+                  </div>
+                  <span className="hp-x-welcome-h1">{heroGreet}，<em>{name}</em></span>
+                </>
+              )}
+              description={(
+                <span className={`hp-hero-sub${heroSubDone ? '' : ' hp-typewriter'}`} title={heroSub}>
+                  {typedHeroSub}
+                  {!heroSubDone && <i className="hp-type-caret" aria-hidden="true" />}
                 </span>
               )}
-            </div>
-            <h1>{heroGreet}，<em>{name}</em></h1>
-            <p className={`hp-hero-sub${heroSubDone ? '' : ' hp-typewriter'}`} title={heroSub}>
-              {typedHeroSub}
-              {!heroSubDone && <i className="hp-type-caret" aria-hidden="true" />}
-            </p>
+            />
 
             {action && (
               <HomeActionCard
@@ -1680,19 +1688,20 @@ export default function Home({
             )}
 
             {!chain && companion.length === 0 && !action && !careVisible && careBubbles.length > 0 && (
-              <div className="hp-quick-tips">
-                <span className="hp-tip-label">试试</span>
-                {careBubbles.slice(0, 3).map((b) => (
-                  <button
-                    key={b.label}
-                    type="button"
-                    className="hp-tip-bubble"
-                    disabled={busy}
-                    onClick={() => sendBubble(b.prompt)}
-                  >
-                    {b.label}
-                  </button>
-                ))}
+              <div className="hp-x-prompts-wrap">
+                <Prompts
+                  className="hp-x-prompts"
+                  title={<span className="hp-tip-label">试试</span>}
+                  wrap
+                  fadeIn
+                  items={careBubbles.slice(0, 3).map((b, i) => ({ key: `tip-${i}`, label: b.label }))}
+                  onItemClick={({ data }) => {
+                    if (busy) return;
+                    const idx = Number(String(data.key).split('-')[1]);
+                    const hit = careBubbles[idx];
+                    if (hit) sendBubble(hit.prompt);
+                  }}
+                />
               </div>
             )}
 
@@ -1705,30 +1714,32 @@ export default function Home({
                   </div>
                   <button type="button" className="hp-chain-close" onClick={onDismissCompanion} title="收起对话">×</button>
                 </div>
-                <div className="hp-companion-thread">
+                <div className="hp-companion-thread hp-x-bubbles">
                   {companion.map((m) => (
-                    <div key={m.id} className={`hp-companion-msg ${m.role}`}>
-                      {m.role === 'bot' && <span className="hp-companion-av">S</span>}
-                      <div className={`hp-companion-bubble${m.role === 'bot' ? ' md-preview' : ''}`}>
-                        {m.role === 'bot' ? <Markdown text={m.text} /> : m.text}
-                      </div>
-                    </div>
+                    <Bubble
+                      key={m.id}
+                      className={`hp-x-bubble ${m.role}`}
+                      placement={m.role === 'user' ? 'end' : 'start'}
+                      variant="filled"
+                      shape="corner"
+                      avatar={m.role === 'bot' ? <span className="hp-companion-av">S</span> : undefined}
+                      content={m.role === 'bot' ? <Markdown text={m.text} /> : m.text}
+                    />
                   ))}
                 </div>
                 {companionBubbles.length > 0 && (
-                  <div className="hp-tip-bubbles">
-                    {companionBubbles.map((b) => (
-                      <button
-                        key={b.label}
-                        type="button"
-                        className="hp-tip-bubble"
-                        disabled={busy}
-                        onClick={() => sendBubble(b.prompt)}
-                      >
-                        {b.label}
-                      </button>
-                    ))}
-                  </div>
+                  <Prompts
+                    className="hp-x-prompts hp-x-companion-prompts"
+                    wrap
+                    fadeIn
+                    items={companionBubbles.map((b, i) => ({ key: `comp-${i}`, label: b.label }))}
+                    onItemClick={({ data }) => {
+                      if (busy) return;
+                      const idx = Number(String(data.key).split('-')[1]);
+                      const hit = companionBubbles[idx];
+                      if (hit) sendBubble(hit.prompt);
+                    }}
+                  />
                 )}
                 <div className="hp-companion-foot">想继续聊就直接在底部输入框说；需要我做事时会自动拆成任务链。</div>
               </div>
@@ -2282,58 +2293,57 @@ export default function Home({
         </section>
       </div>
 
-      {/* 底部通栏输入框：直接复用聊天输入框样式与结构 */}
+      {/* 底部通栏输入框：Ant Design X Sender 试点 */}
       <div className="hp-composer-dock">
-        <footer className="composer-wrap hp-chat-composer">
-          <div className="composer-box">
-            <textarea
-              ref={inputRef}
-              data-tour="home-composer"
+        <footer className="composer-wrap hp-chat-composer hp-x-composer">
+          <div data-tour="home-composer" className="hp-x-sender-wrap">
+            <Sender
+              ref={senderRef}
+              className="hp-x-sender"
               value={prompt}
-              onChange={(e) => setPrompt(e.target.value)}
+              loading={busy}
+              onChange={(value) => { setPrompt(value); bumpActivity(); }}
+              onSubmit={(message) => {
+                const value = String(message ?? '').trim();
+                if (!value || busy) return;
+                setPrompt('');
+                void submitText(value);
+              }}
               onFocus={() => { setComposerFocused(true); bumpActivity(); }}
               onBlur={() => { if (!prompt.trim()) setComposerFocused(false); }}
-              onKeyDown={onComposerKeyDown}
+              onKeyDown={(e) => onComposerKeyDown(e as unknown as React.KeyboardEvent)}
               placeholder={busy ? 'AI 正在思考…' : '一句话告诉 S-BOT 要做什么，或者聊聊今天的心情、天气…'}
-              rows={1}
+              autoSize={{ minRows: 1, maxRows: 5 }}
+              prefix={(
+                <div className="hp-x-sender-tools">
+                  <div className="emoji-anchor" ref={emojiWrapRef}>
+                    <button
+                      type="button"
+                      className={`tool emoji-btn${emojiOpen ? ' on' : ''}`}
+                      title="表情 / 颜文字"
+                      onClick={() => setEmojiOpen((v) => !v)}
+                    >
+                      😀
+                    </button>
+                    {emojiOpen && <EmojiPicker onPick={insertEmoji} />}
+                  </div>
+                  <button
+                    type="button"
+                    className="tool"
+                    title="附件（首页输入复用聊天框，进入会话后可添加附件）"
+                    onClick={() => onToast('首页输入暂不发送附件；进入智能体会话后可直接拖入文件')}
+                  >
+                    📎
+                  </button>
+                  <button type="button" className="tool at" title="提及" onClick={() => insertChar('@')}>@</button>
+                  <button type="button" className="tool at" title="命令" onClick={() => insertChar('/')}>/</button>
+                </div>
+              )}
             />
-            <div className="composer-bar">
-              <div className="emoji-anchor" ref={emojiWrapRef}>
-                <button
-                  type="button"
-                  className={`tool emoji-btn${emojiOpen ? ' on' : ''}`}
-                  title="表情 / 颜文字"
-                  onClick={() => setEmojiOpen((v) => !v)}
-                >
-                  😀
-                </button>
-                {emojiOpen && <EmojiPicker onPick={insertEmoji} />}
-              </div>
-              <button
-                type="button"
-                className="tool"
-                title="附件（首页输入复用聊天框，进入会话后可添加附件）"
-                onClick={() => onToast('首页输入暂不发送附件；进入智能体会话后可直接拖入文件')}
-              >
-                📎
-              </button>
-              <button type="button" className="tool at" title="提及" onClick={() => insertChar('@')}>@</button>
-              <button type="button" className="tool at" title="命令" onClick={() => insertChar('/')}>/</button>
-              <div className="spacer" />
-              <button
-                type="button"
-                className="send"
-                onClick={() => void submitText()}
-                disabled={busy || !prompt.trim()}
-                title="发送（Enter）"
-              >
-                {busy ? '…' : '↑'}
-              </button>
-            </div>
           </div>
           <div className="hints">
             <span><kbd>Enter</kbd> 发送 · <kbd>Shift</kbd>+<kbd>Enter</kbd> 换行 · Esc 退出输入</span>
-            <span>{busy ? 'AI 正在拆解任务链并指派智能体…' : typing ? '输入中…' : '复用聊天输入框'}</span>
+            <span>{busy ? 'AI 正在拆解任务链并指派智能体…' : typing ? '输入中…' : 'Ant Design X Sender 试点'}</span>
           </div>
         </footer>
       </div>
@@ -2643,5 +2653,6 @@ export default function Home({
         </div>
       )}
     </div>
+    </XProvider>
   );
 }

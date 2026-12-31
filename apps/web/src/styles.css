@@ -4973,3 +4973,119 @@ html { transition: background-color 0.16s ease, color 0.16s ease; }
   .server-terminal-target { display: none; }
   .server-terminal-ai-row { flex-direction: column; align-items: stretch; }
 }
+
+/* ---------- 首页 Ant Design X 试点 ---------- */
+.hp-x-welcome {
+  flex-direction: column !important;
+  align-items: center !important;
+  padding: 0 !important;
+  background: transparent !important;
+  text-align: center !important;
+}
+.hp-x-welcome .ant-welcome-icon {
+  margin: 0 0 10px !important;
+  width: auto !important;
+  height: auto !important;
+  background: transparent !important;
+}
+.hp-x-welcome-icon {
+  width: 46px;
+  height: 46px;
+  border-radius: 14px;
+  display: grid;
+  place-items: center;
+  font-weight: 800;
+  font-size: 21px;
+  color: #ffa23c;
+  background: radial-gradient(circle at 50% 130%, #6e0b06, #22090a);
+  border: 1px solid rgba(255, 82, 48, 0.35);
+  box-shadow: 0 0 20px rgba(255, 60, 30, 0.28), inset 0 0 12px rgba(255, 80, 40, 0.18);
+}
+.hp-x-welcome .ant-welcome-content-wrapper {
+  align-items: center !important;
+  gap: 0 !important;
+}
+.hp-x-welcome .ant-welcome-title {
+  margin: 0 !important;
+  padding: 0 !important;
+  font-size: inherit !important;
+  font-weight: inherit !important;
+  line-height: inherit !important;
+  color: var(--text) !important;
+}
+.hp-x-welcome .hp-date { margin-bottom: 8px; }
+.hp-x-welcome-h1 {
+  display: block;
+  font-size: clamp(28px, 3.3vw, 42px);
+  font-weight: 760;
+  letter-spacing: -0.02em;
+  line-height: 1.16;
+  color: var(--text);
+}
+.hp-x-welcome-h1 em {
+  font-style: normal;
+  background: linear-gradient(90deg, #a9c2ff, #67e2bb);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+.hp-x-welcome .ant-welcome-description {
+  margin: 0 !important;
+  color: inherit !important;
+  font-size: inherit !important;
+  text-align: center !important;
+}
+.hp-x-welcome .hp-hero-sub { margin-top: 12px; }
+.hp-x-prompts-wrap { margin-top: 14px; width: 100%; display: flex; justify-content: center; }
+.hp-x-prompts { max-width: 100%; }
+.hp-x-prompts .ant-prompts-title { font-size: 10px; color: var(--text-faint); margin-bottom: 6px; }
+.hp-x-prompts .ant-prompts-list { gap: 7px !important; }
+.hp-x-prompts .ant-prompts-item {
+  border-radius: 999px !important;
+  border: 1px solid var(--border-soft) !important;
+  background: var(--bg-soft) !important;
+  color: var(--text-dim) !important;
+  padding: 5px 10px !important;
+  transition: border-color 0.15s, background-color 0.15s, color 0.15s, transform 0.15s;
+}
+.hp-x-prompts .ant-prompts-item:hover {
+  border-color: rgba(91, 140, 255, 0.45) !important;
+  background: var(--bg-hover) !important;
+  color: var(--text) !important;
+  transform: translateY(-1px);
+}
+.hp-x-prompts .ant-prompts-content { font-size: 10.5px !important; }
+.hp-x-prompts .ant-prompts-label { color: inherit !important; }
+.hp-x-bubbles { gap: 8px; }
+.hp-x-bubble { max-width: 100%; }
+.hp-x-bubble .ant-bubble-content { font-size: 11.5px; line-height: 1.65; }
+.hp-x-bubble.bot .ant-bubble-content { background: rgba(91, 140, 255, 0.1); border: 1px solid rgba(91, 140, 255, 0.22); color: var(--text-dim); }
+.hp-x-bubble.user .ant-bubble-content { background: rgba(61, 220, 151, 0.1); border: 1px solid rgba(61, 220, 151, 0.24); color: var(--text); }
+.hp-x-companion-prompts { margin-top: 9px; padding-top: 8px; border-top: 1px dashed var(--border-soft); }
+.hp-x-composer .hp-x-sender-wrap { width: 100%; }
+.hp-x-sender {
+  background: var(--bg-elev) !important;
+  border: 1px solid var(--border) !important;
+  border-radius: 14px !important;
+  padding: 8px 10px 8px 12px !important;
+  box-shadow: none !important;
+}
+.hp-x-sender:focus-within { border-color: #34508f !important; }
+.hp-x-sender .ant-sender-content { align-items: flex-end !important; gap: 8px !important; }
+.hp-x-sender .ant-sender-input { font-size: 13px !important; color: var(--text) !important; background: transparent !important; }
+.hp-x-sender .ant-sender-input::placeholder { color: var(--text-faint) !important; }
+.hp-x-sender .ant-sender-prefix { align-self: flex-end; padding-bottom: 3px; flex: 0 0 auto; }
+.hp-x-sender-tools { display: flex; align-items: center; gap: 2px; position: relative; }
+.hp-x-sender-tools .tool {
+  width: 28px; height: 28px; border-radius: 8px; display: grid; place-items: center;
+  color: var(--text-dim); font-size: 13px; background: transparent; border: 0; cursor: pointer;
+}
+.hp-x-sender-tools .tool:hover { background: var(--bg-hover); color: var(--text); }
+.hp-x-sender .ant-sender-actions-list { align-self: flex-end; }
+.hp-x-sender .ant-sender-actions-btn { width: 32px; height: 32px; border-radius: 10px; background: var(--accent); color: #fff; }
+.hp-x-sender .ant-sender-actions-btn:hover { background: #4a7bf0; }
+.hp-x-sender .ant-sender-actions-btn:disabled { background: #252b36; color: #5a6376; }
+[data-theme="light"] .hp-x-sender .ant-sender-actions-btn:disabled { background: #e3e8f1; color: #9aa5b8; }
+[data-theme="light"] .hp-x-sender { background: #ffffff !important; }
+[data-theme="light"] .hp-x-sender:focus-within { border-color: #8fa9e8 !important; }
+[data-theme="light"] .hp-x-bubble.bot .ant-bubble-content { color: #2b3d55; }
