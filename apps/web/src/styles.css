@@ -4982,25 +4982,6 @@ html { transition: background-color 0.16s ease, color 0.16s ease; }
   background: transparent !important;
   text-align: center !important;
 }
-.hp-x-welcome .ant-welcome-icon {
-  margin: 0 0 10px !important;
-  width: auto !important;
-  height: auto !important;
-  background: transparent !important;
-}
-.hp-x-welcome-icon {
-  width: 46px;
-  height: 46px;
-  border-radius: 14px;
-  display: grid;
-  place-items: center;
-  font-weight: 800;
-  font-size: 21px;
-  color: #ffa23c;
-  background: radial-gradient(circle at 50% 130%, #6e0b06, #22090a);
-  border: 1px solid rgba(255, 82, 48, 0.35);
-  box-shadow: 0 0 20px rgba(255, 60, 30, 0.28), inset 0 0 12px rgba(255, 80, 40, 0.18);
-}
 .hp-x-welcome .ant-welcome-content-wrapper {
   align-items: center !important;
   gap: 0 !important;

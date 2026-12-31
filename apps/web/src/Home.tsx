@@ -1653,7 +1653,6 @@ export default function Home({
             <Welcome
               variant="borderless"
               className="hp-x-welcome"
-              icon={<span className="hp-x-welcome-icon">S</span>}
               title={(
                 <>
                   <div className="hp-date">
