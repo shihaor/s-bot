@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Agent, Conversation, Message, Task } from '@sbot/shared';
 import { Bubble, Prompts, Sender, Welcome, XProvider } from '@ant-design/x';
-import { theme as antdTheme } from 'antd';
+import { Badge, Button, Checkbox, Empty, Input, Modal, Select, Spin, Tag, Tooltip, Typography, theme as antdTheme } from 'antd';
 import { fetchHomeGreeting, fetchMessageCenter, fetchMessages, uploadFile, type HomeActionView, type HomeGreetingResult, type HomeGreetingStats, type UnifiedMessage } from './api';
 import { EmojiPicker } from './EmojiPicker';
 import { Markdown } from './markdown';
@@ -658,31 +658,30 @@ function HomeActionCard({
     <div className="hp-action-card">
       <div className="hp-action-head">
         <div className="hp-action-title-wrap">
-          <span className="hp-action-tag">工作台</span>
+          <Tag className="hp-action-tag">工作台</Tag>
           <b>{action.title}</b>
-          <span className={`hp-action-state ${action.status}`}>{statusText}</span>
+          <Tag className={`hp-action-state ${action.status}`}>{statusText}</Tag>
         </div>
         {action.status === 'completed' && (
-          <button type="button" className="hp-chain-close" onClick={onDismiss} title="收起">×</button>
+          <Button type="text" size="small" className="hp-chain-close" onClick={onDismiss} title="收起">×</Button>
         )}
       </div>
-      <p className="hp-action-reply">{action.reply}</p>
+      <Typography.Paragraph className="hp-action-reply">{action.reply}</Typography.Paragraph>
 
       {action.status !== 'completed' && action.status !== 'select_kb' && (
         <>
           {action.actionId === 'theme.configure' ? (
             <div className="hp-action-themes">
               {themeOptions.map((opt) => (
-                <button
+                <Button size="small"
                   key={opt.value}
-                  type="button"
                   className={`hp-theme-option${values.theme === opt.value ? ' active' : ''}`}
                   disabled={busy}
                   onClick={() => void pickTheme(opt.value)}
                 >
                   <span className={`hp-theme-swatch ${opt.value}`} />
                   <span><b>{opt.label}</b><em>{opt.hint}</em></span>
-                </button>
+                </Button>
               ))}
             </div>
           ) : (
@@ -691,25 +690,23 @@ function HomeActionCard({
                 <label key={f.key} className={`hp-action-field${f.key === 'keyContent' ? ' wide' : ''}`}>
                   <span>{f.label}{f.required && !f.hasValue ? ' *' : ''}</span>
                   {f.type === 'select' ? (
-                    <select
-                      className="input"
+                    <Select
+                      className="hp-x-control"
                       value={values[f.key] ?? ''}
-                      onChange={(e) => setValues((prev) => ({ ...prev, [f.key]: e.target.value }))}
-                    >
-                      {f.options?.map((opt) => (
-                        <option key={opt.value} value={opt.value}>{opt.label}</option>
-                      ))}
-                    </select>
+                      options={(f.options ?? []).map((opt) => ({ value: opt.value, label: opt.label }))}
+                      onChange={(value) => setValues((prev) => ({ ...prev, [f.key]: String(value ?? '') }))}
+                    />
                   ) : f.type === 'textarea' ? (
-                    <textarea
-                      className="input hp-action-textarea"
+                    <Input.TextArea
+                      className="hp-action-textarea"
                       value={values[f.key] ?? ''}
+                      autoSize={{ minRows: 2, maxRows: 6 }}
                       placeholder={f.hasValue ? '已填写，留空保持不变' : f.placeholder}
                       onChange={(e) => setValues((prev) => ({ ...prev, [f.key]: e.target.value }))}
                     />
                   ) : (
-                    <input
-                      className="input"
+                    <Input
+                      className="hp-x-control"
                       type={f.type === 'password' ? 'password' : f.type === 'number' ? 'number' : 'text'}
                       value={values[f.key] ?? ''}
                       placeholder={f.hasValue ? '已填写，留空保持不变' : f.placeholder}
@@ -724,11 +721,11 @@ function HomeActionCard({
           {action.error && <div className="hp-action-error">{action.error}</div>}
           <div className="hp-action-foot">
             {action.actionId !== 'theme.configure' && (
-              <button type="button" className="hp-care-btn primary" disabled={busy} onClick={() => void submit()}>
+              <Button type="primary" className="hp-care-btn" disabled={busy} onClick={() => void submit()}>
                 {busy ? '处理中…' : primaryLabel}
-              </button>
+              </Button>
             )}
-            <button type="button" className="hp-care-btn ghost" disabled={busy} onClick={onCancel}>取消</button>
+            <Button type="text" className="hp-care-btn" disabled={busy} onClick={onCancel}>取消</Button>
           </div>
         </>
       )}
@@ -737,39 +734,37 @@ function HomeActionCard({
         <>
           <div className="hp-kb-select-head">
             <span>共 {datasets.length} 个知识库，已选 {selectedKb.length} 个</span>
-            <button
-              type="button"
+            <Button type="link" size="small"
               className="hp-link"
               onClick={() => setSelectedKb(allSelected ? [] : datasets.map((d) => d.id))}
             >
               {allSelected ? '取消全选' : '全选'}
-            </button>
+            </Button>
           </div>
           <div className="hp-kb-list">
-            {datasets.length === 0 && <div className="hp-empty">RAGFlow 里还没有知识库，可直接完成或先去创建</div>}
+            {datasets.length === 0 && <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="RAGFlow 里还没有知识库，可直接完成或先去创建" />}
             {datasets.map((d) => {
               const on = selectedKb.includes(d.id);
               return (
-                <button
+                <Checkbox
                   key={d.id}
-                  type="button"
+                  checked={on}
                   className={`hp-kb-item${on ? ' on' : ''}`}
-                  onClick={() => toggleKb(d.id)}
+                  onChange={() => toggleKb(d.id)}
                 >
-                  <span className="hp-kb-check">{on ? '✓' : ''}</span>
                   <span className="hp-kb-info">
                     <b>{d.name}</b>
                     <em>{d.description || `${d.documentCount ?? 0} 个文档`}</em>
                   </span>
-                </button>
+                </Checkbox>
               );
             })}
           </div>
           <div className="hp-action-foot">
-            <button type="button" className="hp-care-btn primary" disabled={busy} onClick={() => void saveKb()}>
+            <Button type="primary" className="hp-care-btn" disabled={busy} onClick={() => void saveKb()}>
               {busy ? '保存中…' : '保存知识库选择并完成'}
-            </button>
-            <button type="button" className="hp-care-btn ghost" disabled={busy} onClick={onCancel}>取消</button>
+            </Button>
+            <Button type="text" className="hp-care-btn" disabled={busy} onClick={onCancel}>取消</Button>
           </div>
         </>
       )}
@@ -916,6 +911,7 @@ export default function Home({
       colorTextSecondary: resolvedTheme === 'dark' ? '#8a93a6' : '#59657c',
       colorFillSecondary: resolvedTheme === 'dark' ? '#171b22' : '#edf1f8',
       borderRadius: 10,
+      fontSize: 13,
       fontFamily: "system-ui, -apple-system, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', sans-serif",
     },
   }), [resolvedTheme]);
@@ -1555,8 +1551,7 @@ export default function Home({
       />
       {/* 左上角：今日待办 / 进行中的任务，只保留状态灯 + 数字，点击展开 */}
       <div className="hp-home-pills">
-        <button
-          type="button"
+        <Button size="small"
           className={`hp-duty-pill hp-corner-pill ${todoLevel}${openLeft === 'todo' ? ' active' : ''}`}
           onClick={() => setOpenLeft((v) => (v === 'todo' ? null : 'todo'))}
           title="点击展开今日待办"
@@ -1564,9 +1559,8 @@ export default function Home({
           <span className="hp-duty-light" />
           <span className="hp-duty-name">今日待办</span>
           <span className="hp-badge">{activeTasks.length}</span>
-        </button>
-        <button
-          type="button"
+        </Button>
+        <Button size="small"
           className={`hp-duty-pill hp-corner-pill ${projectLevel}${openLeft === 'projects' ? ' active' : ''}`}
           onClick={() => setOpenLeft((v) => (v === 'projects' ? null : 'projects'))}
           title="点击展开进行中的任务"
@@ -1574,9 +1568,8 @@ export default function Home({
           <span className="hp-duty-light" />
           <span className="hp-duty-name">进行中的任务</span>
           <span className="hp-badge">{projectCards.length}</span>
-        </button>
-        <button
-          type="button"
+        </Button>
+        <Button size="small"
           className={`hp-duty-pill hp-corner-pill history${openLeft === 'history' ? ' active' : ''}`}
           onClick={() => setOpenLeft((v) => (v === 'history' ? null : 'history'))}
           title="点击展开历史会话"
@@ -1584,7 +1577,7 @@ export default function Home({
           <span className="hp-duty-light" />
           <span className="hp-duty-name">历史会话</span>
           <span className="hp-badge">{history.length}</span>
-        </button>
+        </Button>
       </div>
 
       {openLeft && (
@@ -1606,18 +1599,18 @@ export default function Home({
                 </span>
               </div>
               <div className="hp-left-pop-actions">
-                {openLeft === 'todo' && <button className="hp-mini-btn" onClick={onNewTask}>+ 新建</button>}
+                {openLeft === 'todo' && <Button className="hp-mini-btn" onClick={onNewTask}>+ 新建</Button>}
                 {openLeft === 'history' && (
-                  <button className="hp-mini-btn" onClick={() => { onNewSession(); setOpenLeft(null); }}>+ 新会话</button>
+                  <Button className="hp-mini-btn" onClick={() => { onNewSession(); setOpenLeft(null); }}>+ 新会话</Button>
                 )}
-                <button type="button" className="hp-chain-close" onClick={() => setOpenLeft(null)} title="收起">×</button>
+                <Button type="text" size="small" className="hp-chain-close" onClick={() => setOpenLeft(null)} title="收起">×</Button>
               </div>
             </div>
 
             {openLeft === 'todo' ? (
               <>
                 <div className="hp-todo-list hp-left-scroll">
-                  {todoItems.length === 0 && <div className="hp-empty">今天没有未完成的待办</div>}
+                  {todoItems.length === 0 && <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="今天没有未完成的待办" />}
                   {todoItems.map((t) => {
                     const high = t.priority === 'high';
                     const tag = t.status === 'awaiting' ? '待确认' : t.status === 'doing' ? '进行中' : high ? '高优' : '待办';
@@ -1625,8 +1618,7 @@ export default function Home({
                     const meta = [t.projectTitle, t.dueDate ? `截止 ${fmtDue(t.dueDate, nowTs)}` : `${fmtAgo(t.createdAt, nowTs)}创建`].filter(Boolean).join(' · ');
                     return (
                       <div key={t.id} className="hp-todo-row">
-                        <button
-                          type="button"
+                        <Button size="small"
                           className="hp-todo-item"
                           onClick={() => fillInput(
                             t.status === 'awaiting'
@@ -1643,30 +1635,29 @@ export default function Home({
                           />
                           <span className="hp-todo-main">
                             <span className="hp-todo-title">{t.title}</span>
-                            <span className="hp-todo-meta"><span className={`hp-tag ${tagCls}`}>{tag}</span><span>{meta}</span></span>
+                            <span className="hp-todo-meta"><Tag className={`hp-tag ${tagCls}`}>{tag}</Tag><span>{meta}</span></span>
                           </span>
-                        </button>
-                        <button
-                          type="button"
+                        </Button>
+                        <Button type="text" size="small"
                           className="hp-task-del"
                           title="删除任务"
                           onClick={(e) => { e.stopPropagation(); onDeleteTasks([t.id], t.title); }}
                         >
                           ×
-                        </button>
+                        </Button>
                       </div>
                     );
                   })}
                 </div>
                 <div className="hp-panel-foot">
                   <span>已完成 {tasks.filter((t) => t.status === 'done').length} 项</span>
-                  <button className="hp-link" onClick={onGoTasks}>任务管理 →</button>
+                  <Button type="link" size="small" className="hp-link" onClick={onGoTasks}>任务管理 →</Button>
                 </div>
               </>
             ) : openLeft === 'projects' ? (
               <>
                 <div className="hp-project-list hp-left-scroll">
-                  {projectCards.length === 0 && <div className="hp-empty">暂无进行中的项目或任务</div>}
+                  {projectCards.length === 0 && <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无进行中的项目或任务" />}
                   {projectCards.map((p) => (
                     <div
                       key={p.id}
@@ -1679,15 +1670,14 @@ export default function Home({
                       <div className="hp-pc-top">
                         <span className="hp-pc-title">{p.title}</span>
                         <span className="hp-pc-top-right">
-                          <span className={`hp-tag ${p.tagClass}`}>{p.tag}</span>
-                          <button
-                            type="button"
+                          <Tag className={`hp-tag ${p.tagClass}`}>{p.tag}</Tag>
+                          <Button type="text" size="small"
                             className="hp-task-del"
                             title={p.taskIds.length > 1 ? `删除该项目下 ${p.taskIds.length} 个进行中任务` : '删除进行中任务'}
                             onClick={(e) => { e.stopPropagation(); onDeleteTasks(p.taskIds, p.title); }}
                           >
                             ×
-                          </button>
+                          </Button>
                         </span>
                       </div>
                       <div className="hp-pc-progress">
@@ -1697,7 +1687,7 @@ export default function Home({
                       <div className="hp-pc-line"><span className="hp-dot" /><span><b>最近进展：</b>{p.latest}</span></div>
                       <div className="hp-pc-line next"><span className="hp-dot" /><span><b>下一步：</b>{p.next}</span></div>
                       <div className="hp-pc-foot">
-                        <button
+                        <Button size="small"
                           className="hp-agent"
                           onClick={(e) => {
                             e.stopPropagation();
@@ -1708,7 +1698,7 @@ export default function Home({
                         >
                           <span className="hp-agent-av" style={{ background: `${p.agentColor}22`, border: `1px solid ${p.agentColor}88`, color: p.agentColor }}>{p.agentInitial}</span>
                           {p.agentName}
-                        </button>
+                        </Button>
                         <span>{p.updated ? `${p.updated}更新` : ''}</span>
                       </div>
                     </div>
@@ -1716,12 +1706,12 @@ export default function Home({
                 </div>
                 <div className="hp-panel-foot">
                   <span>共 {projectCards.length} 个进行中</span>
-                  <button className="hp-link" onClick={onGoTasks}>任务管理 →</button>
+                  <Button type="link" size="small" className="hp-link" onClick={onGoTasks}>任务管理 →</Button>
                 </div>
               </>
             ) : (
               <div className="hp-history-list hp-left-scroll">
-                {history.length === 0 && <div className="hp-empty">还没有历史会话，聊一句或拆解一个任务就会保存在这里</div>}
+                {history.length === 0 && <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="还没有历史会话，聊一句或拆解一个任务就会保存在这里" />}
                 {history.map((s) => {
                   const isActive = activeSessionId === s.id;
                   const count = s.kind === 'chain'
@@ -1733,21 +1723,20 @@ export default function Home({
                   const metaLabel = s.kind === 'chain' ? `${count} 个任务` : s.kind === 'chat' ? `${count} 轮对话` : '配置记录';
                   return (
                     <div key={s.id} className={`hp-history-item${isActive ? ' active' : ''}`}>
-                      <button type="button" className="hp-history-main" onClick={() => { onOpenSession(s.id); setOpenLeft(null); }}>
-                        <span className={`hp-history-kind ${s.kind}`}>{kindLabel}</span>
+                      <Button size="small" className="hp-history-main" onClick={() => { onOpenSession(s.id); setOpenLeft(null); }}>
+                        <Tag className={`hp-history-kind ${s.kind}`}>{kindLabel}</Tag>
                         <span className="hp-history-text">
                           <b>{s.title}</b>
                           <em>{fmtAgo(s.updatedAt, nowTs)} · {metaLabel}</em>
                         </span>
-                      </button>
-                      <button
-                        type="button"
+                      </Button>
+                      <Button type="text" size="small"
                         className="hp-history-del"
                         title="删除记录"
                         onClick={(e) => { e.stopPropagation(); onDeleteSession(s.id); }}
                       >
                         ×
-                      </button>
+                      </Button>
                     </div>
                   );
                 })}
@@ -1757,8 +1746,7 @@ export default function Home({
         </>
       )}
 
-      <button
-        type="button"
+      <Button size="small"
         className={`hp-duty-pill ${dutyLevel}`}
         onClick={() => setDutyOpen(true)}
         title="查看 AI 值班详情"
@@ -1766,7 +1754,7 @@ export default function Home({
         <span className="hp-duty-light" />
         <span className="hp-duty-name">AI 值班</span>
         <span className="hp-duty-state">{dutyStateText}</span>
-      </button>
+      </Button>
 
       <div className="hp-grid">
         {/* 主区域：问候 + AI 任务链/关怀 */}
@@ -1830,10 +1818,10 @@ export default function Home({
               <div className="hp-companion-card">
                 <div className="hp-companion-head">
                   <div>
-                    <span className="hp-companion-tag">陪伴对话</span>
+                    <Tag className="hp-companion-tag">陪伴对话</Tag>
                     <b>和 S-BOT 聊聊</b>
                   </div>
-                  <button type="button" className="hp-chain-close" onClick={onDismissCompanion} title="收起对话">×</button>
+                  <Button type="text" size="small" className="hp-chain-close" onClick={onDismissCompanion} title="收起对话">×</Button>
                 </div>
                 <div className="hp-companion-thread hp-x-bubbles">
                   {companion.map((m) => (
@@ -1879,7 +1867,7 @@ export default function Home({
               <div className="hp-chain-card">
                 <div className="hp-chain-head">
                   <div className="hp-chain-title-wrap">
-                    <span className="hp-chain-tag">任务链</span>
+                    <Tag className="hp-chain-tag">任务链</Tag>
                     <b>{chain.title}</b>
                     {chain.status === 'planning' ? (
                       <span className="hp-chain-state planning">AI 规划中…</span>
@@ -1902,7 +1890,7 @@ export default function Home({
                     )}
                   </div>
                   {chain.status !== 'planning' && (
-                    <button type="button" className="hp-chain-close" onClick={onDismissChain} title="收起任务链">×</button>
+                    <Button type="text" size="small" className="hp-chain-close" onClick={onDismissChain} title="收起任务链">×</Button>
                   )}
                 </div>
 
@@ -1933,7 +1921,7 @@ export default function Home({
                             <div className="hp-chain-step-main">
                               <div className="hp-chain-step-top">
                                 <b>{s.title}</b>
-                                <span className={`hp-tag ${state.cls}`}>{state.label}</span>
+                                <Tag className={`hp-tag ${state.cls}`}>{state.label}</Tag>
                               </div>
                               <p>{compact(s.description, 96)}</p>
                               {!s.agentId && (
@@ -1964,39 +1952,32 @@ export default function Home({
                                   )}
                                   <div className="hp-handoff-actions">
                                     {s.pendingHandoff.targetId && onAcceptChainHandoff && (
-                                      <button
-                                        type="button"
-                                        className="hp-care-btn primary"
+                                      <Button type="primary" className="hp-care-btn"
                                         onClick={() => void onAcceptChainHandoff(s.taskId, s.pendingHandoff!.targetId!)}
                                       >
                                         同意，转交并继续执行
-                                      </button>
+                                      </Button>
                                     )}
                                     {(s.pendingHandoff.suggestedAgents ?? []).slice(0, 3).map((ag) => (
-                                      <button
-                                        key={ag.id}
-                                        type="button"
-                                        className="hp-care-btn primary"
+                                      <Button type="primary"
+                                        key={ag.id} className="hp-care-btn"
                                         onClick={() => void onAcceptChainHandoff?.(s.taskId, ag.id)}
                                       >
                                         转交给「{ag.name}」
-                                      </button>
+                                      </Button>
                                     ))}
-                                    <button
-                                      type="button"
+                                    <Button
                                       className="hp-care-btn"
                                       onClick={() => openAgentPickerForStep(s.taskId, 'pick')}
                                     >
                                       选择其他智能体
-                                    </button>
+                                    </Button>
                                     {onDismissChainHandoff && (
-                                      <button
-                                        type="button"
-                                        className="hp-care-btn ghost"
+                                      <Button type="text" className="hp-care-btn"
                                         onClick={() => onDismissChainHandoff(s.taskId)}
                                       >
                                         暂不转派
-                                      </button>
+                                      </Button>
                                     )}
                                   </div>
                                 </div>
@@ -2022,21 +2003,18 @@ export default function Home({
                                   )}
                                   <div className="hp-handoff-actions">
                                     {s.convId && (
-                                      <button
-                                        type="button"
-                                        className="hp-care-btn primary"
+                                      <Button type="primary" className="hp-care-btn"
                                         onClick={() => onOpenConversation(s.convId!)}
                                       >
                                         去会话回复
-                                      </button>
+                                      </Button>
                                     )}
-                                    <button
-                                      type="button"
+                                    <Button
                                       className="hp-care-btn"
                                       onClick={() => void onContinueChainWait?.(s.taskId)}
                                     >
                                       已回复，继续下一步
-                                    </button>
+                                    </Button>
                                   </div>
                                 </div>
                               )}
@@ -2055,23 +2033,23 @@ export default function Home({
                                   {canAssign && (
                                     !s.agentId ? (
                                       <>
-                                        <button type="button" className="hp-chain-step-btn primary" onClick={() => openAgentPickerForStep(s.taskId, 'pick')}>
+                                        <Button type="primary" className="hp-chain-step-btn" onClick={() => openAgentPickerForStep(s.taskId, 'pick')}>
                                           选择智能体
-                                        </button>
-                                        <button type="button" className="hp-chain-step-btn" onClick={() => openAgentPickerForStep(s.taskId, 'create')}>
+                                        </Button>
+                                        <Button className="hp-chain-step-btn" onClick={() => openAgentPickerForStep(s.taskId, 'create')}>
                                           新建智能体
-                                        </button>
+                                        </Button>
                                       </>
                                     ) : (
-                                      <button type="button" className="hp-chain-step-btn" onClick={() => openAgentPickerForStep(s.taskId, 'pick')}>
+                                      <Button className="hp-chain-step-btn" onClick={() => openAgentPickerForStep(s.taskId, 'pick')}>
                                         更换智能体
-                                      </button>
+                                      </Button>
                                     )
                                   )}
                                   {s.convId && (
-                                    <button type="button" className="hp-chain-view" onClick={() => onOpenConversation(s.convId!)}>
+                                    <Button size="small" className="hp-chain-view" onClick={() => onOpenConversation(s.convId!)}>
                                       查看会话 →
-                                    </button>
+                                    </Button>
                                   )}
                                 </div>
                               </div>
@@ -2109,32 +2087,30 @@ export default function Home({
                         </span>
                         <div className="hp-chain-actions">
                           {chainConfirming && onConfirmChain && (
-                            <button
-                              type="button"
-                              className="hp-care-btn primary"
+                            <Button type="primary" className="hp-care-btn"
                               disabled={chainHasUnassigned}
                               onClick={onConfirmChain}
                             >
                               确认执行
-                            </button>
+                            </Button>
                           )}
                           {!chainConfirming && chainResumable && onResumeChain && (
-                            <button type="button" className="hp-care-btn primary" onClick={onResumeChain}>
+                            <Button type="primary" className="hp-care-btn" onClick={onResumeChain}>
                               {chain.steps.some((s) => s.dispatchState === 'failed') ? '重试未完成步骤' : '继续执行'}
-                            </button>
+                            </Button>
                           )}
                           {!chainConfirming && chainHasUnassigned && (
-                            <button type="button" className="hp-care-btn" onClick={onGoAgents}>去智能体库</button>
+                            <Button className="hp-care-btn" onClick={onGoAgents}>去智能体库</Button>
                           )}
                           {!chainConfirming && primaryConvId && (
-                            <button type="button" className="hp-care-btn primary" onClick={() => onEnterChainTracking(primaryConvId)}>
+                            <Button type="primary" className="hp-care-btn" onClick={() => onEnterChainTracking(primaryConvId)}>
                               进入智能体跟踪
-                            </button>
+                            </Button>
                           )}
                           {!chainConfirming && primaryConvId && !chain.stayTracking && (
-                            <button type="button" className="hp-care-btn ghost" onClick={onStayHomeTracking}>
+                            <Button type="text" className="hp-care-btn" onClick={onStayHomeTracking}>
                               留在首页跟踪
-                            </button>
+                            </Button>
                           )}
                         </div>
                       </div>
@@ -2244,51 +2220,43 @@ export default function Home({
                                       )}
                                       <div className="hp-handoff-actions">
                                         {p.type === 'handoff' ? (
-                                          <button
-                                            type="button"
-                                            className="hp-care-btn primary"
+                                          <Button type="primary" className="hp-care-btn"
                                             disabled={busy}
                                             onClick={() => onAcceptHandoff(m, p, undefined, key)}
                                           >
                                             {busy ? '转交中…' : '同意，转交 TA'}
-                                          </button>
+                                          </Button>
                                         ) : (
                                           <>
                                             {suggested.map((ag) => (
-                                              <button
-                                                key={String(ag.id)}
-                                                type="button"
-                                                className="hp-care-btn primary"
+                                              <Button type="primary"
+                                                key={String(ag.id)} className="hp-care-btn"
                                                 disabled={busy}
                                                 onClick={() => onAcceptHandoff(m, p, ag, key)}
                                               >
                                                 {busy ? '处理中…' : `转交给「${String(ag.name ?? '')}」`}
-                                              </button>
+                                              </Button>
                                             ))}
                                             {candidates.map((cand, ci) => (
-                                              <button
-                                                key={ci}
-                                                type="button"
-                                                className="hp-care-btn primary"
+                                              <Button type="primary"
+                                                key={ci} className="hp-care-btn"
                                                 disabled={busy}
                                                 onClick={() => onAcceptHandoff(m, p, cand, key)}
                                               >
                                                 {busy ? '处理中…' : `创建并转交「${String(cand.name ?? '')}」`}
-                                              </button>
+                                              </Button>
                                             ))}
                                             {suggested.length === 0 && candidates.length === 0 && (
                                               <span className="hp-handoff-empty">没有可用候选，先到智能体页新建再试</span>
                                             )}
                                           </>
                                         )}
-                                        <button
-                                          type="button"
-                                          className="hp-care-btn ghost"
+                                        <Button type="text" className="hp-care-btn"
                                           disabled={busy}
                                           onClick={() => onDismissHandoff(key)}
                                         >
                                           不用了
-                                        </button>
+                                        </Button>
                                       </div>
                                     </div>
                                   );
@@ -2336,7 +2304,7 @@ export default function Home({
                           )}
                         </div>
                         <div className="hp-agent-compose">
-                          <input
+                          <Input
                             className="hp-agent-input"
                             value={draft}
                             disabled={sending}
@@ -2349,15 +2317,14 @@ export default function Home({
                               }
                             }}
                           />
-                          <button
-                            type="button"
+                          <Button type="text" size="small"
                             className="hp-agent-send"
                             disabled={sending || !draft.trim()}
                             onClick={() => void sendAgentReply(c.convId)}
                             title="发送给该智能体"
                           >
                             {sending ? '…' : '↑'}
-                          </button>
+                          </Button>
                         </div>
                       </article>
                     );
@@ -2374,9 +2341,7 @@ export default function Home({
                     <div className="hp-care-head"><b>S-BOT 陪伴关怀</b><span>{carePlan.tag}</span></div>
                     <p>{carePlan.text}</p>
                     <div className="hp-care-actions">
-                      <button
-                        type="button"
-                        className="hp-care-btn primary"
+                      <Button type="primary" className="hp-care-btn"
                         onClick={() => {
                           if (carePlan.primaryMode === 'send') {
                             if (carePlan.primaryPrompt) void submitText(carePlan.primaryPrompt);
@@ -2388,30 +2353,28 @@ export default function Home({
                         }}
                       >
                         {carePlan.primaryLabel}
-                      </button>
+                      </Button>
                       {carePlan.secondaryLabel && carePlan.secondaryPrompt && (
-                        <button
-                          type="button"
+                        <Button
                           className="hp-care-btn"
                           onClick={() => fillInput(carePlan.secondaryPrompt!)}
                         >
                           {carePlan.secondaryLabel}
-                        </button>
+                        </Button>
                       )}
-                      <button type="button" className="hp-care-btn ghost" onClick={dismissCare}>稍后提醒</button>
+                      <Button type="text" className="hp-care-btn" onClick={dismissCare}>稍后提醒</Button>
                     </div>
                     {careBubbles.length > 0 && (
                       <div className="hp-tip-bubbles">
                         {careBubbles.slice(0, 4).map((b) => (
-                          <button
+                          <Button size="small"
                             key={b.label}
-                            type="button"
                             className="hp-tip-bubble"
                             disabled={busy}
                             onClick={() => sendBubble(b.prompt)}
                           >
                             {b.label}
-                          </button>
+                          </Button>
                         ))}
                       </div>
                     )}
@@ -2432,7 +2395,7 @@ export default function Home({
                 <span key={`${f.name}-${i}`} className="hp-x-attach-chip" title={`${f.name}${f.size ? ` · ${f.size} B` : ''}`}>
                   <span className="ic">{f.type === 'image' ? '🖼' : '📄'}</span>
                   <span className="name">{f.name}</span>
-                  <button type="button" title="移除附件" onClick={() => removeHomeFile(i)}>×</button>
+                  <Button size="small" title="移除附件" onClick={() => removeHomeFile(i)}>×</Button>
                 </span>
               ))}
               {homeFilesBusy && <span className="hp-x-attach-loading">正在准备附件…</span>}
@@ -2466,39 +2429,36 @@ export default function Home({
               placeholder={busy ? 'AI 正在思考…' : '一句话告诉 S-BOT 要做什么，或者添加文件…'}
               autoSize={{ minRows: 1, maxRows: 5 }}
               suffix={(
-                <button
-                  type="button"
+                <Button type="primary" shape="circle"
                   className="hp-x-send-btn"
                   onClick={() => void submitText()}
                   disabled={busy || homeFilesBusy || (!prompt.trim() && homeFiles.length === 0)}
                   title="发送（Enter）"
                 >
                   {busy ? '…' : '↑'}
-                </button>
+                </Button>
               )}
               prefix={(
                 <div className="hp-x-sender-tools">
                   <div className="emoji-anchor" ref={emojiWrapRef}>
-                    <button
-                      type="button"
+                    <Button type="text"
                       className={`tool emoji-btn${emojiOpen ? ' on' : ''}`}
                       title="表情 / 颜文字"
                       onClick={() => setEmojiOpen((v) => !v)}
                     >
                       😀
-                    </button>
+                    </Button>
                     {emojiOpen && <EmojiPicker onPick={insertEmoji} />}
                   </div>
-                  <button
-                    type="button"
+                  <Button type="text" size="small"
                     className="tool"
                     title="添加附件（最多 5 个，支持拖拽 / 粘贴文件）"
                     onClick={() => homeFileRef.current?.click()}
                   >
                     📎
-                  </button>
-                  <button type="button" className="tool at" title="提及" onClick={() => insertChar('@')}>@</button>
-                  <button type="button" className="tool at" title="命令" onClick={() => insertChar('/')}>/</button>
+                  </Button>
+                  <Button type="text" size="small" className="tool at" title="提及" onClick={() => insertChar('@')}>@</Button>
+                  <Button type="text" size="small" className="tool at" title="命令" onClick={() => insertChar('/')}>/</Button>
                 </div>
               )}
             />
@@ -2512,307 +2472,294 @@ export default function Home({
 
       {/* 任务链派发完成：由用户选择进入智能体跟踪还是留在首页跟踪 */}
       {chain?.choiceOpen && (
-        <div className="overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) onStayHomeTracking(); }}>
-          <div className="sheet hp-chain-choice-sheet">
-            <div className="sheet-head">
-              <h3>任务链已开始按顺序执行</h3>
-              <p>「{chain.title}」已拆分为 {chain.steps.length} 个任务，会按步骤依次执行并把上一步结果自动传给下一步。接下来要进入智能体会话跟踪，还是留在首页跟踪进展？</p>
-            </div>
-            <div className="sheet-body hp-chain-choice-body">
-              {chain.steps.map((s) => (
-                <div key={s.taskId} className="hp-chain-choice-row">
-                  <span className="hp-chain-choice-no">{s.index}</span>
-                  <div>
-                    <b>{s.title}</b>
-                    <span>
-                      {s.agentName}
-                      {' · '}
-                      {chainStepStatusText(s)}
-                    </span>
-                  </div>
-                  {s.convId && (
-                    <button type="button" className="hp-link" onClick={() => onEnterChainTracking(s.convId)}>进入会话</button>
-                  )}
+        <Modal
+          open
+          title="任务链已开始按顺序执行"
+          width={620}
+          onCancel={onStayHomeTracking}
+          footer={[
+            <Button key="stay" onClick={onStayHomeTracking}>继续留在首页跟踪</Button>,
+            <Button key="enter" type="primary" disabled={!primaryConvId} onClick={() => onEnterChainTracking(primaryConvId)}>
+              进入智能体跟踪
+            </Button>,
+          ]}
+        >
+          <Typography.Paragraph type="secondary" className="hp-modal-desc">
+            「{chain.title}」已拆分为 {chain.steps.length} 个任务，会按步骤依次执行并把上一步结果自动传给下一步。接下来要进入智能体会话跟踪，还是留在首页跟踪进展？
+          </Typography.Paragraph>
+          <div className="hp-chain-choice-body">
+            {chain.steps.map((s) => (
+              <div key={s.taskId} className="hp-chain-choice-row">
+                <span className="hp-chain-choice-no">{s.index}</span>
+                <div>
+                  <b>{s.title}</b>
+                  <span>{s.agentName} · {chainStepStatusText(s)}</span>
                 </div>
-              ))}
-            </div>
-            <div className="sheet-foot">
-              <button className="btn" onClick={onStayHomeTracking}>继续留在首页跟踪</button>
-              <button
-                className="btn primary"
-                onClick={() => onEnterChainTracking(primaryConvId)}
-                disabled={!primaryConvId}
-              >
-                进入智能体跟踪
-              </button>
-            </div>
+                {s.convId && (
+                  <Button type="link" size="small" className="hp-link" onClick={() => onEnterChainTracking(s.convId)}>进入会话</Button>
+                )}
+              </div>
+            ))}
           </div>
-        </div>
+        </Modal>
       )}
 
       {/* 任务链步骤：手动选择 / 更换 / 新建智能体 */}
       {pickerStep && (
-        <div className="overlay" onMouseDown={(e) => { if (e.target === e.currentTarget && !pickerBusy) setPickerTaskId(null); }}>
-          <div className="sheet hp-agent-pick-sheet">
-            <div className="sheet-head">
-              <h3>{pickerMode === 'create' ? '新建智能体并指派' : pickerStep.agentId ? '更换智能体' : '为步骤指派智能体'}</h3>
-              <p>
-                步骤 {pickerStep.index}「{pickerStep.title}」
-                {pickerMode === 'create'
-                  ? '：填写信息后创建专属智能体，会自动指派给该步骤并继续执行任务链。'
-                  : '：选择已有智能体，或直接为这个步骤新建一个；指派后会自动继续执行未完成步骤。'}
-              </p>
-            </div>
-            {pickerMode === 'pick' ? (
-              <>
-                <div className="sheet-body hp-agent-pick-body">
-                  <input
-                    className="input"
-                    autoFocus
-                    value={pickerSearch}
-                    onChange={(e) => setPickerSearch(e.target.value)}
-                    placeholder="搜索智能体名称 / 职位 / 擅长"
+        <Modal
+          open
+          width={620}
+          footer={null}
+          maskClosable={!pickerBusy}
+          onCancel={() => { if (!pickerBusy) setPickerTaskId(null); }}
+          title={pickerMode === 'create' ? '新建智能体并指派' : pickerStep.agentId ? '更换智能体' : '为步骤指派智能体'}
+        >
+          <Typography.Paragraph type="secondary" className="hp-modal-desc">
+            步骤 {pickerStep.index}「{pickerStep.title}」
+            {pickerMode === 'create'
+              ? '：填写信息后创建专属智能体，会自动指派给该步骤并继续执行任务链。'
+              : '：选择已有智能体，或直接为这个步骤新建一个；指派后会自动继续执行未完成步骤。'}
+          </Typography.Paragraph>
+          {pickerMode === 'pick' ? (
+            <div className="hp-agent-pick-body">
+              <Input
+                autoFocus
+                allowClear
+                value={pickerSearch}
+                onChange={(e) => setPickerSearch(e.target.value)}
+                placeholder="搜索智能体名称 / 职位 / 擅长"
+              />
+              <div className="hp-agent-pick-list">
+                {pickerAgents.length === 0 && (
+                  <Empty
+                    image={Empty.PRESENTED_IMAGE_SIMPLE}
+                    description={agents.length === 0 ? '还没有任何智能体，点击下方「新建智能体」直接创建一个。' : '没有匹配的智能体，可以换个关键词或直接新建一个。'}
                   />
-                  <div className="hp-agent-pick-list">
-                    {pickerAgents.length === 0 && (
-                      <div className="hp-agent-pick-empty">
-                        {agents.length === 0 ? '还没有任何智能体，点击下方「新建智能体」直接创建一个。' : '没有匹配的智能体，可以换个关键词或直接新建一个。'}
-                      </div>
-                    )}
-                    {pickerAgents.map((a) => {
-                      const detail = [a.description, ...(a.skills ?? [])].filter(Boolean).join(' · ');
-                      const isCurrent = a.id === pickerStep.agentId;
-                      return (
-                        <button
-                          key={a.id}
-                          type="button"
-                          className={`hp-agent-pick-row${isCurrent ? ' current' : ''}`}
-                          disabled={pickerBusy}
-                          onClick={() => void pickExistingAgent(a.id)}
-                        >
-                          <span className={`hp-agent-av${a.avatar ? ' has-img' : ''}`} style={{ background: `${a.color}22`, border: `1px solid ${a.color}88`, color: a.color }}>
-                            {a.avatar ? <img className="av-img" src={a.avatar} alt="" draggable={false} /> : a.initial}
-                          </span>
-                          <span className="hp-agent-pick-info">
-                            <b>{a.name}<em>{a.role}</em></b>
-                            <span>{compact(detail || '暂无简介', 90)}</span>
-                          </span>
-                          <span className="hp-agent-pick-choose">{isCurrent ? '当前' : pickerBusy ? '…' : '指派'}</span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                  {pickerError && <div className="hp-agent-form-err">{pickerError}</div>}
-                </div>
-                <div className="sheet-foot hp-agent-pick-foot">
-                  <button
-                    type="button"
-                    className="hp-care-btn primary"
-                    disabled={pickerBusy}
-                    onClick={() => { setPickerError(''); setPickerMode('create'); }}
-                  >
-                    + 新建智能体
-                  </button>
-                  <button type="button" className="btn" disabled={pickerBusy} onClick={() => setPickerTaskId(null)}>取消</button>
-                </div>
-              </>
-            ) : (
-              <form
-                className="hp-agent-create-form"
-                onSubmit={(e) => { e.preventDefault(); void createAgentForStep(); }}
-              >
-                <div className="sheet-body hp-agent-create-body">
-                  <label className="field">
-                    <span>名字 *</span>
-                    <input
-                      className="input"
-                      autoFocus
-                      value={newAgent.name}
-                      onChange={(e) => setNewAgent({ ...newAgent, name: e.target.value })}
-                      placeholder="比如 趋势分析师"
-                    />
-                  </label>
-                  <label className="field">
-                    <span>职位 / 职责 *</span>
-                    <input
-                      className="input"
-                      value={newAgent.role}
-                      onChange={(e) => setNewAgent({ ...newAgent, role: e.target.value })}
-                      placeholder="比如 数据分析"
-                    />
-                  </label>
-                  <label className="field">
-                    <span>擅长（逗号分隔，可选）</span>
-                    <input
-                      className="input"
-                      value={newAgent.skills}
-                      onChange={(e) => setNewAgent({ ...newAgent, skills: e.target.value })}
-                      placeholder="数据清洗，趋势分析，可视化"
-                    />
-                  </label>
-                  <label className="field">
-                    <span>一句话简介</span>
-                    <input
-                      className="input"
-                      value={newAgent.description}
-                      onChange={(e) => setNewAgent({ ...newAgent, description: e.target.value })}
-                      placeholder="它会怎么参与讨论和完成任务"
-                    />
-                  </label>
-                  <label className="field">
-                    <span>人设 / system prompt（可选）</span>
-                    <textarea
-                      className="input"
-                      rows={4}
-                      value={newAgent.systemPrompt}
-                      onChange={(e) => setNewAgent({ ...newAgent, systemPrompt: e.target.value })}
-                      placeholder="留空会按名字、职责和简介自动生成"
-                    />
-                  </label>
-                  {pickerError && <div className="hp-agent-form-err">{pickerError}</div>}
-                </div>
-                <div className="sheet-foot hp-agent-pick-foot">
-                  <button
-                    type="button"
-                    className="btn"
-                    disabled={pickerBusy}
-                    onClick={() => { setPickerError(''); setPickerMode('pick'); }}
-                  >
-                    ← 返回选择已有智能体
-                  </button>
-                  <div className="hp-agent-pick-foot-right">
-                    <button type="button" className="btn" disabled={pickerBusy} onClick={() => setPickerTaskId(null)}>取消</button>
-                    <button
-                      type="submit"
-                      className="btn primary"
-                      disabled={pickerBusy || !newAgent.name.trim() || !newAgent.role.trim()}
-                    >
-                      {pickerBusy ? '创建中…' : '创建并指派'}
-                    </button>
-                  </div>
-                </div>
-              </form>
-            )}
-          </div>
-        </div>
-      )}
-
-      {/* AI 值班详情弹窗 */}
-      {dutyOpen && (
-        <div className="overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) setDutyOpen(false); }}>
-          <div className="sheet hp-duty-sheet">
-            <div className="sheet-head">
-              <h3>AI 值班详情 <span className={`hp-duty-badge ${dutyLevel}`}>{dutyStateText}</span></h3>
-              <p>实时查看智能体在线情况、任务执行状态和监控异常；任务执行异常会直接展示在对应会话的对话框区域。</p>
-            </div>
-            <div className="sheet-body hp-duty-body">
-              <div className="hp-duty-section">
-                <h4>在线智能体 <span>{agents.length}</span></h4>
-                {agents.length === 0 && <div className="hp-empty">还没有智能体</div>}
-                <div className="hp-duty-agents">
-                  {agents.slice(0, 12).map((a) => (
-                    <button
+                )}
+                {pickerAgents.map((a) => {
+                  const detail = [a.description, ...(a.skills ?? [])].filter(Boolean).join(' · ');
+                  const isCurrent = a.id === pickerStep.agentId;
+                  return (
+                    <Button
                       key={a.id}
-                      type="button"
-                      className="hp-duty-agent"
-                      onClick={() => { setDutyOpen(false); onOpenAgent(a.id); }}
+                      className={`hp-agent-pick-row${isCurrent ? ' current' : ''}`}
+                      disabled={pickerBusy}
+                      onClick={() => void pickExistingAgent(a.id)}
                     >
                       <span className={`hp-agent-av${a.avatar ? ' has-img' : ''}`} style={{ background: `${a.color}22`, border: `1px solid ${a.color}88`, color: a.color }}>
                         {a.avatar ? <img className="av-img" src={a.avatar} alt="" draggable={false} /> : a.initial}
                       </span>
-                      <span><b>{a.name}</b><em>{a.role}</em></span>
-                    </button>
-                  ))}
-                  {agents.length > 12 && <span className="hp-duty-more">还有 {agents.length - 12} 个智能体…</span>}
-                </div>
+                      <span className="hp-agent-pick-info">
+                        <b>{a.name}<em>{a.role}</em></b>
+                        <span>{compact(detail || '暂无简介', 90)}</span>
+                      </span>
+                      <span className="hp-agent-pick-choose">{isCurrent ? '当前' : pickerBusy ? '…' : '指派'}</span>
+                    </Button>
+                  );
+                })}
               </div>
-
-              <div className="hp-duty-section">
-                <h4>当前任务</h4>
-                {doingTasks.length === 0 && awaitingTasks.length === 0 && !stuckTask && (
-                  <div className="hp-alert-empty">
-                    <span className="hp-ok-dot" />
-                    <div><b>当前没有运行中的智能体任务</b><span>发布任务后会自动在这里显示执行状态</span></div>
-                  </div>
-                )}
-                <div className="hp-duty-task-list">
-                  {doingTasks.map((t) => {
-                    const agent = t.assigneeId ? agentById.get(t.assigneeId) : null;
-                    return (
-                      <div key={t.id} className="hp-duty-task">
-                        <span className="hp-tag blue">进行中</span>
-                        <b>{t.title}</b>
-                        <span>{agent?.name ?? '智能体'}</span>
-                      </div>
-                    );
-                  })}
-                  {awaitingTasks.map((t) => {
-                    const agent = t.assigneeId ? agentById.get(t.assigneeId) : null;
-                    return (
-                      <div key={t.id} className="hp-duty-task">
-                        <span className="hp-tag orange">待确认</span>
-                        <b>{t.title}</b>
-                        <span>{agent?.name ?? '智能体'}</span>
-                      </div>
-                    );
-                  })}
-                  {stuckTask && (
-                    <div className="hp-duty-task stuck">
-                      <span className="hp-tag high">卡住</span>
-                      <b>{stuckTask.title}</b>
-                      <span>已超过 30 分钟无进展</span>
-                    </div>
-                  )}
-                </div>
-              </div>
-
-              <div className="hp-duty-section">
-                <h4>监控与异常 <span>{alerts.length}</span></h4>
-                <p className="hp-duty-note">持续监控 CI 失败、接口超时、依赖 Agent 任务卡死；点击可交给 AI 处理，不需要处理的提醒可点「忽略」。</p>
-                {alerts.length === 0 && (
-                  <div className="hp-alert-empty">
-                    <span className="hp-ok-dot" />
-                    <div><b>暂无异常，系统运行正常</b><span>CI、接口耗时与智能体任务均在持续监控中</span></div>
-                  </div>
-                )}
-                <div className="hp-duty-alert-list">
-                  {alerts.map((a) => (
-                    <div key={a.id} className={`hp-alert-row ${a.cls}`}>
-                      <button
-                        type="button"
-                        className={`hp-alert-item ${a.cls}`}
-                        onClick={() => { setDutyOpen(false); fillInput(a.prompt); }}
-                      >
-                        <div className="hp-ai-top">
-                          <span className="hp-sev">{a.sev}</span>
-                          <span className="hp-ai-title">{a.title}</span>
-                          <span className="hp-ai-time">{a.time}</span>
-                        </div>
-                        <div className="hp-ai-desc">{a.desc}</div>
-                        <div className="hp-ai-act"><span>点击填入输入框并交给 AI 处理</span><span>处理 →</span></div>
-                      </button>
-                      <button
-                        type="button"
-                        className="hp-alert-ignore"
-                        title="忽略这条异常提醒"
-                        onClick={() => {
-                          setIgnoredAlerts((prev) => new Set(prev).add(a.id));
-                          onToast('已忽略该异常提醒');
-                        }}
-                      >
-                        忽略
-                      </button>
-                    </div>
-                  ))}
-                </div>
+              {pickerError && <div className="hp-agent-form-err">{pickerError}</div>}
+              <div className="hp-agent-pick-foot">
+                <Button type="primary" icon={undefined}
+                  disabled={pickerBusy}
+                  onClick={() => { setPickerError(''); setPickerMode('create'); }}
+                >
+                  + 新建智能体
+                </Button>
+                <Button disabled={pickerBusy} onClick={() => setPickerTaskId(null)}>取消</Button>
               </div>
             </div>
-            <div className="sheet-foot">
-              <button className="btn" onClick={() => { setDutyOpen(false); onGoMessages(); }}>打开消息中心</button>
-              <button className="btn primary" onClick={() => setDutyOpen(false)}>关闭</button>
+          ) : (
+            <form
+              className="hp-agent-create-form"
+              onSubmit={(e) => { e.preventDefault(); void createAgentForStep(); }}
+            >
+              <div className="hp-agent-create-body">
+                <label className="field">
+                  <span>名字 *</span>
+                  <Input
+                    autoFocus
+                    value={newAgent.name}
+                    onChange={(e) => setNewAgent({ ...newAgent, name: e.target.value })}
+                    placeholder="比如 趋势分析师"
+                  />
+                </label>
+                <label className="field">
+                  <span>职位 / 职责 *</span>
+                  <Input
+                    value={newAgent.role}
+                    onChange={(e) => setNewAgent({ ...newAgent, role: e.target.value })}
+                    placeholder="比如 数据分析"
+                  />
+                </label>
+                <label className="field">
+                  <span>擅长（逗号分隔，可选）</span>
+                  <Input
+                    value={newAgent.skills}
+                    onChange={(e) => setNewAgent({ ...newAgent, skills: e.target.value })}
+                    placeholder="数据清洗，趋势分析，可视化"
+                  />
+                </label>
+                <label className="field">
+                  <span>一句话简介</span>
+                  <Input
+                    value={newAgent.description}
+                    onChange={(e) => setNewAgent({ ...newAgent, description: e.target.value })}
+                    placeholder="它会怎么参与讨论和完成任务"
+                  />
+                </label>
+                <label className="field">
+                  <span>人设 / system prompt（可选）</span>
+                  <Input.TextArea
+                    rows={4}
+                    value={newAgent.systemPrompt}
+                    onChange={(e) => setNewAgent({ ...newAgent, systemPrompt: e.target.value })}
+                    placeholder="留空会按名字、职责和简介自动生成"
+                  />
+                </label>
+                {pickerError && <div className="hp-agent-form-err">{pickerError}</div>}
+              </div>
+              <div className="hp-agent-pick-foot">
+                <Button disabled={pickerBusy} onClick={() => { setPickerError(''); setPickerMode('pick'); }}>
+                  ← 返回选择已有智能体
+                </Button>
+                <div className="hp-agent-pick-foot-right">
+                  <Button disabled={pickerBusy} onClick={() => setPickerTaskId(null)}>取消</Button>
+                  <Button
+                    type="primary"
+                    htmlType="submit"
+                    disabled={pickerBusy || !newAgent.name.trim() || !newAgent.role.trim()}
+                  >
+                    {pickerBusy ? '创建中…' : '创建并指派'}
+                  </Button>
+                </div>
+              </div>
+            </form>
+          )}
+        </Modal>
+      )}
+
+      {/* AI 值班详情弹窗 */}
+      {dutyOpen && (
+        <Modal
+          open
+          width={680}
+          onCancel={() => setDutyOpen(false)}
+          title={(
+            <span className="hp-duty-modal-title">
+              AI 值班详情 <Tag className={`hp-duty-badge ${dutyLevel}`}>{dutyStateText}</Tag>
+            </span>
+          )}
+          footer={[
+            <Button key="messages" onClick={() => { setDutyOpen(false); onGoMessages(); }}>打开消息中心</Button>,
+            <Button key="close" type="primary" onClick={() => setDutyOpen(false)}>关闭</Button>,
+          ]}
+        >
+          <Typography.Paragraph type="secondary" className="hp-modal-desc">
+            实时查看智能体在线情况、任务执行状态和监控异常；任务执行异常会直接展示在对应会话的对话框区域。
+          </Typography.Paragraph>
+          <div className="hp-duty-body">
+            <div className="hp-duty-section">
+              <Typography.Title level={5}>在线智能体 <Badge count={agents.length} showZero color="#5b8cff" /></Typography.Title>
+              {agents.length === 0 && <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="还没有智能体" />}
+              <div className="hp-duty-agents">
+                {agents.slice(0, 12).map((a) => (
+                  <Button
+                    key={a.id}
+                    className="hp-duty-agent"
+                    onClick={() => { setDutyOpen(false); onOpenAgent(a.id); }}
+                  >
+                    <span className={`hp-agent-av${a.avatar ? ' has-img' : ''}`} style={{ background: `${a.color}22`, border: `1px solid ${a.color}88`, color: a.color }}>
+                      {a.avatar ? <img className="av-img" src={a.avatar} alt="" draggable={false} /> : a.initial}
+                    </span>
+                    <span><b>{a.name}</b><em>{a.role}</em></span>
+                  </Button>
+                ))}
+                {agents.length > 12 && <span className="hp-duty-more">还有 {agents.length - 12} 个智能体…</span>}
+              </div>
+            </div>
+
+            <div className="hp-duty-section">
+              <Typography.Title level={5}>当前任务</Typography.Title>
+              {doingTasks.length === 0 && awaitingTasks.length === 0 && !stuckTask && (
+                <div className="hp-alert-empty">
+                  <span className="hp-ok-dot" />
+                  <div><b>当前没有运行中的智能体任务</b><span>发布任务后会自动在这里显示执行状态</span></div>
+                </div>
+              )}
+              <div className="hp-duty-task-list">
+                {doingTasks.map((t) => {
+                  const agent = t.assigneeId ? agentById.get(t.assigneeId) : null;
+                  return (
+                    <div key={t.id} className="hp-duty-task">
+                      <Tag color="blue">进行中</Tag>
+                      <b>{t.title}</b>
+                      <span>{agent?.name ?? '智能体'}</span>
+                    </div>
+                  );
+                })}
+                {awaitingTasks.map((t) => {
+                  const agent = t.assigneeId ? agentById.get(t.assigneeId) : null;
+                  return (
+                    <div key={t.id} className="hp-duty-task">
+                      <Tag color="orange">待确认</Tag>
+                      <b>{t.title}</b>
+                      <span>{agent?.name ?? '智能体'}</span>
+                    </div>
+                  );
+                })}
+                {stuckTask && (
+                  <div className="hp-duty-task stuck">
+                    <Tag color="red">卡住</Tag>
+                    <b>{stuckTask.title}</b>
+                    <span>已超过 30 分钟无进展</span>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            <div className="hp-duty-section">
+              <Typography.Title level={5}>监控与异常 <Badge count={alerts.length} showZero color="#f5a524" /></Typography.Title>
+              <Typography.Paragraph type="secondary" className="hp-duty-note">
+                持续监控 CI 失败、接口超时、依赖 Agent 任务卡死；点击可交给 AI 处理，不需要处理的提醒可点「忽略」。
+              </Typography.Paragraph>
+              {alerts.length === 0 && (
+                <div className="hp-alert-empty">
+                  <span className="hp-ok-dot" />
+                  <div><b>暂无异常，系统运行正常</b><span>CI、接口耗时与智能体任务均在持续监控中</span></div>
+                </div>
+              )}
+              <div className="hp-duty-alert-list">
+                {alerts.map((a) => (
+                  <div key={a.id} className={`hp-alert-row ${a.cls}`}>
+                    <Button
+                      className={`hp-alert-item ${a.cls}`}
+                      onClick={() => { setDutyOpen(false); fillInput(a.prompt); }}
+                    >
+                      <div className="hp-ai-top">
+                        <Tag className="hp-sev">{a.sev}</Tag>
+                        <span className="hp-ai-title">{a.title}</span>
+                        <span className="hp-ai-time">{a.time}</span>
+                      </div>
+                      <div className="hp-ai-desc">{a.desc}</div>
+                      <div className="hp-ai-act"><span>点击填入输入框并交给 AI 处理</span><span>处理 →</span></div>
+                    </Button>
+                    <Button
+                      className="hp-alert-ignore"
+                      title="忽略这条异常提醒"
+                      onClick={() => {
+                        setIgnoredAlerts((prev) => new Set(prev).add(a.id));
+                        onToast('已忽略该异常提醒');
+                      }}
+                    >
+                      忽略
+                    </Button>
+                  </div>
+                ))}
+              </div>
             </div>
           </div>
-        </div>
+        </Modal>
       )}
     </div>
     </XProvider>

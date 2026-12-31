@@ -5108,3 +5108,19 @@ html { transition: background-color 0.16s ease, color 0.16s ease; }
 .hp-x-drop-hint b { font-size: 13px; color: var(--text); }
 .hp-x-drop-hint span { font-size: 10.5px; color: var(--text-faint); }
 .page.home-new.hp-x-dragging { outline: 2px dashed rgba(91, 140, 255, 0.45); outline-offset: -10px; border-radius: 16px; }
+.hp-modal-desc { margin-bottom: 12px !important; }
+.hp-agent-pick-foot { display: flex; gap: 8px; margin-top: 14px; align-items: center; justify-content: space-between; flex-wrap: wrap; }
+.hp-agent-pick-foot-right { display: flex; gap: 8px; margin-left: auto; }
+.hp-agent-create-body .ant-input,
+.hp-agent-create-body .ant-input-affix-wrapper { font-size: 12.5px; }
+.hp-action-field .ant-select,
+.hp-action-field .ant-input,
+.hp-action-field .ant-input-affix-wrapper { width: 100%; }
+.hp-action-field .ant-input,
+.hp-action-field .ant-select-selector { font-size: 12px !important; }
+.hp-duty-modal-title { display: inline-flex; align-items: center; gap: 8px; }
+.hp-duty-section h5.ant-typography { margin: 0 0 8px; font-size: 12.5px; font-weight: 700; display: flex; align-items: center; gap: 7px; color: var(--text); }
+.hp-duty-section h5.ant-typography + * { margin-top: 0; }
+.hp-kb-item.ant-checkbox-wrapper { display: flex; align-items: center; gap: 8px; width: 100%; margin: 0; padding: 9px 10px; border-radius: 8px; border: 1px solid var(--border-soft); background: var(--bg-soft); }
+.hp-kb-item.ant-checkbox-wrapper.on { border-color: var(--accent); background: rgba(91, 140, 255, 0.08); }
+.hp-kb-item.ant-checkbox-wrapper .ant-checkbox + span { padding-inline-start: 0; flex: 1; min-width: 0; }
