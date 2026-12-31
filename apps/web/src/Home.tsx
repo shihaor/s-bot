@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Agent, Conversation, Message, Task } from '@sbot/shared';
 import { Bubble, Prompts, Sender, Welcome, XProvider } from '@ant-design/x';
-import { Badge, Button, Checkbox, Empty, Input, Modal, Select, Spin, Tag, Tooltip, Typography, theme as antdTheme } from 'antd';
+import { Badge, Button, Checkbox, Empty, Input, List, Modal, Select, Spin, Tag, Tooltip, Typography, theme as antdTheme } from 'antd';
 import { fetchHomeGreeting, fetchMessageCenter, fetchMessages, uploadFile, type HomeActionView, type HomeGreetingResult, type HomeGreetingStats, type UnifiedMessage } from './api';
 import { EmojiPicker } from './EmojiPicker';
 import { Markdown } from './markdown';
@@ -2656,107 +2656,116 @@ export default function Home({
           ]}
         >
           <Typography.Paragraph type="secondary" className="hp-modal-desc">
-            实时查看智能体在线情况、任务执行状态和监控异常；任务执行异常会直接展示在对应会话的对话框区域。
+            实时查看任务执行状态和监控异常；任务执行异常会直接展示在对应会话的对话框区域。
           </Typography.Paragraph>
           <div className="hp-duty-body">
             <div className="hp-duty-section">
-              <Typography.Title level={5}>在线智能体 <Badge count={agents.length} showZero color="#5b8cff" /></Typography.Title>
-              {agents.length === 0 && <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="还没有智能体" />}
-              <div className="hp-duty-agents">
-                {agents.slice(0, 12).map((a) => (
-                  <Button
-                    key={a.id}
-                    className="hp-duty-agent"
-                    onClick={() => { setDutyOpen(false); onOpenAgent(a.id); }}
-                  >
-                    <span className={`hp-agent-av${a.avatar ? ' has-img' : ''}`} style={{ background: `${a.color}22`, border: `1px solid ${a.color}88`, color: a.color }}>
-                      {a.avatar ? <img className="av-img" src={a.avatar} alt="" draggable={false} /> : a.initial}
-                    </span>
-                    <span><b>{a.name}</b><em>{a.role}</em></span>
-                  </Button>
-                ))}
-                {agents.length > 12 && <span className="hp-duty-more">还有 {agents.length - 12} 个智能体…</span>}
-              </div>
-            </div>
-
-            <div className="hp-duty-section">
-              <Typography.Title level={5}>当前任务</Typography.Title>
-              {doingTasks.length === 0 && awaitingTasks.length === 0 && !stuckTask && (
-                <div className="hp-alert-empty">
-                  <span className="hp-ok-dot" />
-                  <div><b>当前没有运行中的智能体任务</b><span>发布任务后会自动在这里显示执行状态</span></div>
-                </div>
-              )}
-              <div className="hp-duty-task-list">
-                {doingTasks.map((t) => {
-                  const agent = t.assigneeId ? agentById.get(t.assigneeId) : null;
-                  return (
-                    <div key={t.id} className="hp-duty-task">
-                      <Tag color="blue">进行中</Tag>
-                      <b>{t.title}</b>
-                      <span>{agent?.name ?? '智能体'}</span>
+              <Typography.Title level={5}>
+                当前任务
+                <Badge count={doingTasks.length + awaitingTasks.length + (stuckTask ? 1 : 0)} showZero color="#5b8cff" />
+              </Typography.Title>
+              <List
+                className="hp-duty-task-list"
+                size="small"
+                dataSource={[
+                  ...doingTasks.map((t) => ({
+                    key: t.id,
+                    tag: '进行中',
+                    color: 'blue',
+                    title: t.title,
+                    meta: t.assigneeId ? (agentById.get(t.assigneeId)?.name ?? '智能体') : '智能体',
+                    cls: '',
+                  })),
+                  ...awaitingTasks.map((t) => ({
+                    key: t.id,
+                    tag: '待确认',
+                    color: 'orange',
+                    title: t.title,
+                    meta: t.assigneeId ? (agentById.get(t.assigneeId)?.name ?? '智能体') : '智能体',
+                    cls: '',
+                  })),
+                  ...(stuckTask ? [{
+                    key: stuckTask.id,
+                    tag: '卡住',
+                    color: 'red',
+                    title: stuckTask.title,
+                    meta: '已超过 30 分钟无进展',
+                    cls: 'stuck',
+                  }] : []),
+                ]}
+                locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="当前没有运行中的智能体任务" /> }}
+                renderItem={(item) => (
+                  <List.Item key={item.key} className={`hp-duty-task${item.cls ? ` ${item.cls}` : ''}`}>
+                    <div className="hp-duty-task-main">
+                      <Tag color={item.color}>{item.tag}</Tag>
+                      <b title={item.title}>{item.title}</b>
                     </div>
-                  );
-                })}
-                {awaitingTasks.map((t) => {
-                  const agent = t.assigneeId ? agentById.get(t.assigneeId) : null;
-                  return (
-                    <div key={t.id} className="hp-duty-task">
-                      <Tag color="orange">待确认</Tag>
-                      <b>{t.title}</b>
-                      <span>{agent?.name ?? '智能体'}</span>
-                    </div>
-                  );
-                })}
-                {stuckTask && (
-                  <div className="hp-duty-task stuck">
-                    <Tag color="red">卡住</Tag>
-                    <b>{stuckTask.title}</b>
-                    <span>已超过 30 分钟无进展</span>
-                  </div>
+                    <span className="hp-duty-task-agent">{item.meta}</span>
+                  </List.Item>
                 )}
-              </div>
+              />
             </div>
 
             <div className="hp-duty-section">
-              <Typography.Title level={5}>监控与异常 <Badge count={alerts.length} showZero color="#f5a524" /></Typography.Title>
+              <Typography.Title level={5}>
+                监控与异常
+                <Badge count={alerts.length} showZero color="#f5a524" />
+              </Typography.Title>
               <Typography.Paragraph type="secondary" className="hp-duty-note">
                 持续监控 CI 失败、接口超时、依赖 Agent 任务卡死；点击可交给 AI 处理，不需要处理的提醒可点「忽略」。
               </Typography.Paragraph>
-              {alerts.length === 0 && (
-                <div className="hp-alert-empty">
-                  <span className="hp-ok-dot" />
-                  <div><b>暂无异常，系统运行正常</b><span>CI、接口耗时与智能体任务均在持续监控中</span></div>
-                </div>
-              )}
-              <div className="hp-duty-alert-list">
-                {alerts.map((a) => (
-                  <div key={a.id} className={`hp-alert-row ${a.cls}`}>
-                    <Button
+              <List
+                className="hp-duty-alert-list"
+                size="small"
+                dataSource={alerts}
+                locale={{
+                  emptyText: (
+                    <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无异常，系统运行正常" />
+                  ),
+                }}
+                renderItem={(a) => (
+                  <List.Item
+                    key={a.id}
+                    className={`hp-alert-row ${a.cls}`}
+                    actions={[
+                      <Button
+                        key="ignore"
+                        size="small"
+                        className="hp-alert-ignore"
+                        title="忽略这条异常提醒"
+                        onClick={() => {
+                          setIgnoredAlerts((prev) => new Set(prev).add(a.id));
+                          onToast('已忽略该异常提醒');
+                        }}
+                      >
+                        忽略
+                      </Button>,
+                    ]}
+                  >
+                    <div
                       className={`hp-alert-item ${a.cls}`}
+                      role="button"
+                      tabIndex={0}
                       onClick={() => { setDutyOpen(false); fillInput(a.prompt); }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          setDutyOpen(false);
+                          fillInput(a.prompt);
+                        }
+                      }}
                     >
                       <div className="hp-ai-top">
                         <Tag className="hp-sev">{a.sev}</Tag>
-                        <span className="hp-ai-title">{a.title}</span>
+                        <span className="hp-ai-title" title={a.title}>{a.title}</span>
                         <span className="hp-ai-time">{a.time}</span>
                       </div>
                       <div className="hp-ai-desc">{a.desc}</div>
                       <div className="hp-ai-act"><span>点击填入输入框并交给 AI 处理</span><span>处理 →</span></div>
-                    </Button>
-                    <Button
-                      className="hp-alert-ignore"
-                      title="忽略这条异常提醒"
-                      onClick={() => {
-                        setIgnoredAlerts((prev) => new Set(prev).add(a.id));
-                        onToast('已忽略该异常提醒');
-                      }}
-                    >
-                      忽略
-                    </Button>
-                  </div>
-                ))}
-              </div>
+                    </div>
+                  </List.Item>
+                )}
+              />
             </div>
           </div>
         </Modal>
