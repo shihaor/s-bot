@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
 import { Alert, Button, Flex, Input, Modal, Tag, Typography } from 'antd';
 import { CopyOutlined, ExclamationCircleOutlined, RobotOutlined, ThunderboltOutlined } from '@ant-design/icons';
-import { Terminal } from '@xterm/xterm';
+import { Terminal, type ITheme } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import '@xterm/xterm/css/xterm.css';
+import { getThemeMode, onThemeChange, resolveTheme } from './theme';
 import {
   closeServerTerminal,
   generateServerTerminalCommand,
@@ -57,6 +58,55 @@ const RISK_COLOR: Record<ServerTerminalAiPlan['riskLevel'], string> = {
   low: 'success',
   medium: 'warning',
   high: 'error',
+};
+
+const TERMINAL_THEMES: Record<'dark' | 'light', ITheme> = {
+  dark: {
+    background: '#0b0e14',
+    foreground: '#d7dce5',
+    cursor: '#5B8CFF',
+    cursorAccent: '#0b0e14',
+    selectionBackground: 'rgba(91,140,255,0.35)',
+    black: '#10131a',
+    red: '#f26d6d',
+    green: '#3ddc97',
+    yellow: '#f5a524',
+    blue: '#5b8cff',
+    magenta: '#c77dff',
+    cyan: '#37c3d6',
+    white: '#d7dce5',
+    brightBlack: '#687387',
+    brightRed: '#ff8b8b',
+    brightGreen: '#6fe7b8',
+    brightYellow: '#ffc35c',
+    brightBlue: '#83a8ff',
+    brightMagenta: '#dca6ff',
+    brightCyan: '#6cdbe9',
+    brightWhite: '#ffffff',
+  },
+  light: {
+    background: '#ffffff',
+    foreground: '#1b2333',
+    cursor: '#3b6ef0',
+    cursorAccent: '#ffffff',
+    selectionBackground: 'rgba(59,110,240,0.22)',
+    black: '#1b2333',
+    red: '#d93a45',
+    green: '#0e8f5f',
+    yellow: '#b26a00',
+    blue: '#3b6ef0',
+    magenta: '#7b2fbe',
+    cyan: '#0b7285',
+    white: '#59657c',
+    brightBlack: '#8a94a8',
+    brightRed: '#e05661',
+    brightGreen: '#11a06a',
+    brightYellow: '#c47b00',
+    brightBlue: '#5b8cff',
+    brightMagenta: '#9455d6',
+    brightCyan: '#1596a8',
+    brightWhite: '#1b2333',
+  },
 };
 
 function AiPlanContent({ plan, className }: { plan: ServerTerminalAiPlan; className?: string }) {
@@ -148,35 +198,19 @@ export default function ServerTerminal({
       fontSize: 13,
       lineHeight: 1.2,
       scrollback: 8000,
-      theme: {
-        background: '#0b0e14',
-        foreground: '#d7dce5',
-        cursor: '#5B8CFF',
-        cursorAccent: '#0b0e14',
-        selectionBackground: 'rgba(91,140,255,0.35)',
-        black: '#10131a',
-        red: '#f26d6d',
-        green: '#3ddc97',
-        yellow: '#f5a524',
-        blue: '#5b8cff',
-        magenta: '#c77dff',
-        cyan: '#37c3d6',
-        white: '#d7dce5',
-        brightBlack: '#687387',
-        brightRed: '#ff8b8b',
-        brightGreen: '#6fe7b8',
-        brightYellow: '#ffc35c',
-        brightBlue: '#83a8ff',
-        brightMagenta: '#dca6ff',
-        brightCyan: '#6cdbe9',
-        brightWhite: '#ffffff',
-      },
+      theme: TERMINAL_THEMES[resolveTheme(getThemeMode())],
     });
     const fit = new FitAddon();
     term.loadAddon(fit);
     term.open(el);
     terminalRef.current = term;
     fitRef.current = fit;
+    const applyTerminalTheme = () => {
+      term.options.theme = TERMINAL_THEMES[resolveTheme(getThemeMode())];
+    };
+    const offTheme = onThemeChange(applyTerminalTheme);
+    const themeMq = window.matchMedia('(prefers-color-scheme: light)');
+    themeMq.addEventListener?.('change', applyTerminalTheme);
 
     let disposed = false;
     const ac = new AbortController();
@@ -294,6 +328,8 @@ export default function ServerTerminal({
 
     return () => {
       disposed = true;
+      offTheme();
+      themeMq.removeEventListener?.('change', applyTerminalTheme);
       cancelAnimationFrame(raf);
       if (inputTimerRef.current != null) {
         window.clearTimeout(inputTimerRef.current);

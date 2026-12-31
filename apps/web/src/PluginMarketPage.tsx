@@ -385,7 +385,6 @@ function PluginMarketPageContent({ onToast, onInstalled, onOpenSettings, onConfi
                   role="button"
                   tabIndex={0}
                   onKeyDown={(e) => { if (e.target !== e.currentTarget) return; if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setDetailPlugin(p); } }}
-                  title="点击查看插件详情"
                 >
                   <div className="market-card-top">
                     <span className="market-icon">{p.icon || '🧩'}</span>
@@ -518,7 +517,6 @@ function PluginMarketPageContent({ onToast, onInstalled, onOpenSettings, onConfi
                   tabIndex={0}
                   onClick={() => setSelected(item)}
                   onKeyDown={(e) => { if (e.target !== e.currentTarget) return; if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setSelected(item); } }}
-                  title="点击查看插件详情"
                 >
                   <div className="market-card-top">
                     <span className="market-icon">{item.icon || '🧩'}</span>

@@ -846,6 +846,7 @@ function GitLabPageContent({
               <GitlabNotConfigured />
             ) : status?.gitlab.configured ? (
               <div className="gl-pane gl-repo-pane">
+                <div className="gl-repo-scroll">
                 {link && (
                   <Card size="small" className="gl-repo-bound">
                     <Flex align="center" gap={12} wrap>
@@ -1007,6 +1008,7 @@ function GitLabPageContent({
                       <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="搜索后选择要绑定的项目" />
                     </div>
                   )}
+                </div>
                 </div>
               </div>
             ) : null,

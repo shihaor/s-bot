@@ -1566,6 +1566,65 @@ export default function App() {
   const [railDragId, setRailDragId] = useState<RailItemId | null>(null);
   const [railDrop, setRailDrop] = useState<{ id: RailItemId; after: boolean } | null>(null);
   const railDragMovedRef = useRef(false);
+  const railMenuScrollRef = useRef<HTMLDivElement>(null);
+  const railPressRef = useRef<{ id: RailItemId; timer: number; dragging: boolean; x: number; y: number } | null>(null);
+
+  /** 菜单图标：轻点正常点击，长按约 0.45 秒后进入抓取状态，再拖动调整顺序 */
+  function beginRailPress(e: React.PointerEvent<HTMLSpanElement>, id: RailItemId) {
+    if (e.button !== 0) return;
+    if (railPressRef.current) window.clearTimeout(railPressRef.current.timer);
+    const press = { id, timer: 0, dragging: false, x: e.clientX, y: e.clientY };
+    railPressRef.current = press;
+    press.timer = window.setTimeout(() => {
+      if (railPressRef.current !== press) return;
+      press.dragging = true;
+      railDragMovedRef.current = true;
+      document.body.classList.add('rail-dragging');
+      setRailDragId(id);
+      const container = railMenuScrollRef.current;
+      if (container) setRailDrop(railDropTargetFromY(container, id, press.y));
+    }, 450);
+    const onMove = (ev: PointerEvent) => {
+      if (railPressRef.current !== press) return;
+      if (!press.dragging) {
+        if (Math.hypot(ev.clientX - press.x, ev.clientY - press.y) > 6) {
+          window.clearTimeout(press.timer);
+          press.timer = 0;
+        }
+        return;
+      }
+      ev.preventDefault();
+      const container = railMenuScrollRef.current;
+      if (!container) return;
+      const target = railDropTargetFromY(container, id, ev.clientY);
+      setRailDrop((prev) => (prev && target && prev.id === target.id && prev.after === target.after ? prev : target));
+    };
+    const finish = (ev: PointerEvent, cancelled: boolean) => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onCancel);
+      if (press.timer) window.clearTimeout(press.timer);
+      if (railPressRef.current === press) railPressRef.current = null;
+      if (!press.dragging) return;
+      document.body.classList.remove('rail-dragging');
+      if (!cancelled) {
+        const container = railMenuScrollRef.current;
+        const target = container ? railDropTargetFromY(container, id, ev.clientY) : null;
+        if (target && target.id !== id) {
+          setRailOrder((prev) => reorderRail(prev, id, target.id, target.after));
+        }
+      }
+      setRailDragId(null);
+      setRailDrop(null);
+      railDragMovedRef.current = true;
+      window.setTimeout(() => { railDragMovedRef.current = false; }, 350);
+    };
+    const onUp = (ev: PointerEvent) => finish(ev, false);
+    const onCancel = (ev: PointerEvent) => finish(ev, true);
+    window.addEventListener('pointermove', onMove, { passive: false });
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onCancel);
+  }
   useEffect(() => {
     try { localStorage.setItem(RAIL_ORDER_KEY, JSON.stringify(railOrder)); } catch { /* ignore */ }
   }, [railOrder]);
@@ -6866,36 +6925,7 @@ export default function App() {
         <AntdThemeProvider>
           <nav className="rail">
             <div className={`rail-logo${view === 'home' ? ' active' : ''}`} title="首页（点击 LOGO 进入首页）" onClick={() => { setView('home'); setHomeResetKey((k) => k + 1); setHomeCompanion([]); }}><span>S</span></div>
-            <div
-              className="rail-menu-scroll"
-              onDragOver={(e) => {
-                if (!railDragId && !e.dataTransfer.types.includes('text/plain')) return;
-                e.preventDefault();
-                e.dataTransfer.dropEffect = 'move';
-                const target = railDropTargetFromY(e.currentTarget, railDragId, e.clientY);
-                if (!target) return;
-                setRailDrop((prev) => (prev && prev.id === target.id && prev.after === target.after ? prev : target));
-              }}
-              onDragLeave={(e) => {
-                if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setRailDrop(null);
-              }}
-              onDrop={(e) => {
-                if (!railDragId && !e.dataTransfer.types.includes('text/plain')) return;
-                e.preventDefault();
-                e.stopPropagation();
-                const raw = railDragId ?? e.dataTransfer.getData('text/plain');
-                const dragId = typeof raw === 'string' && Object.prototype.hasOwnProperty.call(RAIL_ITEMS, raw)
-                  ? (raw as RailItemId)
-                  : null;
-                const target = railDropTargetFromY(e.currentTarget, dragId, e.clientY) ?? railDrop;
-                if (dragId && target && dragId !== target.id) {
-                  railDragMovedRef.current = true;
-                  setRailOrder((prev) => reorderRail(prev, dragId, target.id, target.after));
-                }
-                setRailDragId(null);
-                setRailDrop(null);
-              }}
-            >
+            <div className="rail-menu-scroll" ref={railMenuScrollRef}>
               <Menu
                 className="rail-menu"
                 mode="inline"
@@ -6933,19 +6963,8 @@ export default function App() {
                         <span
                           className={`rail-drag-handle${dragging ? ' dragging' : ''}`}
                           data-rail-id={id}
-                          draggable
-                          onDragStart={(e) => {
-                            setRailDragId(id);
-                            railDragMovedRef.current = false;
-                            e.dataTransfer.effectAllowed = 'move';
-                            e.dataTransfer.setData('text/plain', id);
-                            const container = (e.currentTarget as HTMLElement).closest('.rail-menu-scroll') as HTMLElement | null;
-                            setRailDrop(container ? railDropTargetFromY(container, id, e.clientY) : null);
-                          }}
-                          onDragEnd={() => {
-                            setRailDragId(null);
-                            setRailDrop(null);
-                          }}
+                          onPointerDown={(e) => beginRailPress(e, id)}
+                          onDragStart={(e) => e.preventDefault()}
                         >
                           <Badge count={id === 'gitlab' ? messageUnread : 0} size="small" overflowCount={9} offset={[4, -4]}>
                             {item.icon}

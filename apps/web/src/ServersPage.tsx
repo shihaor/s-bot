@@ -42,6 +42,7 @@ import {
   RightOutlined,
   RobotOutlined,
   SaveOutlined,
+  SearchOutlined,
   UploadOutlined,
 } from '@ant-design/icons';
 import AntdThemeProvider from './AntdThemeProvider';
@@ -174,6 +175,7 @@ function formFromServer(s: ServerInfo): Form {
 
 function ServersPageContent({ onToast }: Props) {
   const [servers, setServers] = useState<ServerInfo[]>([]);
+  const [serverQuery, setServerQuery] = useState('');
   const [form, setForm] = useState<Form>({ ...EMPTY });
   const [modalOpen, setModalOpen] = useState(false);
   const [busyAction, setBusyAction] = useState<BusyAction>('');
@@ -594,6 +596,12 @@ function ServersPageContent({ onToast }: Props) {
     }),
   ];
 
+  const serverKeyword = serverQuery.trim().toLowerCase();
+  const shownServers = serverKeyword
+    ? servers.filter((s) => [s.name, s.host, s.username, String(s.port), s.note, s.agentName, s.keyName]
+      .some((v) => String(v || '').toLowerCase().includes(serverKeyword)))
+    : servers;
+
   return (
     <div className="page servers servers-ui-page">
       <Flex className="servers-head" justify="space-between" align="flex-start" gap={16} wrap>
@@ -611,6 +619,25 @@ function ServersPageContent({ onToast }: Props) {
         </Button>
       </Flex>
 
+      {servers.length > 0 && (
+        <Flex className="servers-toolbar" align="center" gap={10} wrap>
+          <Input
+            className="servers-search"
+            prefix={<SearchOutlined />}
+            allowClear
+            value={serverQuery}
+            onChange={(e) => setServerQuery(e.target.value)}
+            placeholder="搜索服务器名称、地址、用户名、备注或关联智能体"
+            aria-label="搜索服务器"
+          />
+          {serverKeyword && (
+            <Typography.Text type="secondary" className="servers-search-result">
+              找到 {shownServers.length} 台
+            </Typography.Text>
+          )}
+        </Flex>
+      )}
+
       {servers.length === 0 ? (
         <div className="servers-empty">
           <Empty
@@ -622,9 +649,18 @@ function ServersPageContent({ onToast }: Props) {
             </Button>
           </Empty>
         </div>
+      ) : shownServers.length === 0 ? (
+        <div className="servers-empty">
+          <Empty
+            image={Empty.PRESENTED_IMAGE_SIMPLE}
+            description={`没有找到匹配「${serverQuery.trim()}」的服务器`}
+          >
+            <Button onClick={() => setServerQuery('')}>清空搜索</Button>
+          </Empty>
+        </div>
       ) : (
         <div className="servers-grid">
-          {servers.map((s) => {
+          {shownServers.map((s) => {
             const agentReady = !!s.keyPath;
             const serverTabs = terminalTabs.filter((t) => t.serverId === s.id);
             const terminalOpen = serverTabs.length > 0;
