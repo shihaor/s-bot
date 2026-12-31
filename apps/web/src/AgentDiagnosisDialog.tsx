@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Agent } from '@sbot/shared';
+import { Button, Input, Select } from 'antd';
 import {
   applyOptimizationProposal,
   fetchAgentDiagnosis,
@@ -12,6 +13,7 @@ import {
   type OptimizationProposalInfo,
   type OptimizationTaskInfo,
 } from './api';
+import { LogoLoading } from './LogoLoading';
 
 const SEVERITY_LABEL: Record<string, string> = { high: '高', mid: '中', low: '低' };
 const STATUS_LABEL: Record<string, string> = { pending: '待处理', applied: '已发布', ignored: '已忽略', running: '生成中', done: '已完成', error: '失败' };
@@ -181,25 +183,31 @@ export function AgentDiagnosisDialog({
           <div className="diag-toolbar">
             <label className="diag-days">
               统计窗口
-              <select className="input" value={days} onChange={(e) => setDays(Number(e.target.value))}>
-                <option value={7}>近 7 天</option>
-                <option value={30}>近 30 天</option>
-                <option value={90}>近 90 天</option>
-                <option value={180}>近 180 天</option>
-              </select>
+              <Select
+                className="input"
+                style={{ width: 120 }}
+                value={days}
+                options={[
+                  { value: 7, label: '近 7 天' },
+                  { value: 30, label: '近 30 天' },
+                  { value: 90, label: '近 90 天' },
+                  { value: 180, label: '近 180 天' },
+                ]}
+                onChange={(value) => setDays(Number(value) || 30)}
+              />
             </label>
-            <button className="btn" onClick={() => void load()} disabled={loading}>{loading ? '分析中…' : '重新诊断'}</button>
+            <Button className="btn" onClick={() => void load()} disabled={loading}>{loading ? '分析中…' : '重新诊断'}</Button>
             <span className="spacer" />
-            <input
+            <Input
               className="input diag-goal"
               value={goal}
               onChange={(e) => setGoal(e.target.value)}
               placeholder="可选：本次优化目标（如 提高评审一次通过率）"
               disabled={optimizing}
             />
-            <button className="btn primary" onClick={() => void startOptimization()} disabled={optimizing || loading || !t}>
+            <Button type="primary" className="btn primary" onClick={() => void startOptimization()} disabled={optimizing || loading || !t}>
               {optimizing ? 'AI 生成方案中…' : '生成 AI 优化方案'}
-            </button>
+            </Button>
           </div>
 
           {error && <div className="office-error">{error}</div>}
@@ -249,16 +257,16 @@ export function AgentDiagnosisDialog({
 
               <div className="diag-section-title">人工反馈</div>
               <div className="diag-feedback-form">
-                <input
+                <Input
                   className="input"
                   value={fbNote}
                   onChange={(e) => setFbNote(e.target.value)}
                   placeholder="可选备注：比如某次回复哪里不对、哪类任务需要改进"
                   disabled={fbBusy}
                 />
-                <button className="btn" disabled={fbBusy} onClick={() => void manualFeedback('adopt')}>记录采纳</button>
-                <button className="btn" disabled={fbBusy} onClick={() => void manualFeedback('reject')}>记录未采纳</button>
-                <button className="btn" disabled={fbBusy} onClick={() => void manualFeedback('rework')}>记录返工</button>
+                <Button className="btn" disabled={fbBusy} onClick={() => void manualFeedback('adopt')}>记录采纳</Button>
+                <Button className="btn" disabled={fbBusy} onClick={() => void manualFeedback('reject')}>记录未采纳</Button>
+                <Button className="btn" disabled={fbBusy} onClick={() => void manualFeedback('rework')}>记录返工</Button>
               </div>
               {report.recentFeedback.length > 0 && (
                 <div className="diag-feedback-list">
@@ -283,7 +291,7 @@ export function AgentDiagnosisDialog({
             <div className="diag-empty">还没有优化方案。点右上角「生成 AI 优化方案」，会基于上面的诊断证据生成候选版本（不会直接修改生产配置）。</div>
           )}
           {optimizing && (
-            <div className="diag-empty">正在结合诊断证据生成候选优化方案，通常需要十几秒…</div>
+            <LogoLoading className="diag-empty" text="正在结合诊断证据生成候选优化方案，通常需要十几秒…" />
           )}
           <div className="diag-proposals">
             {proposals.map((p) => (
@@ -355,10 +363,10 @@ export function AgentDiagnosisDialog({
                 <div className="diag-proposal-actions">
                   {p.status === 'pending' && p.candidateVersionId ? (
                     <>
-                      <button className="btn primary" disabled={busyProposal === p.id} onClick={() => void applyProposal(p)}>
+                      <Button type="primary" className="btn primary" disabled={busyProposal === p.id} onClick={() => void applyProposal(p)}>
                         {busyProposal === p.id ? '发布中…' : '采纳并发布'}
-                      </button>
-                      <button className="btn" disabled={busyProposal === p.id} onClick={() => void ignoreProposal(p)}>忽略</button>
+                      </Button>
+                      <Button className="btn" disabled={busyProposal === p.id} onClick={() => void ignoreProposal(p)}>忽略</Button>
                     </>
                   ) : (
                     <span className="sub">
@@ -372,7 +380,7 @@ export function AgentDiagnosisDialog({
         </div>
         <div className="sheet-foot">
           <span className="manifest-foot-hint">AI 方案只会生成候选草稿版本，必须人工确认后才会发布；发布后可在版本历史里回滚。</span>
-          <button className="btn" onClick={onClose}>关闭</button>
+          <Button className="btn" onClick={onClose}>关闭</Button>
         </div>
       </div>
     </div>

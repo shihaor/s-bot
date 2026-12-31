@@ -2,9 +2,10 @@ import { useLayoutEffect, useRef, useState } from 'react';
 import type {
   Agent, AgentActivity, AgentModelParams, AgentReplyLength, AgentSpeakingStyle, AgentTone, ModelInfo,
 } from '@sbot/shared';
+import { Button, Card, Checkbox, Empty, Input, Modal, Select, Switch, Tag } from 'antd';
 import type { AgentCoachDraft, KbDataset } from './api';
 import AgentAvatar from './AgentAvatar';
-import MultiSelect from './MultiSelect';
+import AntdThemeProvider from './AntdThemeProvider';
 import AgentCoach from './AgentCoach';
 import { AgentManifestDialog } from './AgentManifestDialog';
 import { AgentMemoryDialog } from './AgentMemoryDialog';
@@ -174,25 +175,25 @@ function AgentLibraryCard({
 
   const renderTagSpans = () => (
     <>
-      {tags.map((t) => <span key={`tag:${t}`} className="tag-tag" title={`标签：${t}`}>{t}</span>)}
-      {skills.map((s) => <span key={`skill:${s}`} className="skill-tag" title={`擅长：${s}`}>{s}</span>)}
-      {kbCount > 0 && <span className="kb-tag">{kbCount} 个知识库</span>}
+      {tags.map((t) => <Tag key={`tag:${t}`} className="tag-tag" title={`标签：${t}`}>{t}</Tag>)}
+      {skills.map((s) => <Tag key={`skill:${s}`} className="skill-tag" title={`擅长：${s}`}>{s}</Tag>)}
+      {kbCount > 0 && <Tag className="kb-tag">{kbCount} 个知识库</Tag>}
       {showSharedMemoryHint && (
-        <span className="kb-tag" title="共享到技术组件中心时不共享私聊记忆，其他人同步时无法拉取记忆">共享不包含记忆</span>
+        <Tag className="kb-tag" title="共享到技术组件中心时不共享私聊记忆，其他人同步时无法拉取记忆">共享不包含记忆</Tag>
       )}
       {efficiencyApplied && (
-        <span
+        <Tag
           className="kb-tag"
           title={`已采纳效能中心优化建议并写入系统提示词与结构化定义（当前版本 v${a.version ?? '1.0.0'}），可点「结构化定义 / 版本」查看完整内容与历史版本`}
         >
           效能优化已应用
-        </span>
+        </Tag>
       )}
     </>
   );
 
   return (
-    <div className="card agent-lib-card" title="点击查看智能体使用情况" onClick={() => onUsage(a)}>
+    <Card className="card agent-lib-card" title="点击查看智能体使用情况" onClick={() => onUsage(a)} hoverable size="small">
       <div className="card-top">
         <AgentAvatar agent={a} size={38} />
         <div>
@@ -211,14 +212,13 @@ function AgentLibraryCard({
           </div>
         </div>
         {(overflow || expanded) && (
-          <button
-            type="button"
+          <Button
             className="agent-tags-toggle"
             aria-expanded={expanded}
             onClick={(e) => { e.stopPropagation(); setExpanded((v) => !v); }}
           >
             {expanded ? '收起 ▴' : '展开全部 ▾'}
-          </button>
+          </Button>
         )}
       </div>
       <div className="agent-card-meta">
@@ -229,40 +229,40 @@ function AgentLibraryCard({
       </div>
       <div className="card-foot" onClick={(e) => e.stopPropagation()}>
         <div className="card-actions">
-          <button className="mini" title="发起会话" onClick={() => onOpen(a.id)}>
+          <Button size="small" type="text" className="mini" title="发起会话" onClick={() => onOpen(a.id)}>
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M21 11.5a8.38 8.38 0 0 1-8.5 8.5 8.5 8.5 0 0 1-3.8-.9L3 21l1.9-5.7a8.5 8.5 0 1 1 16.1-3.8z" /></svg>
-          </button>
-          <button className="mini" title="结构化定义 / 版本" onClick={() => onManifest(a)}>
+          </Button>
+          <Button size="small" type="text" className="mini" title="结构化定义 / 版本" onClick={() => onManifest(a)}>
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M14 3v5h5" /><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z" /><path d="M9 13h6M9 17h4" /></svg>
-          </button>
-          <button className="mini" title="编辑" onClick={() => onEdit(a)}>
+          </Button>
+          <Button size="small" type="text" className="mini" title="编辑" onClick={() => onEdit(a)}>
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M12 20h9" /><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z" /></svg>
-          </button>
-          <button className="mini" title="复制" onClick={() => void onDuplicate(a)}>
+          </Button>
+          <Button size="small" type="text" className="mini" title="复制" onClick={() => void onDuplicate(a)}>
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8"><rect x="9" y="9" width="11" height="11" rx="2" /><path d="M5 15V5a2 2 0 0 1 2-2h8" /></svg>
-          </button>
-          <button className="mini danger" title="删除" onClick={() => onConfirm({ title: '删除智能体', message: `删除「${a.name}」？`, danger: true, onConfirm: () => void onDelete(a.id) })}>
+          </Button>
+          <Button size="small" danger type="text" className="mini danger" title="删除" onClick={() => onConfirm({ title: '删除智能体', message: `删除「${a.name}」？`, danger: true, onConfirm: () => void onDelete(a.id) })}>
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round"><path d="M4 7h16M10 11v6M14 11v6" /><path d="M6 7l1 13h10l1-13" /><path d="M9 7V4h6v3" /></svg>
-          </button>
+          </Button>
         </div>
         <div className="agent-card-foot-btns">
-          <button
+          <Button
             className="agent-memory-btn diag-btn"
             title="效能诊断与 AI 优化（基于任务 / 评审 / 反馈 / Token 数据）"
             onClick={() => onDiagnose(a)}
           >
             📊 诊断
-          </button>
-          <button
+          </Button>
+          <Button
             className="agent-memory-btn"
             title="查看它记住的对话内容（私聊记忆 / 跨会话记忆）"
             onClick={() => onMemory(a)}
           >
             🧠 记忆
-          </button>
+          </Button>
         </div>
       </div>
-    </div>
+    </Card>
   );
 }
 
@@ -571,6 +571,7 @@ export default function AgentsPage({ agents, models, kbs, userId, onOpen, onCrea
   const visibilityScope = form ? (form.shared ? 'center' : form.visibility === 'private' ? 'private' : 'team') : 'team';
 
   return (
+    <AntdThemeProvider>
     <div className="page agents">
       <div className="page-head">
         <div>
@@ -578,7 +579,7 @@ export default function AgentsPage({ agents, models, kbs, userId, onOpen, onCrea
           <p>每个智能体 = 人设 + 模型 + 擅长。点卡片查看使用情况。</p>
         </div>
         <div className="head-actions">
-          <button className="btn" data-tour="agents-coach" onClick={() => setCoachOpen(true)}>✦ 对话生成</button>
+          <Button className="btn" data-tour="agents-coach" onClick={() => setCoachOpen(true)}>✦ 对话生成</Button>
           <input
             ref={fileRef}
             type="file"
@@ -591,10 +592,10 @@ export default function AgentsPage({ agents, models, kbs, userId, onOpen, onCrea
               else void importAgentFile(f);
             }}
           />
-          <button className="btn" disabled={importing} onClick={() => fileRef.current?.click()}>
+          <Button className="btn" disabled={importing} onClick={() => fileRef.current?.click()}>
             {importing ? '导入中…' : '导入智能体'}
-          </button>
-          <button className="btn primary" data-tour="agents-new" onClick={() => setForm({ ...EMPTY })}>+ 新建智能体</button>
+          </Button>
+          <Button type="primary" className="btn primary" data-tour="agents-new" onClick={() => setForm({ ...EMPTY })}>+ 新建智能体</Button>
         </div>
       </div>
 
@@ -605,7 +606,7 @@ export default function AgentsPage({ agents, models, kbs, userId, onOpen, onCrea
           <span className="agent-search-ico" aria-hidden="true">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5" /></svg>
           </span>
-          <input
+          <Input
             className="input"
             placeholder="搜索智能体（名称 / 职位 / 标签 / 擅长 / 简介 / 分组）"
             value={query}
@@ -613,14 +614,14 @@ export default function AgentsPage({ agents, models, kbs, userId, onOpen, onCrea
             aria-label="搜索智能体"
           />
           {query && (
-            <button type="button" className="agent-search-clear" title="清空搜索" onClick={() => setQuery('')}>×</button>
+            <Button className="agent-search-clear" title="清空搜索" onClick={() => setQuery('')}>×</Button>
           )}
         </div>
         <span className="agent-count">
           共 {agents.length} 个{hasActiveFilter ? ` · 匹配 ${visibleAgents.length} 个` : ''}
         </span>
         {hasActiveFilter && (
-          <button type="button" className="btn agent-filter-reset" onClick={resetFilters}>清空筛选</button>
+          <Button className="btn agent-filter-reset" onClick={resetFilters}>清空筛选</Button>
         )}
       </div>
 
@@ -629,42 +630,42 @@ export default function AgentsPage({ agents, models, kbs, userId, onOpen, onCrea
           {groups.length > 0 && (
             <div className="filter-group">
               <span className="filter-label">分组</span>
-              <button className={`chip ${groupFilter === '' ? 'on' : ''}`} onClick={() => setGroupFilter('')}>全部</button>
+              <Button size="small" className={`chip ${groupFilter === '' ? 'on' : ''}`} onClick={() => setGroupFilter('')}>全部</Button>
               {shownGroups.map((g) => (
-                <button
+                <Button size="small"
                   key={g}
                   className={`chip ${groupFilter === g ? 'on' : ''}`}
                   title={`${g} · ${groupCounts.get(g) ?? 0} 个智能体`}
                   onClick={() => setGroupFilter(groupFilter === g ? '' : g)}
                 >
                   {g}
-                </button>
+                </Button>
               ))}
               {groups.length > HOT_FILTER_LIMIT && (
-                <button type="button" className="chip agent-more-chip" title="查看全部分组和词图" onClick={() => setFilterModal('group')}>
+                <Button size="small" className="chip agent-more-chip" title="查看全部分组和词图" onClick={() => setFilterModal('group')}>
                   更多 ({groups.length})
-                </button>
+                </Button>
               )}
             </div>
           )}
           {allTags.length > 0 && (
             <div className="filter-group">
               <span className="filter-label">标签</span>
-              <button className={`chip ${tagFilter === '' ? 'on' : ''}`} onClick={() => setTagFilter('')}>全部</button>
+              <Button size="small" className={`chip ${tagFilter === '' ? 'on' : ''}`} onClick={() => setTagFilter('')}>全部</Button>
               {shownTags.map((t) => (
-                <button
+                <Button size="small"
                   key={t}
                   className={`chip ${tagFilter === t ? 'on' : ''}`}
                   title={`${t} · ${tagCounts.get(t) ?? 0} 个智能体`}
                   onClick={() => setTagFilter(tagFilter === t ? '' : t)}
                 >
                   {t}
-                </button>
+                </Button>
               ))}
               {allTags.length > HOT_FILTER_LIMIT && (
-                <button type="button" className="chip agent-more-chip" title="查看全部标签和词图" onClick={() => setFilterModal('tag')}>
+                <Button size="small" className="chip agent-more-chip" title="查看全部标签和词图" onClick={() => setFilterModal('tag')}>
                   更多 ({allTags.length})
-                </button>
+                </Button>
               )}
             </div>
           )}
@@ -676,7 +677,7 @@ export default function AgentsPage({ agents, models, kbs, userId, onOpen, onCrea
           <h3>{agents.length === 0 ? '还没有智能体' : '没有匹配的智能体'}</h3>
           <p>{agents.length === 0 ? '点击右上角「新建智能体」或「对话生成」创建第一个智能体。' : '换个关键词，或清空搜索与筛选条件再试试。'}</p>
           {hasActiveFilter && (
-            <button type="button" className="btn" onClick={resetFilters}>清空搜索与筛选</button>
+            <Button className="btn" onClick={resetFilters}>清空搜索与筛选</Button>
           )}
         </div>
       ) : (
@@ -709,13 +710,20 @@ export default function AgentsPage({ agents, models, kbs, userId, onOpen, onCrea
       )}
 
       {form && (
-        <div className="overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) setForm(null); }}>
-          <div className="sheet">
-            <div className="sheet-head"><h3>{form.id ? '编辑智能体' : '新建智能体'}</h3><p>人设、模型、权限都会用在群聊发言里。</p></div>
-            <div className="sheet-body">
+        <Modal
+          open
+          width={720}
+          footer={null}
+          className="agents-edit-modal"
+          maskClosable={!busy}
+          onCancel={() => { if (!busy) setForm(null); }}
+          title={form.id ? '编辑智能体' : '新建智能体'}
+        >
+          <p className="agents-modal-desc">人设、模型、权限都会用在群聊发言里。</p>
+          <div className="agents-edit-form">
               <div className="two">
-                <label className="field"><span>名字 *</span><input className="input" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder="比如 老周" /></label>
-                <label className="field"><span>职位 *</span><input className="input" value={form.role} onChange={(e) => setForm({ ...form, role: e.target.value })} placeholder="比如 产品经理" /></label>
+                <label className="field"><span>名字 *</span><Input className="input" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder="比如 老周" /></label>
+                <label className="field"><span>职位 *</span><Input className="input" value={form.role} onChange={(e) => setForm({ ...form, role: e.target.value })} placeholder="比如 产品经理" /></label>
               </div>
               <div className="field">
                 <span>头像</span>
@@ -732,9 +740,9 @@ export default function AgentsPage({ agents, models, kbs, userId, onOpen, onCrea
                     <div className="profile-avatar-title">智能体头像</div>
                     <div className="profile-avatar-desc">上传图片会居中裁剪成正方形；不上传则使用下方颜色 + 名字首字。</div>
                     <div className="profile-avatar-btns">
-                      <button type="button" className="btn" onClick={() => avatarInputRef.current?.click()}>上传头像</button>
+                      <Button className="btn" onClick={() => avatarInputRef.current?.click()}>上传头像</Button>
                       {form.avatar && (
-                        <button type="button" className="btn" onClick={() => setForm({ ...form, avatar: '' })}>恢复首字头像</button>
+                        <Button className="btn" onClick={() => setForm({ ...form, avatar: '' })}>恢复首字头像</Button>
                       )}
                     </div>
                   </div>
@@ -752,68 +760,94 @@ export default function AgentsPage({ agents, models, kbs, userId, onOpen, onCrea
                 </div>
                 <div className="swatches">
                   {COLORS.map((c) => (
-                    <button key={c} type="button" title={`头像底色 ${c}`} className={`swatch ${form.color === c ? 'on' : ''}`} style={{ background: c }} onClick={() => setForm({ ...form, color: c })} />
+                    <Button size="small" key={c} title={`头像底色 ${c}`} className={`swatch ${form.color === c ? 'on' : ''}`} style={{ background: c }} onClick={() => setForm({ ...form, color: c })} />
                   ))}
                 </div>
               </div>
-              <label className="field"><span>一句话简介</span><input className="input" value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} placeholder="它会怎么参与讨论" /></label>
+              <label className="field"><span>一句话简介</span><Input className="input" value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} placeholder="它会怎么参与讨论" /></label>
               <div className="two">
-                <label className="field"><span>开场白（私聊首次进入显示，留空自动生成）</span><textarea className="input" rows={2} value={form.greeting ?? ''} onChange={(e) => setForm({ ...form, greeting: e.target.value })} placeholder="比如：Hi，我是老周，专注需求拆解和优先级判断。有问题直接问我。" /></label>
-                <label className="field"><span>推荐问题（每行一条，最多 6 条，留空自动生成）</span><textarea className="input" rows={2} value={form.starterQuestionsText} onChange={(e) => setForm({ ...form, starterQuestionsText: e.target.value, starterQuestions: parseStarterQuestions(e.target.value) })} placeholder={'帮我梳理这周的需求优先级\n这个方案最大的风险是什么'} /></label>
+                <label className="field"><span>开场白（私聊首次进入显示，留空自动生成）</span><Input.TextArea className="input" rows={2} value={form.greeting ?? ''} onChange={(e) => setForm({ ...form, greeting: e.target.value })} placeholder="比如：Hi，我是老周，专注需求拆解和优先级判断。有问题直接问我。" /></label>
+                <label className="field"><span>推荐问题（每行一条，最多 6 条，留空自动生成）</span><Input.TextArea className="input" rows={2} value={form.starterQuestionsText} onChange={(e) => setForm({ ...form, starterQuestionsText: e.target.value, starterQuestions: parseStarterQuestions(e.target.value) })} placeholder={'帮我梳理这周的需求优先级\n这个方案最大的风险是什么'} /></label>
               </div>
               <div className="two">
-                <label className="field"><span>分组</span><input className="input" value={form.group ?? ''} onChange={(e) => setForm({ ...form, group: e.target.value })} placeholder="比如 电商团队（留空=未分组）" /></label>
+                <label className="field"><span>分组</span><Input className="input" value={form.group ?? ''} onChange={(e) => setForm({ ...form, group: e.target.value })} placeholder="比如 电商团队（留空=未分组）" /></label>
                 <div className="field"><span>标签（可搜索多选，可新增）</span>
-                  <MultiSelect
-                    options={allTags.map((t) => ({ value: t, label: t, meta: `${tagCounts.get(t) ?? 0} 个智能体` }))}
+                  <Select
+                    mode="tags"
+                    showSearch
+                    allowClear
+                    optionFilterProp="label"
+                    className="agents-multi-select"
+                    style={{ width: '100%' }}
                     value={formTags}
-                    onChange={(next) => setForm({ ...form, tags: next, tagsText: next.join('，') })}
-                    placeholder="选择或输入标签"
-                    searchPlaceholder="搜索标签，或输入新标签后回车"
-                    clearLabel="清空标签"
-                    allowCustom
-                    emptyText="没有匹配的标签，可直接输入新增"
+                    options={allTags.map((t) => ({ value: t, label: t }))}
+                    tokenSeparators={[',', '，']}
+                    placeholder="选择或输入标签，回车新增"
+                    onChange={(next) => setForm({ ...form, tags: next, tagsText: (next ?? []).join('，') })}
                   />
                 </div>
               </div>
-              <label className="field"><span>擅长（逗号分隔）</span><input className="input" value={form.skillsText} onChange={(e) => setForm({ ...form, skillsText: e.target.value })} placeholder="需求拆解，优先级排序" /></label>
-              <label className="field"><span>人设 / system prompt</span><textarea className="input" rows={4} value={form.systemPrompt} onChange={(e) => setForm({ ...form, systemPrompt: e.target.value })} placeholder="你是老周，产品经理。只谈用户价值、场景和优先级。" /></label>
+              <label className="field"><span>擅长（逗号分隔）</span><Input className="input" value={form.skillsText} onChange={(e) => setForm({ ...form, skillsText: e.target.value })} placeholder="需求拆解，优先级排序" /></label>
+              <label className="field"><span>人设 / system prompt</span><Input.TextArea className="input" rows={4} value={form.systemPrompt} onChange={(e) => setForm({ ...form, systemPrompt: e.target.value })} placeholder="你是老周，产品经理。只谈用户价值、场景和优先级。" /></label>
               <div className="three">
                 <label className="field"><span>发言风格</span>
-                  <select className="input" value={form.speakingStyle ?? 'balanced'} onChange={(e) => setForm({ ...form, speakingStyle: e.target.value as AgentSpeakingStyle })}>
-                    <option value="balanced">均衡自然</option>
-                    <option value="direct">结论先行</option>
-                    <option value="analytical">分析论证</option>
-                    <option value="creative">发散创意</option>
-                    <option value="structured">分点条理</option>
-                  </select>
+                  <Select
+                    className="input"
+                    style={{ width: '100%' }}
+                    value={form.speakingStyle ?? 'balanced'}
+                    options={[
+                      { value: 'balanced', label: '均衡自然' },
+                      { value: 'direct', label: '结论先行' },
+                      { value: 'analytical', label: '分析论证' },
+                      { value: 'creative', label: '发散创意' },
+                      { value: 'structured', label: '分点条理' },
+                    ]}
+                    onChange={(value) => setForm({ ...form, speakingStyle: value as AgentSpeakingStyle })}
+                  />
                 </label>
                 <label className="field"><span>回复长度</span>
-                  <select className="input" value={form.replyLength ?? 'medium'} onChange={(e) => setForm({ ...form, replyLength: e.target.value as AgentReplyLength })}>
-                    <option value="short">简短（约 80 字内）</option>
-                    <option value="medium">适中</option>
-                    <option value="long">详细完整</option>
-                  </select>
+                  <Select
+                    className="input"
+                    style={{ width: '100%' }}
+                    value={form.replyLength ?? 'medium'}
+                    options={[
+                      { value: 'short', label: '简短（约 80 字内）' },
+                      { value: 'medium', label: '适中' },
+                      { value: 'long', label: '详细完整' },
+                    ]}
+                    onChange={(value) => setForm({ ...form, replyLength: value as AgentReplyLength })}
+                  />
                 </label>
                 <label className="field"><span>默认语气</span>
-                  <select className="input" value={form.tone ?? 'neutral'} onChange={(e) => setForm({ ...form, tone: e.target.value as AgentTone })}>
-                    <option value="neutral">中性客观</option>
-                    <option value="friendly">亲切自然</option>
-                    <option value="professional">专业严谨</option>
-                    <option value="casual">口语轻松</option>
-                    <option value="strict">直接犀利</option>
-                  </select>
+                  <Select
+                    className="input"
+                    style={{ width: '100%' }}
+                    value={form.tone ?? 'neutral'}
+                    options={[
+                      { value: 'neutral', label: '中性客观' },
+                      { value: 'friendly', label: '亲切自然' },
+                      { value: 'professional', label: '专业严谨' },
+                      { value: 'casual', label: '口语轻松' },
+                      { value: 'strict', label: '直接犀利' },
+                    ]}
+                    onChange={(value) => setForm({ ...form, tone: value as AgentTone })}
+                  />
                 </label>
               </div>
               <div className="two">
                 <label className="field"><span>模型</span>
-                  <select className="input" value={form.modelId ?? ''} onChange={(e) => setForm({ ...form, modelId: e.target.value || null })}>
-                    <option value="">跟随默认</option>
-                    {models.map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}
-                  </select>
+                  <Select
+                    className="input"
+                    style={{ width: '100%' }}
+                    value={form.modelId ?? ''}
+                    options={[
+                      { value: '', label: '跟随默认' },
+                      ...models.map((m) => ({ value: m.id, label: m.name })),
+                    ]}
+                    onChange={(value) => setForm({ ...form, modelId: value ? String(value) : null })}
+                  />
                   <span className="sub" style={{ marginTop: 6, display: 'flex', alignItems: 'center', gap: 8 }}>
-                    <input
-                      type="checkbox"
+                    <Checkbox
                       checked={(form.routeMode ?? 'bound') === 'auto'}
                       disabled={!!form.modelId}
                       onChange={(e) => setForm({ ...form, routeMode: e.target.checked ? 'auto' : 'bound' })}
@@ -822,24 +856,26 @@ export default function AgentsPage({ agents, models, kbs, userId, onOpen, onCrea
                   </span>
                 </label>
                 <label className="field"><span>可见范围</span>
-                  <select
+                  <Select
                     className="input"
+                    style={{ width: '100%' }}
                     value={visibilityScope}
-                    onChange={(e) => {
-                      const scope = e.target.value as 'private' | 'team' | 'center';
+                    options={[
+                      { value: 'private', label: '仅自己（不共享）' },
+                      { value: 'team', label: '团队可见（本机 / 局域网）' },
+                      { value: 'center', label: '共享到技术组件中心' },
+                    ]}
+                    onChange={(value) => {
+                      const scope = value as 'private' | 'team' | 'center';
                       setForm({ ...form, visibility: scope === 'private' ? 'private' : 'team', shared: scope === 'center' });
                     }}
-                  >
-                    <option value="private">仅自己（不共享）</option>
-                    <option value="team">团队可见（本机 / 局域网，不共享到技术组件中心）</option>
-                    <option value="center">共享到技术组件中心（同事可查看 / 下载）</option>
-                  </select>
+                  />
                   <span className="sub" style={{ marginTop: 6 }}>可见性与共享已合并：只有选择「共享到技术组件中心」才会出现在服务端供同事查看和下载。</span>
                 </label>
               </div>
               <div className="three">
                 <label className="field"><span>模型温度（0~2，留空默认）</span>
-                  <input
+                  <Input
                     className="input"
                     type="number"
                     min={0}
@@ -851,7 +887,7 @@ export default function AgentsPage({ agents, models, kbs, userId, onOpen, onCrea
                   />
                 </label>
                 <label className="field"><span>Top P（0~1，留空默认）</span>
-                  <input
+                  <Input
                     className="input"
                     type="number"
                     min={0}
@@ -863,7 +899,7 @@ export default function AgentsPage({ agents, models, kbs, userId, onOpen, onCrea
                   />
                 </label>
                 <label className="field"><span>最大输出 Token（留空默认）</span>
-                  <input
+                  <Input
                     className="input"
                     type="number"
                     min={1}
@@ -877,14 +913,20 @@ export default function AgentsPage({ agents, models, kbs, userId, onOpen, onCrea
               </div>
               <div className="two">
                 <label className="field"><span>默认群聊活跃度（加入新群时生效）</span>
-                  <select className="input" value={form.defaultActivity ?? 'realtime'} onChange={(e) => setForm({ ...form, defaultActivity: e.target.value as AgentActivity })}>
-                    <option value="realtime">实时参与：每条消息都回复</option>
-                    <option value="mention">仅 @ 时回复</option>
-                    <option value="interval">按间隔合并回复</option>
-                  </select>
+                  <Select
+                    className="input"
+                    style={{ width: '100%' }}
+                    value={form.defaultActivity ?? 'realtime'}
+                    options={[
+                      { value: 'realtime', label: '实时参与：每条消息都回复' },
+                      { value: 'mention', label: '仅 @ 时回复' },
+                      { value: 'interval', label: '按间隔合并回复' },
+                    ]}
+                    onChange={(value) => setForm({ ...form, defaultActivity: value as AgentActivity })}
+                  />
                 </label>
                 <label className="field"><span>合并间隔（秒，仅间隔模式生效）</span>
-                  <input
+                  <Input
                     className="input"
                     type="number"
                     min={5}
@@ -902,39 +944,39 @@ export default function AgentsPage({ agents, models, kbs, userId, onOpen, onCrea
                     <div className="k">共享私聊记忆</div>
                     <div className="d">打开后，其他人从技术组件中心同步这个智能体时可以拉取你与它的私聊记忆；关闭后只共享智能体本体和提示词，别人无法拉取记忆</div>
                   </div>
-                  <div
-                    className={`sw ${form.shareMemory !== false ? 'on' : ''}`}
-                    onClick={() => setForm({ ...form, shareMemory: form.shareMemory === false })}
-                  />
+                  <Switch size="small" checked={form.shareMemory !== false} onChange={(checked) => setForm({ ...form, shareMemory: checked })} />
                 </div>
               )}
               <div className="field">
                 <span>知识库（可搜索多选，绑定的才会检索）</span>
-                <MultiSelect
-                  options={kbs.map((k) => ({ value: k.id, label: k.name, meta: `${k.documentCount} 文档 · ${k.chunkCount} chunks` }))}
+                <Select
+                  mode="multiple"
+                  showSearch
+                  allowClear
+                  optionFilterProp="label"
+                  className="agents-multi-select"
+                  style={{ width: '100%' }}
                   value={form.kbIds}
-                  onChange={(next) => setForm({ ...form, kbIds: next })}
+                  options={kbs.map((k) => ({ value: k.id, label: `${k.name}（${k.documentCount} 文档 · ${k.chunkCount} chunks）` }))}
                   placeholder={kbs.length === 0 ? '还没有启用的知识库，去设置里添加' : '选择要绑定的知识库'}
-                  searchPlaceholder="搜索知识库名称"
-                  clearLabel="清空知识库"
                   disabled={kbs.length === 0}
-                  emptyText={kbs.length === 0 ? '还没有启用的知识库，去设置里添加' : '没有匹配的知识库'}
+                  onChange={(next) => setForm({ ...form, kbIds: next ?? [] })}
                 />
               </div>
               <div className="two">
-                <label className="field"><span>版本号（形如 1.0.0）</span><input className="input" value={form.version ?? '1.0.0'} onChange={(e) => setForm({ ...form, version: e.target.value })} placeholder="1.0.0" /></label>
-                <label className="field"><span>负责人</span><input className="input" value={form.owner ?? ''} onChange={(e) => setForm({ ...form, owner: e.target.value })} placeholder="比如 张三" /></label>
+                <label className="field"><span>版本号（形如 1.0.0）</span><Input className="input" value={form.version ?? '1.0.0'} onChange={(e) => setForm({ ...form, version: e.target.value })} placeholder="1.0.0" /></label>
+                <label className="field"><span>负责人</span><Input className="input" value={form.owner ?? ''} onChange={(e) => setForm({ ...form, owner: e.target.value })} placeholder="比如 张三" /></label>
               </div>
               <div className="field"><span>权限（保存后对后续回复生效）</span>
-                <div className="form-row"><div><div className="k">文件读写</div><div className="d">允许读取、搜索和修改工作区文件；关闭后执行引擎会拒绝对应的文件类工具调用</div></div><div className={`sw ${form.tools.read ? 'on' : ''}`} onClick={() => setForm({ ...form, tools: { ...form.tools, read: !form.tools.read } })} /></div>
-                <div className="form-row"><div><div className="k">联网</div><div className="d">关闭后拒绝 webfetch / websearch 联网工具</div></div><div className={`sw ${form.tools.web ? 'on' : ''}`} onClick={() => setForm({ ...form, tools: { ...form.tools, web: !form.tools.web } })} /></div>
-                <div className="form-row"><div><div className="k">执行命令</div><div className="d">关闭后拒绝 shell 命令执行工具，慎开</div></div><div className={`sw ${form.tools.shell ? 'on' : ''}`} onClick={() => setForm({ ...form, tools: { ...form.tools, shell: !form.tools.shell } })} /></div>
-                <div className="form-row"><div><div className="k">子代理</div><div className="d">允许使用 subagent 拆分子任务并行执行；关闭后移除子代理工具</div></div><div className={`sw ${form.subagents !== false ? 'on' : ''}`} onClick={() => setForm({ ...form, subagents: form.subagents === false })} /></div>
+                <div className="form-row"><div><div className="k">文件读写</div><div className="d">允许读取、搜索和修改工作区文件；关闭后执行引擎会拒绝对应的文件类工具调用</div></div><Switch size="small" checked={!!form.tools.read} onChange={(checked) => setForm({ ...form, tools: { ...form.tools, read: checked } })} /></div>
+                <div className="form-row"><div><div className="k">联网</div><div className="d">关闭后拒绝 webfetch / websearch 联网工具</div></div><Switch size="small" checked={!!form.tools.web} onChange={(checked) => setForm({ ...form, tools: { ...form.tools, web: checked } })} /></div>
+                <div className="form-row"><div><div className="k">执行命令</div><div className="d">关闭后拒绝 shell 命令执行工具，慎开</div></div><Switch size="small" checked={!!form.tools.shell} onChange={(checked) => setForm({ ...form, tools: { ...form.tools, shell: checked } })} /></div>
+                <div className="form-row"><div><div className="k">子代理</div><div className="d">允许使用 subagent 拆分子任务并行执行；关闭后移除子代理工具</div></div><Switch size="small" checked={form.subagents !== false} onChange={(checked) => setForm({ ...form, subagents: checked })} /></div>
               </div>
             </div>
             <div className="sheet-foot">
               {form.id && (
-                <button
+                <Button
                   className="btn"
                   onClick={() => {
                     const target = agents.find((x) => x.id === form.id);
@@ -942,13 +984,12 @@ export default function AgentsPage({ agents, models, kbs, userId, onOpen, onCrea
                   }}
                 >
                   结构化定义 / 版本
-                </button>
+                </Button>
               )}
-              <button className="btn" onClick={() => setForm(null)}>取消</button>
-              <button className="btn primary" disabled={busy || !form.name.trim() || !form.role.trim()} onClick={() => void submit()}>{form.id ? '保存' : '创建'}</button>
+              <Button className="btn" onClick={() => setForm(null)}>取消</Button>
+              <Button type="primary" className="btn primary" disabled={busy || !form.name.trim() || !form.role.trim()} onClick={() => void submit()}>{form.id ? '保存' : '创建'}</Button>
             </div>
-          </div>
-        </div>
+        </Modal>
       )}
 
       {manifestAgent && (
@@ -998,58 +1039,56 @@ export default function AgentsPage({ agents, models, kbs, userId, onOpen, onCrea
           setFilterModal(null);
         };
         return (
-          <div className="overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) setFilterModal(null); }}>
-            <div className="sheet agent-filter-sheet">
-              <div className="sheet-head">
-                <h3>{kind === 'group' ? '全部分组' : '全部标签'}（{items.length}）</h3>
-                <p>按智能体使用热度排序；词图字号越大表示使用该{kind === 'group' ? '分组' : '标签'}的智能体越多，点击词或标签即可筛选。</p>
-              </div>
-              <div className="sheet-body">
+          <Modal
+            open
+            width={760}
+            className="agents-filter-modal"
+            onCancel={() => setFilterModal(null)}
+            title={`${kind === 'group' ? '全部分组' : '全部标签'}（${items.length}）`}
+            footer={[
+              <Button key="clear" onClick={clearActive}>清除{kind === 'group' ? '分组' : '标签'}筛选</Button>,
+              <Button key="close" type="primary" onClick={() => setFilterModal(null)}>关闭</Button>,
+            ]}
+          >
+              <p className="agents-modal-desc">按智能体使用热度排序；词图字号越大表示使用该{kind === 'group' ? '分组' : '标签'}的智能体越多，点击词或标签即可筛选。</p>
                 <div className="agent-wordcloud" aria-label={kind === 'group' ? '分组词图' : '标签词图'}>
                   {items.map((name, i) => {
                     const count = counts.get(name) ?? 0;
                     const ratio = maxCount === minCount ? 0.45 : (count - minCount) / (maxCount - minCount);
                     const fontSize = Math.round(12 + ratio * 18);
                     return (
-                      <button
+                      <Button size="small"
                         key={`wc:${name}`}
-                        type="button"
                         className={`agent-wordcloud-item ${active === name ? 'on' : ''}`}
                         style={{ fontSize, color: WORD_CLOUD_COLORS[i % WORD_CLOUD_COLORS.length] }}
                         title={`${name}：${count} 个智能体`}
                         onClick={() => chooseFilter(kind, name)}
                       >
                         {name}<small>{count}</small>
-                      </button>
+                      </Button>
                     );
                   })}
                 </div>
                 <div className="agent-filter-all">
-                  <button type="button" className={`chip ${active === '' ? 'on' : ''}`} onClick={clearActive}>全部</button>
+                  <Button size="small" className={`chip ${active === '' ? 'on' : ''}`} onClick={clearActive}>全部</Button>
                   {items.map((name) => {
                     const count = counts.get(name) ?? 0;
                     return (
-                      <button
+                      <Button size="small"
                         key={`chip:${name}`}
-                        type="button"
                         className={`chip ${active === name ? 'on' : ''}`}
                         title={`${count} 个智能体`}
                         onClick={() => chooseFilter(kind, name)}
                       >
                         {name}<span className="chip-count">{count}</span>
-                      </button>
+                      </Button>
                     );
                   })}
                 </div>
-              </div>
-              <div className="sheet-foot">
-                <button type="button" className="btn" onClick={clearActive}>清除{kind === 'group' ? '分组' : '标签'}筛选</button>
-                <button type="button" className="btn primary" onClick={() => setFilterModal(null)}>关闭</button>
-              </div>
-            </div>
-          </div>
+          </Modal>
         );
       })()}
     </div>
+    </AntdThemeProvider>
   );
 }

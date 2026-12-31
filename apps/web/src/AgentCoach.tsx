@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
+import { Button, Input } from 'antd';
 import { coachAgent, type AgentCoachDraft } from './api';
+import { LogoLoading } from './LogoLoading';
 import { Markdown } from './markdown';
 
 interface Turn {
@@ -88,7 +90,7 @@ export default function AgentCoach({ onClose, onUse, seed }: Props) {
               </p>
               <div className="coach-starters">
                 {STARTERS.map((s) => (
-                  <button key={s} className="sugg" onClick={() => void send(s)}>{s}</button>
+                  <Button key={s} className="sugg" onClick={() => void send(s)}>{s}</Button>
                 ))}
               </div>
             </div>
@@ -119,14 +121,14 @@ export default function AgentCoach({ onClose, onUse, seed }: Props) {
           {busy && (
             <div className="coach-msg assistant">
               <div className="coach-avatar">S</div>
-              <div className="coach-bubble coach-thinking"><span className="dots"><i /><i /><i /></span>正在整理…</div>
+              <div className="coach-bubble coach-thinking"><LogoLoading inline size="xs" text="正在整理…" /></div>
             </div>
           )}
 
           {error && (
             <div className="coach-error">
               {error}
-              <button className="btn" onClick={() => void send('继续')}>重试</button>
+              <Button className="btn" onClick={() => void send('继续')}>重试</Button>
             </div>
           )}
         </div>
@@ -156,13 +158,13 @@ export default function AgentCoach({ onClose, onUse, seed }: Props) {
               </div>
             ))}
             <div className="coach-actions">
-              <button className="btn primary" onClick={() => onUse(drafts)}>{drafts.length > 1 ? `创建这 ${drafts.length} 个智能体` : '用这个设定'}</button>
+              <Button type="primary" className="btn primary" onClick={() => onUse(drafts)}>{drafts.length > 1 ? `创建这 ${drafts.length} 个智能体` : '用这个设定'}</Button>
             </div>
           </div>
         )}
 
         <div className="coach-composer">
-          <textarea
+          <Input.TextArea
             className="coach-input"
             value={input}
             disabled={busy}
@@ -176,20 +178,20 @@ export default function AgentCoach({ onClose, onUse, seed }: Props) {
             }}
             rows={2}
           />
-          <button className="btn primary coach-send" disabled={busy || !input.trim()} onClick={() => void send()}>
+          <Button type="primary" className="btn primary coach-send" disabled={busy || !input.trim()} onClick={() => void send()}>
             {busy ? '…' : '发送'}
-          </button>
+          </Button>
         </div>
 
         <div className="coach-foot">
           <span>教练只负责生成设定，不会自动创建；你确认后还能逐个在表单里调整。</span>
           <div>
             {messages.length > 0 && drafts.length === 0 && (
-              <button className="btn" disabled={busy} onClick={() => void send('信息够了，请现在输出完整的智能体草案。')}>
+              <Button className="btn" disabled={busy} onClick={() => void send('信息够了，请现在输出完整的智能体草案。')}>
                 生成草案
-              </button>
+              </Button>
             )}
-            <button className="btn" onClick={onClose}>关闭</button>
+            <Button className="btn" onClick={onClose}>关闭</Button>
           </div>
         </div>
       </div>

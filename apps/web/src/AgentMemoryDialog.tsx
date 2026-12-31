@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { Agent } from '@sbot/shared';
+import { Button, Input } from 'antd';
 import { fetchAgentMemory, type AgentMemory } from './api';
+import { LogoLoading } from './LogoLoading';
 
 function fmtWhen(ts: number): string {
   if (!ts) return '';
@@ -77,7 +79,7 @@ export function AgentMemoryDialog({ agent, onClose }: { agent: Agent; onClose: (
         <div className="sheet-body mem-body">
           <div className="mem-search">
             <span className="mem-search-ico">🔍</span>
-            <input
+            <Input
               className="input mem-search-input"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
@@ -85,13 +87,13 @@ export function AgentMemoryDialog({ agent, onClose }: { agent: Agent; onClose: (
               autoFocus
             />
             {query && (
-              <button className="mem-search-clear" title="清空搜索" onClick={() => setQuery('')}>✕</button>
+              <Button className="mem-search-clear" title="清空搜索" onClick={() => setQuery('')}>✕</Button>
             )}
-            {loading && data && <span className="mem-search-busy">搜索中…</span>}
+            {loading && data && <LogoLoading inline size="xs" text="搜索中…" className="mem-search-busy" />}
           </div>
 
           {loading && !data ? (
-            <div className="cp-empty">正在读取记忆…</div>
+            <LogoLoading className="cp-empty" text="正在读取记忆…" />
           ) : error && !data ? (
             <div className="cp-empty mem-error">{error}</div>
           ) : (
@@ -147,10 +149,10 @@ export function AgentMemoryDialog({ agent, onClose }: { agent: Agent; onClose: (
           )}
         </div>
         <div className="sheet-foot">
-          <button className="btn" disabled={loading} onClick={() => void load(query.trim())}>
+          <Button className="btn" disabled={loading} onClick={() => void load(query.trim())}>
             {loading ? '刷新中…' : '刷新'}
-          </button>
-          <button className="btn primary" onClick={onClose}>关闭</button>
+          </Button>
+          <Button type="primary" className="btn primary" onClick={onClose}>关闭</Button>
         </div>
       </div>
     </div>

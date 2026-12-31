@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Agent } from '@sbot/shared';
+import { Button, Input } from 'antd';
 import {
   fetchAgentManifest,
   rejectAgentVersion,
@@ -249,18 +250,18 @@ export function AgentManifestDialog({
 
         <div className="sheet-body manifest-body">
           <div className="manifest-toolbar">
-            <button className="btn" onClick={() => fileRef.current?.click()}>导入 YAML</button>
-            <button className="btn" onClick={exportYaml}>导出 YAML</button>
+            <Button className="btn" onClick={() => fileRef.current?.click()}>导入 YAML</Button>
+            <Button className="btn" onClick={exportYaml}>导出 YAML</Button>
             <input ref={fileRef} type="file" accept=".yaml,.yml,.json" hidden onChange={(e) => { void importYaml(e.target.files?.[0] ?? null); e.target.value = ''; }} />
             <span className="spacer" />
-            <button className="btn" onClick={autoNote} title="根据和上一版的差异生成备注">自动生成备注</button>
-            <input className="input manifest-note" value={note} onChange={(e) => setNote(e.target.value)} placeholder="这次改了什么（版本备注）" />
-            <button className="btn primary manifest-save" disabled={busy} onClick={() => void save()}>{busy ? '保存中…' : '保存并生成版本'}</button>
+            <Button className="btn" onClick={autoNote} title="根据和上一版的差异生成备注">自动生成备注</Button>
+            <Input className="input manifest-note" value={note} onChange={(e) => setNote(e.target.value)} placeholder="这次改了什么（版本备注）" />
+            <Button type="primary" className="btn primary manifest-save" disabled={busy} onClick={() => void save()}>{busy ? '保存中…' : '保存并生成版本'}</Button>
           </div>
 
           {error && <div className="office-error">{error}</div>}
 
-          <textarea
+          <Input.TextArea
             className="manifest-editor"
             value={yaml}
             onChange={(e) => setYaml(e.target.value)}
@@ -287,29 +288,29 @@ export function AgentManifestDialog({
                   <span className="time">{new Date(v.createdAt).toLocaleString('zh-CN', { hour12: false })}</span>
                   {isCandidate ? (
                     <>
-                      <button
+                      <Button type="primary"
                         className="btn primary"
                         disabled={busy}
                         onClick={(e) => { e.stopPropagation(); void release(v); }}
                       >
                         发布
-                      </button>
-                      <button
+                      </Button>
+                      <Button
                         className="btn"
                         disabled={busy}
                         onClick={(e) => { e.stopPropagation(); void reject(v); }}
                       >
                         拒绝
-                      </button>
+                      </Button>
                     </>
                   ) : canRollback ? (
-                    <button
+                    <Button
                       className="btn"
                       disabled={busy}
                       onClick={(e) => { e.stopPropagation(); void rollback(v); }}
                     >
                       回滚
-                    </button>
+                    </Button>
                   ) : (
                     <span className="manifest-version-tag">{st === 'released' ? '当前' : st === 'rejected' ? '已拒绝' : ''}</span>
                   )}
@@ -339,7 +340,7 @@ export function AgentManifestDialog({
 
         <div className="sheet-foot manifest-foot">
           <span className="manifest-foot-hint">每次保存 / 编辑 / 回滚都会生成完整配置快照并记录发布审计；效能中心采纳 AI 优化后会自动写入系统提示词并发布新的补丁版本，可在此查看完整内容与历史版本。</span>
-          <button className="btn" onClick={onClose}>关闭</button>
+          <Button className="btn" onClick={onClose}>关闭</Button>
         </div>
       </div>
 
@@ -358,10 +359,10 @@ export function AgentManifestDialog({
                 {preview.configHash ? ` · 指纹 ${preview.configHash.slice(0, 10)}` : ''}
               </p>
             </div>
-            <button className="icon-btn" title="收起" onClick={() => setPreview(null)}>×</button>
+            <Button className="icon-btn" title="收起" onClick={() => setPreview(null)}>×</Button>
           </div>
           <div className="manifest-drawer-actions">
-            <button
+            <Button
               className="btn"
               onClick={() => {
                 setYaml(preview.yaml ?? '');
@@ -369,18 +370,18 @@ export function AgentManifestDialog({
               }}
             >
               载入编辑器
-            </button>
-            <button className={`btn ${diffMode ? 'primary' : ''}`} onClick={() => setDiffMode((v) => !v)}>
+            </Button>
+            <Button type="primary" className={`btn ${diffMode ? 'primary' : ''}`} onClick={() => setDiffMode((v) => !v)}>
               {diffMode ? '查看完整 YAML' : '与当前对比'}
-            </button>
+            </Button>
             {(preview.status === 'candidate' || preview.status === 'draft') && (
               <>
-                <button className="btn primary" disabled={busy} onClick={() => void release(preview)}>发布此候选</button>
-                <button className="btn" disabled={busy} onClick={() => void reject(preview)}>拒绝</button>
+                <Button type="primary" className="btn primary" disabled={busy} onClick={() => void release(preview)}>发布此候选</Button>
+                <Button className="btn" disabled={busy} onClick={() => void reject(preview)}>拒绝</Button>
               </>
             )}
             {preview.status !== 'released' && preview.status !== 'candidate' && preview.status !== 'draft' && preview.status !== 'rejected' && (
-              <button className="btn primary" disabled={busy} onClick={() => void rollback(preview)}>回滚到此版本</button>
+              <Button type="primary" className="btn primary" disabled={busy} onClick={() => void rollback(preview)}>回滚到此版本</Button>
             )}
           </div>
           {diffMode ? (
