@@ -193,7 +193,7 @@ function AgentLibraryCard({
   );
 
   return (
-    <Card className="card agent-lib-card" title="点击查看智能体使用情况" onClick={() => onUsage(a)} hoverable size="small">
+    <Card className="card agent-lib-card" onClick={() => onUsage(a)} hoverable size="small">
       <div className="card-top">
         <AgentAvatar agent={a} size={38} />
         <div>
