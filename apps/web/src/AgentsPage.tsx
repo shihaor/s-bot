@@ -2,6 +2,7 @@ import { useLayoutEffect, useRef, useState } from 'react';
 import type { Agent, ModelInfo } from '@sbot/shared';
 import type { AgentCoachDraft, KbDataset } from './api';
 import AgentAvatar from './AgentAvatar';
+import MultiSelect from './MultiSelect';
 import AgentCoach from './AgentCoach';
 import { AgentManifestDialog } from './AgentManifestDialog';
 import { AgentMemoryDialog } from './AgentMemoryDialog';
@@ -349,7 +350,7 @@ export default function AgentsPage({ agents, models, kbs, userId, onOpen, onCrea
       modelId: a.modelId,
       routeMode: a.routeMode ?? 'bound',
       visibility: a.visibility,
-      tools: a.tools ?? {},
+      tools: { read: a.tools?.read !== false, web: a.tools?.web === true, shell: a.tools?.shell === true },
       kbIds: a.kbIds ?? [],
       group: a.group ?? '',
       tags: a.tags ?? [],
@@ -430,19 +431,6 @@ export default function AgentsPage({ agents, models, kbs, userId, onOpen, onCrea
     }
   }
 
-  function toggleFormTag(tag: string) {
-    if (!form) return;
-    const cur = parseTags(form.tagsText);
-    const next = cur.includes(tag) ? cur.filter((t) => t !== tag) : [...cur, tag];
-    setForm({ ...form, tags: next, tagsText: next.join('，') });
-  }
-
-  function removeFormTag(tag: string) {
-    if (!form) return;
-    const next = parseTags(form.tagsText).filter((t) => t !== tag);
-    setForm({ ...form, tags: next, tagsText: next.join('，') });
-  }
-
   async function importAgentFile(file: File) {
     setImporting(true);
     setImportMsg('');
@@ -459,7 +447,11 @@ export default function AgentsPage({ agents, models, kbs, userId, onOpen, onCrea
         setImportMsg(`智能体「${name}」已存在于本地，已跳过重复导入`);
         return;
       }
-      const tools = Array.isArray(a.tools) ? a.tools.map(String) : [];
+      const toolsArr = Array.isArray(a.tools) ? a.tools.map(String) : [];
+      const toolsObj = a.tools && typeof a.tools === 'object' && !Array.isArray(a.tools) ? a.tools as Record<string, unknown> : null;
+      const toolRead = toolsObj ? toolsObj.read !== false : toolsArr.length ? toolsArr.includes('read') : true;
+      const toolWeb = toolsObj ? toolsObj.web === true : toolsArr.includes('web');
+      const toolShell = toolsObj ? toolsObj.shell === true : toolsArr.includes('shell');
       const modelId = typeof a.modelId === 'string' && models.some((m) => m.id === a.modelId) ? a.modelId : null;
       const color = typeof a.color === 'string' && COLORS.includes(a.color) ? a.color : COLORS[0]!;
       const ok = await onCreate({
@@ -473,9 +465,9 @@ export default function AgentsPage({ agents, models, kbs, userId, onOpen, onCrea
         modelId,
         visibility: a.visibility === 'private' ? 'private' : 'team',
         tools: {
-          read: tools.includes('read'),
-          web: tools.includes('web'),
-          shell: tools.includes('shell'),
+          read: toolRead,
+          web: toolWeb,
+          shell: toolShell,
         },
         kbIds: Array.isArray(a.kbIds) ? a.kbIds.map((k: unknown) => String(k)).filter((k: string) => kbs.some((x) => x.id === k)) : [],
         group: String(a.group ?? ''),
@@ -517,6 +509,7 @@ export default function AgentsPage({ agents, models, kbs, userId, onOpen, onCrea
   }
 
   const formTags = form ? parseTags(form.tagsText) : [];
+  const visibilityScope = form ? (form.shared ? 'center' : form.visibility === 'private' ? 'private' : 'team') : 'team';
 
   return (
     <div className="page agents">
@@ -707,38 +700,19 @@ export default function AgentsPage({ agents, models, kbs, userId, onOpen, onCrea
               <label className="field"><span>一句话简介</span><input className="input" value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} placeholder="它会怎么参与讨论" /></label>
               <div className="two">
                 <label className="field"><span>分组</span><input className="input" value={form.group ?? ''} onChange={(e) => setForm({ ...form, group: e.target.value })} placeholder="比如 电商团队（留空=未分组）" /></label>
-                <label className="field"><span>标签（逗号分隔）</span><input className="input" value={form.tagsText} onChange={(e) => setForm({ ...form, tagsText: e.target.value, tags: parseTags(e.target.value) })} placeholder="前端，后端" /></label>
-              </div>
-              {(formTags.length > 0 || allTags.length > 0) && (
-                <div className="field agent-tag-field">
-                  <span>标签管理</span>
-                  {formTags.length > 0 && (
-                    <div className="agent-tag-editor">
-                      {formTags.map((t) => (
-                        <span key={t} className="tag-tag">
-                          {t}
-                          <button type="button" title={`移除标签 ${t}`} onClick={() => removeFormTag(t)}>×</button>
-                        </span>
-                      ))}
-                    </div>
-                  )}
-                  {allTags.length > 0 && (
-                    <div className="tag-suggest">
-                      <span className="tag-suggest-label">点击已有标签快速添加 / 取消：</span>
-                      {allTags.map((t) => (
-                        <button
-                          key={t}
-                          type="button"
-                          className={`chip ${formTags.includes(t) ? 'on' : ''}`}
-                          onClick={() => toggleFormTag(t)}
-                        >
-                          {t}
-                        </button>
-                      ))}
-                    </div>
-                  )}
+                <div className="field"><span>标签（可搜索多选，可新增）</span>
+                  <MultiSelect
+                    options={allTags.map((t) => ({ value: t, label: t, meta: `${tagCounts.get(t) ?? 0} 个智能体` }))}
+                    value={formTags}
+                    onChange={(next) => setForm({ ...form, tags: next, tagsText: next.join('，') })}
+                    placeholder="选择或输入标签"
+                    searchPlaceholder="搜索标签，或输入新标签后回车"
+                    clearLabel="清空标签"
+                    allowCustom
+                    emptyText="没有匹配的标签，可直接输入新增"
+                  />
                 </div>
-              )}
+              </div>
               <label className="field"><span>擅长（逗号分隔）</span><input className="input" value={form.skillsText} onChange={(e) => setForm({ ...form, skillsText: e.target.value })} placeholder="需求拆解，优先级排序" /></label>
               <label className="field"><span>人设 / system prompt</span><textarea className="input" rows={4} value={form.systemPrompt} onChange={(e) => setForm({ ...form, systemPrompt: e.target.value })} placeholder="你是老周，产品经理。只谈用户价值、场景和优先级。" /></label>
               <div className="two">
@@ -757,22 +731,21 @@ export default function AgentsPage({ agents, models, kbs, userId, onOpen, onCrea
                     自动路由（没绑定模型时按任务挑）
                   </span>
                 </label>
-                <label className="field"><span>可见性</span>
-                  <select className="input" value={form.visibility} onChange={(e) => setForm({ ...form, visibility: e.target.value as 'team' | 'private' })}>
-                    <option value="team">团队可见</option>
-                    <option value="private">仅自己</option>
+                <label className="field"><span>可见范围</span>
+                  <select
+                    className="input"
+                    value={visibilityScope}
+                    onChange={(e) => {
+                      const scope = e.target.value as 'private' | 'team' | 'center';
+                      setForm({ ...form, visibility: scope === 'private' ? 'private' : 'team', shared: scope === 'center' });
+                    }}
+                  >
+                    <option value="private">仅自己（不共享）</option>
+                    <option value="team">团队可见（本机 / 局域网，不共享到技术组件中心）</option>
+                    <option value="center">共享到技术组件中心（同事可查看 / 下载）</option>
                   </select>
+                  <span className="sub" style={{ marginTop: 6 }}>可见性与共享已合并：只有选择「共享到技术组件中心」才会出现在服务端供同事查看和下载。</span>
                 </label>
-              </div>
-              <div className="form-row">
-                <div>
-                  <div className="k">共享到技术组件中心</div>
-                  <div className="d">打开后，这个智能体会出现在服务端的「S-BOT 终端」里，供同事查看和下载</div>
-                </div>
-                <div
-                  className={`sw ${form.shared ? 'on' : ''}`}
-                  onClick={() => setForm({ ...form, shared: !form.shared })}
-                />
               </div>
               {form.shared && (
                 <div className="form-row">
@@ -787,36 +760,22 @@ export default function AgentsPage({ agents, models, kbs, userId, onOpen, onCrea
                 </div>
               )}
               <div className="field">
-                <span>知识库（可多选，绑定的才会检索）</span>
-                {kbs.length === 0 ? (
-                  <div className="kb-empty" style={{ padding: '10px 0' }}>还没有启用的知识库，去设置里添加</div>
-                ) : (
-                  <div className="kb-pick">
-                    {kbs.map((k) => {
-                      const on = form.kbIds.includes(k.id);
-                      return (
-                        <button
-                          key={k.id}
-                          type="button"
-                          className={`kb-pick-item ${on ? 'on' : ''}`}
-                          onClick={() => setForm({
-                            ...form,
-                            kbIds: on ? form.kbIds.filter((x) => x !== k.id) : [...form.kbIds, k.id],
-                          })}
-                        >
-                          <span className="kb-pick-name">{k.name}</span>
-                          <span className="kb-pick-meta">{k.documentCount} 文档 · {k.chunkCount} chunks</span>
-                          <span className="tick">{on ? '✓' : ''}</span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                )}
+                <span>知识库（可搜索多选，绑定的才会检索）</span>
+                <MultiSelect
+                  options={kbs.map((k) => ({ value: k.id, label: k.name, meta: `${k.documentCount} 文档 · ${k.chunkCount} chunks` }))}
+                  value={form.kbIds}
+                  onChange={(next) => setForm({ ...form, kbIds: next })}
+                  placeholder={kbs.length === 0 ? '还没有启用的知识库，去设置里添加' : '选择要绑定的知识库'}
+                  searchPlaceholder="搜索知识库名称"
+                  clearLabel="清空知识库"
+                  disabled={kbs.length === 0}
+                  emptyText={kbs.length === 0 ? '还没有启用的知识库，去设置里添加' : '没有匹配的知识库'}
+                />
               </div>
-              <div className="field"><span>权限</span>
-                <div className="form-row"><div><div className="k">读文件</div><div className="d">允许读取工作区文件</div></div><div className={`sw ${form.tools.read ? 'on' : ''}`} onClick={() => setForm({ ...form, tools: { ...form.tools, read: !form.tools.read } })} /></div>
-                <div className="form-row"><div><div className="k">联网</div><div className="d">webfetch / websearch</div></div><div className={`sw ${form.tools.web ? 'on' : ''}`} onClick={() => setForm({ ...form, tools: { ...form.tools, web: !form.tools.web } })} /></div>
-                <div className="form-row"><div><div className="k">执行命令</div><div className="d">允许跑 shell，慎开</div></div><div className={`sw ${form.tools.shell ? 'on' : ''}`} onClick={() => setForm({ ...form, tools: { ...form.tools, shell: !form.tools.shell } })} /></div>
+              <div className="field"><span>权限（保存后对后续回复生效）</span>
+                <div className="form-row"><div><div className="k">文件读写</div><div className="d">允许读取、搜索和修改工作区文件；关闭后执行引擎会拒绝对应的文件类工具调用</div></div><div className={`sw ${form.tools.read ? 'on' : ''}`} onClick={() => setForm({ ...form, tools: { ...form.tools, read: !form.tools.read } })} /></div>
+                <div className="form-row"><div><div className="k">联网</div><div className="d">关闭后拒绝 webfetch / websearch 联网工具</div></div><div className={`sw ${form.tools.web ? 'on' : ''}`} onClick={() => setForm({ ...form, tools: { ...form.tools, web: !form.tools.web } })} /></div>
+                <div className="form-row"><div><div className="k">执行命令</div><div className="d">关闭后拒绝 shell 命令执行工具，慎开</div></div><div className={`sw ${form.tools.shell ? 'on' : ''}`} onClick={() => setForm({ ...form, tools: { ...form.tools, shell: !form.tools.shell } })} /></div>
               </div>
             </div>
             <div className="sheet-foot">

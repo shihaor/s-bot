@@ -8,6 +8,7 @@ import AdmZip from 'adm-zip';
 import { dirname, join, resolve } from 'node:path';
 import { OpenCode } from '@opencode/client';
 import type { Agent, ModelInfo, PermissionMode } from '@sbot/shared';
+import { normalizeAgentTools } from './agentSchema.js';
 import { conversationWorkspaceDir, getAgentSession, getDefaultModel, getSettings, listModels, saveAgentSession, saveSettings } from './repo.js';
 import { officePluginDir } from './office.js';
 import { ensureMcpShim, kitChromium } from './browserKit.js';
@@ -74,6 +75,8 @@ let starting: Promise<boolean> | null = null;
 let inventorySessionId: string | null = null;
 /** 每个 opencode 会话最近一次显式切换到的 S-BOT 模型 ID，避免重复切换 */
 const sessionModelIds = new Map<string, string>();
+/** 每个 opencode 会话最近一次同步给引擎的权限规则指纹，避免每次发言都重复更新 */
+const sessionPermissionKeys = new Map<string, string>();
 
 function pathCandidates(): string[] {
   const list: string[] = [];
@@ -604,6 +607,7 @@ export function restartSidecar(): void {
   forgetSidecar();
   inventorySessionId = null;
   sessionModelIds.clear();
+  sessionPermissionKeys.clear();
 }
 
 function writeConfig(preferred?: ModelInfo | null) {
@@ -1040,6 +1044,7 @@ export async function ensureStarted(model?: ModelInfo | null): Promise<boolean> 
       pumpStarted = false;
       inventorySessionId = null;
       sessionModelIds.clear();
+      sessionPermissionKeys.clear();
       forgetSidecar();
     });
 
@@ -1130,6 +1135,57 @@ export interface EnsureSessionResult {
   created?: boolean;
 }
 
+export interface AgentPermissionRule {
+  action: string;
+  resource: string;
+  effect: 'allow' | 'ask' | 'deny';
+}
+
+/**
+ * 把智能体编辑页的「文件读写 / 联网 / 执行命令」开关翻译成执行引擎的会话权限规则。
+ * 引擎默认允许全部内置工具；关闭某类开关时追加 deny 规则，规则后写优先，从而真正移除对应工具
+ * （read 同时覆盖 read/grep/glob/edit+write；shell 覆盖 shell；web 覆盖 webfetch/websearch）。
+ * 子会话（subagent）会继承父会话的 permissions，不会绕过限制。
+ */
+export function agentPermissionRules(agent: Pick<Agent, 'tools'> | null | undefined): AgentPermissionRule[] {
+  const tools = normalizeAgentTools(agent?.tools);
+  const rules: AgentPermissionRule[] = [
+    { action: '*', resource: '*', effect: 'allow' },
+    { action: 'read', resource: '*.env', effect: 'ask' },
+    { action: 'read', resource: '*.env.*', effect: 'ask' },
+    { action: 'read', resource: '*.env.example', effect: 'allow' },
+    { action: 'question', resource: '*', effect: 'allow' },
+  ];
+  if (!tools.read) {
+    for (const action of ['read', 'grep', 'glob', 'edit']) {
+      rules.push({ action, resource: '*', effect: 'deny' });
+    }
+  }
+  if (!tools.web) {
+    for (const action of ['webfetch', 'websearch']) {
+      rules.push({ action, resource: '*', effect: 'deny' });
+    }
+  }
+  if (!tools.shell) {
+    rules.push({ action: 'shell', resource: '*', effect: 'deny' });
+  }
+  return rules;
+}
+
+async function applyAgentPermissions(sessionId: string, agent: Agent): Promise<void> {
+  if (!client) throw new Error('执行引擎还没启动');
+  const rules = agentPermissionRules(agent);
+  const key = JSON.stringify(rules);
+  if (sessionPermissionKeys.get(sessionId) === key) return;
+  try {
+    await client.session.update({ sessionID: sessionId, permissions: rules });
+    sessionPermissionKeys.set(sessionId, key);
+  } catch (e) {
+    const msg = String((e as Error)?.message ?? e);
+    throw new Error(`应用智能体「${agent.name}」的工具权限失败：${msg}`);
+  }
+}
+
 export async function ensureSession(conversationId: string, agent: Agent, preferred?: ModelInfo | null): Promise<EnsureSessionResult> {
   if (!client) throw new Error('执行引擎还没启动');
   const existing = getAgentSession(conversationId, agent.id);
@@ -1184,6 +1240,9 @@ export async function ensureSession(conversationId: string, agent: Agent, prefer
     sessionModelIds.delete(sessionId);
   }
 
+  // 每次取会话时同步智能体的工具权限；编辑页改开关后，下一次回复立即按新权限执行。
+  await applyAgentPermissions(sessionId, agent);
+
   // 路由对齐：opencode 会话支持显式切换模型（session.switchModel）。
   // 每次拿到路由结果后，把当前会话切到该模型（已切过则跳过），避免「界面显示新模型、实际还在用旧模型」。
   if (preferred) {
@@ -1212,6 +1271,7 @@ export async function resetSession(conversationId: string, agentId: string): Pro
   if (existing) {
     try { await client.session.remove({ sessionID: existing.sessionId }); } catch { /* ignore */ }
     sessionModelIds.delete(existing.sessionId);
+    sessionPermissionKeys.delete(existing.sessionId);
   }
   saveAgentSession({
     conversationId,

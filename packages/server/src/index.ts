@@ -201,7 +201,7 @@ import {
   diffToPrompt, createMr, extractReviewNote, getMr, getMrDiff, getProject, gitlabConfigured, listBranches, listCommits, listProjectMembers,
   listMrNotes, listMrs, postMrNote, searchProjects, setCommitStatus,
 } from './gitlab.js';
-import { manifestFromAgent, manifestToPrompt, manifestToYaml, normalizeAgentManifest, parseManifest, type AgentManifest } from './agentSchema.js';
+import { manifestFromAgent, manifestToPrompt, manifestToYaml, normalizeAgentManifest, normalizeAgentTools, parseManifest, type AgentManifest } from './agentSchema.js';
 import { buildAgentUsage } from './agentUsage.js';
 import { parsePenpotInput, penpotStatusSnapshot, testPenpotMcpConnection } from './penpot.js';
 import { listPluginSummaries, pluginGlobalPromptSections, pluginPromptForAgent, samplePluginZip } from './plugins.js';
@@ -4602,7 +4602,7 @@ app.post('/api/agents', async (c) => {
     systemPrompt: String(b?.systemPrompt ?? ''),
     description: String(b?.description ?? ''),
     visibility: b?.visibility === 'private' ? 'private' : 'team',
-    tools: typeof b?.tools === 'object' && b.tools ? b.tools : {},
+    tools: normalizeAgentTools(b?.tools),
     modelId: b?.modelId ? String(b.modelId) : null,
     skills: Array.isArray(b?.skills)
       ? b.skills.map((s: unknown) => String(s))
@@ -4645,7 +4645,7 @@ app.patch('/api/agents/:id', async (c) => {
     systemPrompt: typeof b?.systemPrompt === 'string' ? b.systemPrompt : undefined,
     description: typeof b?.description === 'string' ? b.description : undefined,
     visibility: b?.visibility === 'private' ? 'private' : b?.visibility === 'team' ? 'team' : undefined,
-    tools: typeof b?.tools === 'object' && b.tools ? b.tools : undefined,
+    tools: typeof b?.tools === 'object' && b.tools ? normalizeAgentTools(b.tools) : undefined,
     modelId: b?.modelId === null ? null : typeof b?.modelId === 'string' ? b.modelId : undefined,
     routeMode: b?.routeMode === 'auto' ? 'auto' : b?.routeMode === 'bound' ? 'bound' : undefined,
     skills: Array.isArray(b?.skills) ? b.skills.map((s: unknown) => String(s)) : undefined,

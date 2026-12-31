@@ -61,6 +61,22 @@ const str = (v: unknown): string => (typeof v === 'string' ? v.trim() : '');
 const arr = (v: unknown): string[] => (Array.isArray(v) ? v.map((x) => String(x).trim()).filter(Boolean) : []);
 const num = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) ? v : undefined);
 
+export interface NormalizedAgentTools {
+  read: boolean;
+  web: boolean;
+  shell: boolean;
+}
+
+/** 统一的智能体工具权限口径：历史数据缺省视为「可读文件、不联网、不执行命令」 */
+export function normalizeAgentTools(raw: unknown): NormalizedAgentTools {
+  const tools = raw && typeof raw === 'object' ? raw as Record<string, unknown> : {};
+  return {
+    read: tools.read !== false,
+    web: tools.web === true,
+    shell: tools.shell === true,
+  };
+}
+
 export const EMPTY_MANIFEST: AgentManifest = {
   kind: 'sbot-agent',
   schemaVersion: 1,
@@ -97,7 +113,7 @@ function normalize(raw: any): AgentManifest {
     },
     capabilities: {
       skills: arr(cap.skills),
-      tools: { read: tools.read !== false, web: tools.web === true, shell: tools.shell === true },
+      tools: normalizeAgentTools(tools),
       kbIds: arr(cap.kbIds),
       model: {
         mode: cap.model?.mode === 'auto' ? 'auto' : 'bound',
