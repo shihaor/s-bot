@@ -5091,13 +5091,8 @@ html { transition: background-color 0.16s ease, color 0.16s ease; }
 .hp-x-attach-chip button:hover { color: var(--danger); }
 .hp-x-attach-loading { font-size: 10.5px; color: var(--text-faint); }
 .hp-x-bubble-user-content { display: flex; flex-direction: column; gap: 5px; }
-.hp-x-bubble-files { display: flex; flex-wrap: wrap; gap: 4px; }
-.hp-x-bubble-files span {
-  display: inline-flex; align-items: center; gap: 3px; max-width: 180px;
-  padding: 1px 6px; border-radius: 5px; font-size: 10px;
-  color: var(--text-dim); background: rgba(91, 140, 255, 0.1); border: 1px solid rgba(91, 140, 255, 0.22);
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-}
+.hp-x-bubble-files { max-width: 360px; }
+.hp-x-bubble-files .ant-file-card-list-content { gap: 4px; }
 .hp-x-drop-hint {
   position: fixed; left: 50%; top: 96px; transform: translateX(-50%); z-index: 300;
   display: flex; flex-direction: column; align-items: center; gap: 4px;
@@ -5160,3 +5155,33 @@ html { transition: background-color 0.16s ease, color 0.16s ease; }
 .hp-ai-act { margin-top: 8px; display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 10.5px; color: var(--text-faint); }
 .hp-ai-act span:last-child { color: var(--accent); }
 .hp-duty-note { margin: 0 0 10px !important; font-size: 11px; }
+/* ---------- 首页 AntD X 控件补充 ---------- */
+.hp-todo-list.ant-list,
+.hp-history-list.ant-list { overflow-y: auto; padding-right: 2px; }
+.hp-todo-list.ant-list .ant-list-items,
+.hp-history-list.ant-list .ant-list-items { display: flex; flex-direction: column; gap: 4px; }
+.hp-todo-list.ant-list .ant-list-empty-text,
+.hp-history-list.ant-list .ant-list-empty-text { padding: 12px 0; }
+.hp-todo-row.ant-list-item { display: flex; align-items: flex-start; gap: 2px; padding: 0 !important; border: 0; }
+.hp-todo-row .ant-list-item-action,
+.hp-history-item .ant-list-item-action { margin: 0; padding: 0; }
+.hp-todo-row .ant-list-item-action > li,
+.hp-history-item .ant-list-item-action > li { padding: 0; }
+.hp-todo-row .ant-list-item-action-split,
+.hp-history-item .ant-list-item-action-split { display: none; }
+.hp-todo-item { cursor: pointer; }
+.hp-todo-item .ant-checkbox { margin-top: 2px; flex: 0 0 auto; }
+.hp-history-list.ant-list .ant-list-items { gap: 6px; }
+.hp-history-item.ant-list-item {
+  display: flex; align-items: center; gap: 6px; padding: 0 !important;
+  border: 1px solid var(--border-soft); border-radius: 11px; background: var(--bg-soft);
+}
+.hp-history-main.ant-btn { flex: 1; min-width: 0; height: auto; white-space: normal; }
+.hp-x-attachments-wrap { margin-bottom: 8px; }
+.hp-x-attachments.ant-attachment { background: transparent !important; padding: 0 !important; }
+.hp-x-attachments .ant-attachment-list { gap: 6px; }
+.hp-x-attach-trigger.ant-upload-wrapper,
+.hp-x-attach-trigger .ant-upload { display: inline-flex; align-items: center; }
+.hp-x-care-prompts { margin-top: 10px; }
+.hp-x-care-bubbles { margin-top: 8px; padding-top: 8px; border-top: 1px dashed var(--border-soft); }
+.hp-x-quick-suggestion .ant-cascader { display: inline-flex; }
