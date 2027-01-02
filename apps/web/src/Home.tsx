@@ -304,7 +304,7 @@ function greetingFor(hour: number): string {
   return '夜深了';
 }
 
-const HOME_GREETING_CACHE_KEY = 'sbot.homeGreeting.v1';
+const HOME_GREETING_CACHE_KEY = 'sbot.homeGreeting.v2';
 
 function homeGreetingBucket(hour: number): string {
   if (hour >= 5 && hour < 9) return 'early';
@@ -1208,7 +1208,9 @@ export default function Home({
 
   const attentionCount = alerts.length;
   const highActiveCount = activeTasks.filter((t) => t.priority === 'high').length;
-  const summary = `✨ 今天有 ${activeTasks.length} 件待办、${projectCards.length} 个项目推进中、${attentionCount} 条异常需要关注。 (๑•̀ㅂ•́)و✧`;
+  const summary = activeTasks.length > 0
+    ? `今天还有 ${activeTasks.length} 件待办${highActiveCount > 0 ? `（${highActiveCount} 件高优）` : ''}、${projectCards.length} 个项目在推进${attentionCount > 0 ? `，${attentionCount} 条异常要留意` : ''}。不急，挑最要紧的一件先做。`
+    : '今天暂时没有待办，按自己的节奏来，想做什么就做点什么。';
 
   async function handleHomeFiles(files: FileList | File[] | null) {
     if (!files) return;
@@ -2130,8 +2132,8 @@ export default function Home({
             {agentContainers.length > 0 && (
               <div className="hp-agent-parallel">
                 <div className="hp-agent-parallel-head">
-                  <span className="hp-parallel-title">多智能体并行</span>
-                  <span className="hp-parallel-sub">{agentContainers.length} 个智能体容器 · 点击名称进入会话，或直接在这里回复</span>
+                  <span className="hp-parallel-title">按步骤顺序</span>
+                  <span className="hp-parallel-sub">{agentContainers.length} 个智能体会话 · 自上而下按任务链步骤顺序排列，点击名称进入会话，或直接在这里回复</span>
                 </div>
                 <div className="hp-agent-grid">
                   {agentContainers.map((c) => {
@@ -2167,7 +2169,7 @@ export default function Home({
                           </span>
                           <span className="hp-agent-box-name">
                             <b>{displayName}</b>
-                            <em>{c.steps.map((s) => s.title).join(' · ')}</em>
+                            <em>{c.steps.map((s) => `${s.index}. ${s.title}`).join(' · ')}</em>
                           </span>
                           <span className={`hp-agent-box-state${live ? ' live' : ''}`}>
                             {live ? (activeTool ? '执行中' : '思考中') : msgs.length > 0 ? '已回复' : '等待回复'}
@@ -2452,9 +2454,11 @@ export default function Home({
               onBlur={() => { if (!prompt.trim()) setComposerFocused(false); }}
               onKeyDown={(e) => {
                 const ke = e as unknown as React.KeyboardEvent;
-                if (ke.key === 'Enter' && !ke.shiftKey && !ke.nativeEvent.isComposing && !prompt.trim() && homeFiles.length > 0) {
+                const native = ke.nativeEvent as KeyboardEvent;
+                // Sender 的自定义 footer 替换了内置发送按钮，内置 submitDisabled 不会随输入更新，这里显式处理 Enter 发送
+                if (ke.key === 'Enter' && !ke.shiftKey && !native?.isComposing && native?.keyCode !== 229) {
                   ke.preventDefault();
-                  void submitText();
+                  if (!busy) void submitText();
                   return false;
                 }
                 onComposerKeyDown(ke);

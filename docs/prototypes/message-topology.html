@@ -1,0 +1,916 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=1440, initial-scale=1" />
+<title>S-BOT · 消息星域协作原型</title>
+<style>
+  :root {
+    --bg: #05070c;
+    --bg-soft: #0a0d14;
+    --bg-elev: #0f131c;
+    --border: #1f2634;
+    --border-soft: #171d28;
+    --text: #e8edf7;
+    --text-dim: #8a95ab;
+    --text-faint: #566177;
+    --accent: #5b8cff;
+    --success: #3ddc97;
+    --warn: #f5a524;
+    --danger: #f5525d;
+    --cyan: #46c8e8;
+    --warm: #ff9f6a;
+    --purple: #a78bfa;
+    --font: "Microsoft YaHei", "PingFang SC", "Noto Sans SC", "Segoe UI", system-ui, sans-serif;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { width: 100%; height: 100%; overflow: hidden; background: #03050a; }
+  body { font-family: var(--font); color: var(--text); font-size: 12px; -webkit-font-smoothing: antialiased; }
+  button { font-family: inherit; color: inherit; background: none; border: 0; cursor: pointer; }
+  .window {
+    width: 1440px; height: 900px; position: absolute; left: 50%; top: 50%;
+    transform-origin: center center; overflow: hidden;
+    background: var(--bg); display: flex; flex-direction: column;
+    box-shadow: 0 30px 100px rgba(0,0,0,.85);
+  }
+
+  /* ---------- titlebar ---------- */
+  .titlebar {
+    height: 38px; flex: 0 0 38px; display: flex; align-items: center; justify-content: space-between;
+    padding: 0 12px 0 14px; border-bottom: 1px solid var(--border-soft);
+    background: linear-gradient(180deg, #0d1017, #090c12);
+  }
+  .brand { display: flex; align-items: center; gap: 9px; font-size: 12px; color: var(--text-dim); }
+  .brand b { color: var(--text); font-weight: 700; letter-spacing: .08em; font-size: 12.5px; }
+  .logo {
+    width: 22px; height: 22px; border-radius: 7px; display: grid; place-items: center;
+    background: radial-gradient(circle at 50% 130%, #7a1510 0%, #260b0c 55%, #150b0c 100%);
+    border: 1px solid rgba(255,82,48,.45); color: #ffb27a; font-family: Georgia, serif; font-weight: 900; font-style: italic; font-size: 13px;
+    box-shadow: 0 0 12px rgba(255,60,30,.3);
+  }
+  .mode-pill { font-size: 9.5px; padding: 1px 7px; border-radius: 999px; border: 1px solid var(--border); color: var(--text-faint); }
+  .title-right { display: flex; align-items: center; gap: 8px; }
+  .status-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--success); box-shadow: 0 0 8px rgba(61,220,151,.8); }
+  .online-text { font-size: 10.5px; color: var(--text-dim); display: flex; align-items: center; gap: 5px; margin-right: 6px; }
+  .tb-icon { width: 24px; height: 24px; border-radius: 7px; display: grid; place-items: center; color: var(--text-faint); }
+  .win-close { color: var(--text-faint); font-size: 15px; width: 26px; text-align: center; }
+
+  /* ---------- body ---------- */
+  .body-row { flex: 1 1 auto; display: flex; min-height: 0; }
+  .rail {
+    width: 64px; flex: 0 0 64px; border-right: 1px solid var(--border-soft); background: var(--bg-soft);
+    display: flex; flex-direction: column; align-items: center; padding: 11px 0 9px; gap: 4px;
+  }
+  .rail-item {
+    width: 46px; padding: 7px 0 6px; border-radius: 11px; display: flex; flex-direction: column; align-items: center; gap: 3px;
+    color: var(--text-faint); font-size: 9px; position: relative;
+  }
+  .rail-item svg { width: 18px; height: 18px; stroke: currentColor; fill: none; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+  .rail-item.active { color: #cfe0ff; background: linear-gradient(180deg, rgba(91,140,255,.22), rgba(91,140,255,.08)); border: 1px solid rgba(91,140,255,.35); }
+  .rail-item.active::before { content: ""; position: absolute; left: -9px; top: 12px; width: 2.5px; height: 22px; border-radius: 2px; background: var(--accent); box-shadow: 0 0 8px rgba(91,140,255,.8); }
+  .rail-badge { position: absolute; top: 4px; right: 4px; min-width: 14px; height: 14px; border-radius: 7px; background: #ff4d4f; color: #fff; font-size: 8px; font-weight: 700; display: grid; place-items: center; padding: 0 3px; box-shadow: 0 0 0 2px var(--bg-soft); }
+  .rail-spacer { flex: 1; }
+  .rail-avatar { width: 28px; height: 28px; border-radius: 9px; background: linear-gradient(135deg, #6d98ff, #3ddc97); color: #06101c; font-weight: 800; display: grid; place-items: center; font-size: 11px; margin-top: 3px; }
+
+  .main { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; }
+  .page-head {
+    height: 64px; flex: 0 0 64px; display: flex; align-items: center; gap: 14px; padding: 0 16px;
+    border-bottom: 1px solid var(--border-soft); background: linear-gradient(180deg, #0d1118, #0a0d13);
+  }
+  .page-title { display: flex; align-items: center; gap: 10px; flex: 0 0 auto; }
+  .page-title .t { font-size: 16px; font-weight: 700; }
+  .page-title .sub { font-size: 10px; color: var(--text-faint); border-left: 1px solid var(--border); padding-left: 10px; }
+  .search-box {
+    flex: 1 1 auto; max-width: 300px; height: 30px; border-radius: 9px; border: 1px solid var(--border);
+    background: #080b10; display: flex; align-items: center; gap: 7px; padding: 0 10px; color: var(--text-faint); font-size: 10.5px; margin-left: 8px;
+  }
+  .search-box svg { width: 13px; height: 13px; stroke: currentColor; fill: none; stroke-width: 1.8; }
+  .search-box kbd { margin-left: auto; font-family: inherit; font-size: 9px; border: 1px solid var(--border); border-radius: 4px; padding: 0 4px; }
+  .head-spacer { flex: 1; }
+  .seg { display: flex; padding: 3px; border-radius: 10px; border: 1px solid var(--border); background: #080b10; gap: 2px; }
+  .seg button { padding: 4px 10px; border-radius: 7px; font-size: 10.5px; color: var(--text-faint); }
+  .seg button.on { background: var(--accent); color: #fff; font-weight: 600; box-shadow: 0 2px 10px rgba(91,140,255,.35); }
+  .live-pill { display: flex; align-items: center; gap: 6px; padding: 4px 9px; border-radius: 999px; font-size: 10px; color: #8ee8c2; background: rgba(61,220,151,.08); border: 1px solid rgba(61,220,151,.26); white-space: nowrap; }
+  .live-pill i { width: 6px; height: 6px; border-radius: 50%; background: var(--success); animation: pulse 1.6s infinite; }
+  @keyframes pulse { 0%,100% { opacity: .45; box-shadow: 0 0 0 0 rgba(61,220,151,.5); } 50% { opacity: 1; box-shadow: 0 0 0 4px rgba(61,220,151,0); } }
+  .filters { display: flex; align-items: center; gap: 6px; padding: 7px 16px; border-bottom: 1px solid var(--border-soft); background: #070a0f; }
+  .chip { padding: 3px 9px; border-radius: 999px; border: 1px solid var(--border-soft); color: var(--text-faint); font-size: 10px; display: inline-flex; align-items: center; gap: 5px; }
+  .chip i { width: 5px; height: 5px; border-radius: 50%; background: var(--text-faint); }
+  .chip.on { color: #cfe0ff; background: rgba(91,140,255,.12); border-color: rgba(91,140,255,.35); }
+  .chip.on i { background: var(--accent); }
+  .filters .right-hint { margin-left: auto; font-size: 9.5px; color: var(--text-faint); display: flex; align-items: center; gap: 6px; }
+  .filters .right-hint b { color: var(--text-dim); font-weight: 500; }
+
+  /* ---------- workspace ---------- */
+  .workspace { flex: 1 1 auto; min-height: 0; display: flex; }
+  .canvas-area {
+    flex: 1 1 auto; position: relative; overflow: hidden; width: 1056px; height: 760px;
+    background:
+      radial-gradient(900px 600px at 65% 42%, rgba(74,60,160,.16), transparent 65%),
+      radial-gradient(700px 520px at 18% 24%, rgba(40,140,180,.14), transparent 65%),
+      radial-gradient(650px 520px at 16% 75%, rgba(180,100,55,.11), transparent 68%),
+      linear-gradient(180deg, #05070d 0%, #070912 55%, #05070c 100%);
+  }
+  .stars { position: absolute; inset: 0; pointer-events: none; z-index: 0; overflow: hidden; }
+  .stars i { position: absolute; border-radius: 50%; background: #fff; opacity: .35; animation: twinkle 4s ease-in-out infinite; }
+  @keyframes twinkle { 0%,100% { opacity: .16; } 50% { opacity: .62; } }
+  .nebula { position: absolute; border-radius: 50%; pointer-events: none; filter: blur(6px); z-index: 0; }
+  .nebula.real { left: -80px; top: -30px; width: 420px; height: 420px; background: radial-gradient(circle, rgba(70,200,232,.17), rgba(70,200,232,.05) 45%, transparent 70%); }
+  .nebula.colleague { left: -70px; top: 380px; width: 460px; height: 430px; background: radial-gradient(circle, rgba(255,150,95,.15), rgba(255,150,95,.04) 45%, transparent 70%); }
+  .nebula.agent { left: 300px; top: -60px; width: 800px; height: 840px; background: radial-gradient(ellipse at 50% 46%, rgba(108,86,240,.15), rgba(91,140,255,.055) 44%, transparent 70%); }
+  .region-label {
+    position: absolute; z-index: 5; display: inline-flex; align-items: center; gap: 6px;
+    font-size: 9.5px; letter-spacing: .08em; color: var(--text-faint); white-space: nowrap;
+  }
+  .region-label b { font-weight: 600; letter-spacing: .05em; }
+  .region-label .rd { width: 5px; height: 5px; border-radius: 50%; }
+  .region-label em { font-style: normal; opacity: .75; margin-left: 2px; }
+  .region-label.real { color: rgba(122,210,238,.72); }
+  .region-label.real .rd { background: var(--cyan); box-shadow: 0 0 8px rgba(70,200,232,.8); }
+  .region-label.colleague { color: rgba(255,174,124,.72); }
+  .region-label.colleague .rd { background: var(--warm); box-shadow: 0 0 8px rgba(255,159,106,.8); }
+  .region-label.agent { color: rgba(176,164,255,.78); }
+  .region-label.agent .rd { background: var(--purple); box-shadow: 0 0 8px rgba(167,139,250,.8); }
+
+  /* clone cluster halos (very soft, no boxes) */
+  .cluster { position: absolute; z-index: 1; pointer-events: none; }
+  .cluster::before {
+    content: ""; position: absolute; inset: 0; border-radius: 50%;
+    background: radial-gradient(ellipse at center, rgba(108,120,255,.075), rgba(108,120,255,.025) 48%, transparent 70%);
+  }
+  .cluster::after {
+    content: ""; position: absolute; inset: 14px 10px; border-radius: 50%;
+    border: 1px dashed rgba(140,150,255,.11);
+  }
+  .cluster .clabel {
+    position: absolute; left: 50%; transform: translateX(-50%); top: 4px;
+    font-size: 8.6px; color: rgba(165,176,220,.6); white-space: nowrap; letter-spacing: .03em;
+    display: flex; align-items: center; gap: 4px;
+  }
+  .cluster .clabel i { width: 5px; height: 5px; border-radius: 50%; background: currentColor; opacity: .8; }
+
+  /* edges */
+  .edges { position: absolute; inset: 0; width: 1056px; height: 760px; z-index: 2; overflow: visible; pointer-events: none; }
+  .edge-ghost { fill: none; stroke: rgba(155,170,205,.11); stroke-width: 1; }
+  .rel { fill: none; stroke: rgba(160,174,208,.14); stroke-width: 1; transition: stroke .18s, opacity .18s, filter .18s; }
+  .rel.focus-on { stroke: rgba(184,204,255,.55); stroke-width: 1.5; filter: drop-shadow(0 0 4px rgba(91,140,255,.45)); }
+  .rel.dim { opacity: .25; }
+  .rel-label { font-size: 8.2px; fill: #aebfe6; font-family: var(--font); opacity: 0; transition: opacity .18s; pointer-events: none; }
+  .rel-label.on { opacity: .95; }
+  .edge-flow-bg { fill: none; stroke: rgba(91,140,255,.16); stroke-width: 2; }
+  .edge-flow { fill: none; stroke: url(#gradBlue); stroke-width: 1.8; stroke-linecap: round; filter: drop-shadow(0 0 5px rgba(91,140,255,.55)); }
+  .edge-flow-dash { fill: none; stroke: rgba(160,190,255,.55); stroke-width: 2; stroke-dasharray: 3 9; animation: flow 1s linear infinite; }
+  @keyframes flow { to { stroke-dashoffset: -24; } }
+  .edge-warn { fill: none; stroke: rgba(245,165,36,.65); stroke-width: 1.6; stroke-dasharray: 4 5; filter: drop-shadow(0 0 4px rgba(245,165,36,.28)); animation: warnDash 2.4s linear infinite; }
+  @keyframes warnDash { to { stroke-dashoffset: -18; } }
+  .edge-label-bg { fill: #0c1320; stroke: rgba(91,140,255,.3); stroke-width: 1; }
+  .edge-label { font-size: 8.8px; fill: #b8ccff; font-family: var(--font); font-weight: 500; }
+  .edge-label-bg.warn { fill: #1a140b; stroke: rgba(245,165,36,.34); }
+  .edge-label.warn { fill: #ffd08a; }
+
+  /* nodes */
+  .node {
+    position: absolute; z-index: 4; transform: translate(-50%, -50%);
+    display: flex; flex-direction: column; align-items: center; gap: 4px; cursor: pointer;
+  }
+  .av-wrap { position: relative; display: inline-flex; flex: 0 0 auto; }
+  .avatar {
+    width: 44px; height: 44px; border-radius: 50%; display: grid; place-items: center;
+    font-size: 14px; font-weight: 800; color: #06101c; position: relative; z-index: 2;
+    box-shadow: 0 0 0 1px rgba(255,255,255,.1), 0 5px 16px rgba(0,0,0,.45);
+  }
+  .avatar.small { width: 32px; height: 32px; font-size: 10.5px; box-shadow: 0 4px 12px rgba(0,0,0,.35); }
+  .avatar.human { border-radius: 14px; }
+  /* exact current message-list running avatar glow */
+  .av-wrap.running::before {
+    content: '';
+    position: absolute;
+    inset: -4px;
+    border-radius: 50%;
+    pointer-events: none;
+    background: conic-gradient(
+      from 0deg,
+      rgba(91, 140, 255, 0) 0deg,
+      rgba(91, 140, 255, 0.1) 40deg,
+      rgba(91, 140, 255, 0.75) 120deg,
+      #cfe0ff 150deg,
+      rgba(91, 140, 255, 0.55) 185deg,
+      rgba(91, 140, 255, 0) 230deg
+    );
+    -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 3px), #000 calc(100% - 3px));
+    mask: radial-gradient(farthest-side, transparent calc(100% - 3px), #000 calc(100% - 3px));
+    animation: avSpin 1.4s linear infinite;
+    filter: drop-shadow(0 0 5px rgba(110, 160, 255, 0.85));
+    z-index: 1;
+  }
+  .av-wrap.running::after {
+    content: ""; position: absolute; inset: -9px; border-radius: 50%;
+    background: radial-gradient(circle, rgba(91,140,255,.22), transparent 68%);
+    z-index: 0; animation: haloBreath 2.4s ease-in-out infinite;
+  }
+  @keyframes avSpin { to { transform: rotate(360deg); } }
+  @keyframes haloBreath { 0%,100% { opacity: .55; transform: scale(.96); } 50% { opacity: 1; transform: scale(1.04); } }
+  .av-wrap.waiting::before {
+    content: '';
+    position: absolute; inset: -4px; border-radius: 50%; pointer-events: none;
+    background: conic-gradient(
+      from 0deg,
+      rgba(245, 165, 36, 0) 0deg,
+      rgba(245, 165, 36, 0.12) 50deg,
+      rgba(245, 165, 36, 0.8) 135deg,
+      #ffe3ad 160deg,
+      rgba(245, 165, 36, 0.5) 200deg,
+      rgba(245, 165, 36, 0) 250deg
+    );
+    -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 3px), #000 calc(100% - 3px));
+    mask: radial-gradient(farthest-side, transparent calc(100% - 3px), #000 calc(100% - 3px));
+    animation: avSpin 2.8s linear infinite;
+    filter: drop-shadow(0 0 5px rgba(245, 170, 60, 0.7));
+    z-index: 1;
+  }
+  .av-wrap.waiting::after {
+    content: ""; position: absolute; inset: -9px; border-radius: 50%;
+    background: radial-gradient(circle, rgba(245,165,36,.16), transparent 68%);
+    z-index: 0; animation: haloBreath 3.2s ease-in-out infinite;
+  }
+  .node-info {
+    position: absolute; bottom: calc(100% + 13px); left: 50%; transform: translateX(-50%);
+    width: max-content; max-width: 168px; padding: 5px 8px 6px; border-radius: 9px;
+    background: rgba(10, 15, 25, .9); border: 1px solid rgba(91,140,255,.36);
+    box-shadow: 0 8px 20px rgba(0,0,0,.4), 0 0 16px rgba(91,140,255,.12);
+    backdrop-filter: blur(10px); display: flex; flex-direction: column; gap: 2px;
+    z-index: 6; text-align: left; white-space: nowrap;
+  }
+  .node-info::after {
+    content: ""; position: absolute; left: 50%; top: 100%; width: 1px; height: 12px;
+    background: linear-gradient(180deg, rgba(91,140,255,.5), transparent);
+  }
+  .node-info b { font-size: 9.5px; font-weight: 700; color: #e8f0ff; overflow: hidden; text-overflow: ellipsis; }
+  .node-info span { font-size: 8.6px; color: #a9c2ff; display: flex; align-items: center; gap: 4px; overflow: hidden; text-overflow: ellipsis; }
+  .node-info .mini-spin { width: 6px; height: 6px; flex: 0 0 6px; border-radius: 50%; border: 1.2px solid #8fb0ff; border-top-color: transparent; animation: avSpin .9s linear infinite; }
+  .node-info .mini-pause { width: 6px; height: 6px; flex: 0 0 6px; border-radius: 1px; background: #f5a524; box-shadow: 0 0 6px rgba(245,165,36,.65); }
+  .node-info.warn { border-color: rgba(245,165,36,.42); box-shadow: 0 8px 20px rgba(0,0,0,.4), 0 0 16px rgba(245,165,36,.1); }
+  .node-info.warn::after { background: linear-gradient(180deg, rgba(245,165,36,.55), transparent); }
+  .node-info.warn b { color: #ffedcd; }
+  .node-info.warn span { color: #ffd08a; }
+  .node .name-block { display: flex; flex-direction: column; align-items: center; gap: 1px; text-align: center; }
+  .node .name { font-size: 9.8px; font-weight: 600; color: var(--text); white-space: nowrap; padding: 1px 5px; border-radius: 4px; background: rgba(6,9,15,.55); }
+  .node .subname { font-size: 8.2px; color: var(--text-faint); white-space: nowrap; }
+  .node.idle { opacity: .5; filter: saturate(.55); transition: opacity .2s, filter .2s; }
+  .node.idle:hover { opacity: .95; filter: saturate(.9); }
+  .node.idle .avatar { box-shadow: 0 3px 10px rgba(0,0,0,.35); }
+  .node.idle .av-wrap::before {
+    content: ""; position: absolute; inset: -3px; border-radius: 50%;
+    border: 1px solid rgba(138,150,180,.18); z-index: 1;
+  }
+  .node.idle.human .av-wrap::before { border-radius: 16px; }
+  .node .online-dot {
+    position: absolute; right: -2px; bottom: -1px; width: 10px; height: 10px; border-radius: 50%;
+    background: var(--success); border: 2px solid #080b11; z-index: 4;
+  }
+  .node .online-dot.off { background: #3a4354; }
+  .node.active { z-index: 6; }
+  .node.active .name { color: #fff; }
+  .node.selected::before {
+    content: ""; position: absolute; left: 50%; top: 22px; width: 66px; height: 66px; transform: translate(-50%, -50%);
+    border-radius: 50%; border: 1px solid rgba(200,220,255,.38);
+    box-shadow: 0 0 0 5px rgba(91,140,255,.06), 0 0 22px rgba(91,140,255,.16);
+    pointer-events: none; z-index: 0;
+  }
+  .node.rel-connected { opacity: .88; filter: none; }
+  .node .status-dot-small {
+    position: absolute; right: -2px; bottom: -1px; z-index: 4; width: 12px; height: 12px; border-radius: 50%;
+    display: grid; place-items: center; font-size: 7.5px; font-weight: 800; border: 2px solid #080b11;
+  }
+  .node .status-dot-small.blue { background: #3562d8; color: #fff; }
+  .node .status-dot-small.green { background: #2bbd82; color: #04130d; }
+  .node .status-dot-small.orange { background: #e59a1e; color: #1a1103; }
+
+  /* floating parcel tokens (SVG) */
+  .parcel-halo { fill: rgba(91,140,255,.18); }
+  .parcel-core { fill: #dce8ff; }
+  .parcel-warn-halo { fill: rgba(245,165,36,.15); }
+  .parcel-warn-core { fill: #ffe1a6; }
+
+  /* bottom legend & hint */
+  .legend {
+    position: absolute; left: 14px; bottom: 12px; z-index: 8; display: flex; flex-direction: column; gap: 5px;
+    padding: 8px 11px; border-radius: 12px; background: rgba(7,10,16,.78); border: 1px solid var(--border-soft);
+    backdrop-filter: blur(14px); box-shadow: 0 10px 28px rgba(0,0,0,.25);
+  }
+  .legend-row { display: flex; align-items: center; gap: 12px; font-size: 8.8px; color: var(--text-faint); flex-wrap: wrap; }
+  .legend-item { display: flex; align-items: center; gap: 5px; white-space: nowrap; }
+  .l-ring { width: 12px; height: 12px; border-radius: 50%; position: relative; }
+  .l-ring.run { background: conic-gradient(from 0deg, rgba(91,140,255,0) 0deg, #cfe0ff 150deg, rgba(91,140,255,.2) 240deg); padding: 2px; }
+  .l-ring.run::after { content: ""; position: absolute; inset: 2.5px; border-radius: 50%; background: #0a0d14; }
+  .l-ring.wait { background: conic-gradient(from 0deg, rgba(245,165,36,0) 0deg, #ffe3ad 150deg, rgba(245,165,36,.2) 240deg); padding: 2px; }
+  .l-ring.wait::after { content: ""; position: absolute; inset: 2.5px; border-radius: 50%; background: #0a0d14; }
+  .l-ring.dim { background: rgba(138,150,180,.35); }
+  .l-trace { width: 20px; height: 0; border-top: 1.6px solid #6f9bff; box-shadow: 0 0 5px rgba(91,140,255,.7); }
+  .legend-tip { font-size: 8.3px; color: var(--text-faint); opacity: .85; }
+  .canvas-hint {
+    position: absolute; left: 50%; bottom: 14px; transform: translateX(-50%); z-index: 7;
+    padding: 5px 12px; border-radius: 999px; background: rgba(7,10,16,.78); border: 1px solid var(--border-soft);
+    color: var(--text-faint); font-size: 8.8px; display: flex; align-items: center; gap: 6px; backdrop-filter: blur(12px); white-space: nowrap;
+  }
+  .canvas-hint b { color: var(--text-dim); font-weight: 500; }
+  .zoom-tools { position: absolute; right: 12px; top: 10px; z-index: 8; display: flex; gap: 3px; background: rgba(8,11,17,.78); border: 1px solid var(--border-soft); border-radius: 9px; padding: 3px; backdrop-filter: blur(12px); }
+  .zoom-tools button { width: 24px; height: 24px; border-radius: 6px; color: var(--text-faint); font-size: 12px; display: grid; place-items: center; }
+  .zoom-tools .full { width: auto; padding: 0 8px; font-size: 9px; }
+  .task-counter {
+    position: absolute; right: 132px; top: 10px; z-index: 8; display: flex; align-items: center; gap: 8px;
+    padding: 6px 10px; border-radius: 11px; background: rgba(8,12,19,.82); border: 1px solid rgba(91,140,255,.28);
+    box-shadow: 0 8px 22px rgba(0,0,0,.25), 0 0 18px rgba(91,140,255,.08); backdrop-filter: blur(14px);
+  }
+  .task-counter .tc-pulse { width: 7px; height: 7px; border-radius: 50%; background: #5b8cff; box-shadow: 0 0 0 0 rgba(91,140,255,.5); animation: pulse 1.6s infinite; }
+  .task-counter .tc-text { display: flex; flex-direction: column; gap: 1px; }
+  .task-counter .tc-text b { font-size: 10px; font-weight: 700; color: #e8f0ff; letter-spacing: .01em; }
+  .task-counter .tc-text b em { font-style: normal; color: #9fbbff; }
+  .task-counter .tc-text span { font-size: 8.2px; color: var(--text-faint); display: flex; align-items: center; gap: 5px; }
+  .task-counter .tc-text span i { width: 4px; height: 4px; border-radius: 50%; background: #8ee8c2; }
+  .task-counter .tc-text span i.warn { background: #f5a524; }
+  .cluster.taskful .clabel { color: rgba(207, 224, 255, .85) !important; }
+  .cluster.taskful .clabel i { box-shadow: 0 0 6px currentColor; }
+  .cluster.taskful .clabel em { font-style: normal; color: #8ee8c2; margin-left: 3px; }
+  .cluster.taskful.waiting .clabel em { color: #ffd08a; }
+  .cluster.idle-cluster { opacity: .68; }
+
+  /* inspector */
+  .inspector {
+    width: 320px; flex: 0 0 320px; border-left: 1px solid var(--border-soft);
+    background: linear-gradient(180deg, #0b0f17, #070a10); display: flex; flex-direction: column; min-height: 0;
+  }
+  .insp-head { padding: 13px 14px 11px; border-bottom: 1px solid var(--border-soft); }
+  .insp-top { display: flex; align-items: flex-start; gap: 11px; }
+  .insp-avatar-wrap { position: relative; flex: 0 0 auto; }
+  .insp-avatar {
+    width: 46px; height: 46px; border-radius: 50%; display: grid; place-items: center; font-size: 16px; font-weight: 800; color: #06101c;
+    background: linear-gradient(135deg, #cfe0ff, #7aa2ff); position: relative; z-index: 2;
+  }
+  .insp-avatar-wrap.running::before {
+    content: ''; position: absolute; inset: -4px; border-radius: 50%; z-index: 1;
+    background: conic-gradient(from 0deg, rgba(91,140,255,0) 0deg, rgba(91,140,255,.75) 120deg, #cfe0ff 150deg, rgba(91,140,255,0) 230deg);
+    -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 3px), #000 calc(100% - 3px));
+    mask: radial-gradient(farthest-side, transparent calc(100% - 3px), #000 calc(100% - 3px));
+    animation: avSpin 1.4s linear infinite; filter: drop-shadow(0 0 5px rgba(110,160,255,.8));
+  }
+  .insp-title { flex: 1; min-width: 0; }
+  .insp-title h3 { font-size: 14px; font-weight: 700; display: flex; align-items: center; gap: 6px; }
+  .insp-title h3 span { font-size: 8.8px; font-weight: 600; color: #9fbbff; background: rgba(91,140,255,.12); border: 1px solid rgba(91,140,255,.3); padding: 1px 6px; border-radius: 999px; display: inline-flex; align-items: center; gap: 4px; }
+  .insp-title p { font-size: 9.8px; color: var(--text-faint); margin-top: 3px; line-height: 1.5; }
+  .insp-tags { display: flex; gap: 5px; flex-wrap: wrap; margin-top: 9px; }
+  .insp-tag { font-size: 8.8px; padding: 2px 7px; border-radius: 6px; border: 1px solid var(--border-soft); color: var(--text-faint); background: rgba(255,255,255,.02); display: inline-flex; align-items: center; gap: 4px; }
+  .insp-tag.purple { color: #cdb7ff; border-color: rgba(167,139,250,.25); background: rgba(167,139,250,.07); }
+  .props { border: 1px solid var(--border-soft); border-radius: 11px; overflow: hidden; background: rgba(255,255,255,.012); }
+  .prop-row { display: flex; align-items: flex-start; gap: 10px; padding: 6px 9px; border-bottom: 1px solid rgba(255,255,255,.035); font-size: 9.2px; line-height: 1.45; }
+  .prop-row:last-child { border-bottom: 0; }
+  .prop-row .pk { flex: 0 0 62px; color: var(--text-faint); }
+  .prop-row .pv { flex: 1; min-width: 0; color: var(--text-dim); display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+  .prop-row .pv b { color: var(--text); font-weight: 500; }
+  .prop-chip { display: inline-flex; align-items: center; gap: 4px; padding: 1px 6px; border-radius: 5px; font-size: 8.5px; border: 1px solid var(--border-soft); background: rgba(255,255,255,.025); color: var(--text-dim); }
+  .prop-chip.blue { color: #b8ccff; border-color: rgba(91,140,255,.3); background: rgba(91,140,255,.09); }
+  .prop-chip.green { color: #8ee8c2; border-color: rgba(61,220,151,.25); background: rgba(61,220,151,.08); }
+  .prop-chip.purple { color: #cdb7ff; border-color: rgba(167,139,250,.25); background: rgba(167,139,250,.07); }
+  .insp-body { flex: 1 1 auto; overflow-y: auto; padding: 12px 14px; display: flex; flex-direction: column; gap: 13px; }
+  .insp-section-title { display: flex; align-items: center; justify-content: space-between; font-size: 10.5px; color: var(--text-dim); font-weight: 600; margin-bottom: 6px; }
+  .insp-section-title span { font-size: 8.8px; color: var(--text-faint); font-weight: 400; }
+  .thinking-card { border: 1px solid rgba(91,140,255,.2); border-radius: 12px; padding: 9px 10px; background: linear-gradient(160deg, rgba(91,140,255,.075), rgba(91,140,255,.018)); }
+  .thinking-head { display: flex; align-items: center; gap: 6px; font-size: 9.4px; color: #a9c2ff; margin-bottom: 7px; }
+  .dots { display: inline-flex; gap: 2.5px; }
+  .dots i { width: 3.5px; height: 3.5px; border-radius: 50%; background: #a9c2ff; animation: bounce 1.2s infinite; }
+  .dots i:nth-child(2) { animation-delay: .15s; }
+  .dots i:nth-child(3) { animation-delay: .3s; }
+  @keyframes bounce { 0%,60%,100% { transform: translateY(0); opacity: .4; } 30% { transform: translateY(-2.5px); opacity: 1; } }
+  .think-steps { display: flex; flex-direction: column; gap: 5px; }
+  .think-step { display: flex; align-items: flex-start; gap: 6px; font-size: 9.4px; color: var(--text-dim); line-height: 1.45; }
+  .think-step .ico { width: 12px; height: 12px; flex: 0 0 12px; margin-top: 1px; border-radius: 50%; display: grid; place-items: center; font-size: 8px; }
+  .think-step.done .ico { color: #062018; background: var(--success); }
+  .think-step.doing .ico { border: 1.5px solid #6f9bff; border-top-color: transparent; animation: avSpin 1.1s linear infinite; }
+  .think-step.doing { color: #cfe0ff; }
+  .stream-box { margin-top: 7px; padding: 7px 8px; border-radius: 8px; background: rgba(4,7,12,.6); border: 1px solid var(--border-soft); font-size: 9.2px; color: #99a6bd; line-height: 1.65; }
+  .stream-box .cur { display: inline-block; width: 5px; height: 10px; background: var(--accent); vertical-align: -1px; margin-left: 2px; animation: blink 1s step-end infinite; }
+  @keyframes blink { 0%,49% { opacity: 1; } 50%,100% { opacity: 0; } }
+  .task-card { border: 1px solid var(--border-soft); border-radius: 12px; padding: 9px 10px; background: rgba(255,255,255,.015); }
+  .task-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+  .task-head b { font-size: 10.8px; font-weight: 600; }
+  .task-tag { font-size: 8.4px; color: #8ee8c2; background: rgba(61,220,151,.09); border: 1px solid rgba(61,220,151,.25); padding: 1px 6px; border-radius: 999px; white-space: nowrap; }
+  .task-meta { font-size: 9px; color: var(--text-faint); margin-top: 4px; line-height: 1.5; }
+  .progress { height: 4px; border-radius: 4px; background: #161c27; margin-top: 8px; overflow: hidden; }
+  .progress i { display: block; width: 58%; height: 100%; border-radius: 4px; background: linear-gradient(90deg, #4c78e8, #5b8cff 55%, #46c8e8); box-shadow: 0 0 8px rgba(91,140,255,.5); }
+  .task-foot { display: flex; align-items: center; justify-content: space-between; margin-top: 6px; font-size: 8.6px; color: var(--text-faint); }
+  .msg-preview { border: 1px solid var(--border-soft); border-radius: 10px; padding: 8px 9px; background: rgba(255,255,255,.015); display: flex; flex-direction: column; gap: 5px; }
+  .msg-row { display: flex; gap: 7px; align-items: flex-start; }
+  .msg-av { width: 19px; height: 19px; border-radius: 6px; flex: 0 0 19px; display: grid; place-items: center; font-size: 8px; font-weight: 800; color: #06101c; }
+  .msg-txt { flex: 1; min-width: 0; }
+  .msg-txt b { font-size: 9.3px; font-weight: 600; color: var(--text-dim); display: flex; justify-content: space-between; gap: 6px; }
+  .msg-txt b em { font-style: normal; font-weight: 400; font-size: 8.3px; color: var(--text-faint); white-space: nowrap; }
+  .msg-txt p { font-size: 9.3px; color: var(--text-faint); line-height: 1.55; margin-top: 2px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  .insp-foot { padding: 11px 14px 13px; border-top: 1px solid var(--border-soft); display: flex; gap: 7px; background: #070a10; }
+  .btn { height: 32px; border-radius: 9px; padding: 0 12px; font-size: 10.5px; display: inline-flex; align-items: center; justify-content: center; gap: 5px; border: 1px solid var(--border); color: var(--text-dim); background: rgba(255,255,255,.02); }
+  .btn.primary { flex: 1; background: linear-gradient(180deg, #5b8cff, #3f6de0); border-color: #4c78e8; color: #fff; font-weight: 600; box-shadow: 0 4px 14px rgba(63,109,224,.35); }
+</style>
+</head>
+<body>
+<div class="window">
+  <div class="titlebar">
+    <div class="brand">
+      <span class="logo">S</span>
+      <b>S-BOT</b>
+      <span class="mode-pill">本地 · 内网协作</span>
+    </div>
+    <div class="title-right">
+      <span class="online-text"><span class="status-dot"></span>在线 · 当前 3 个任务在执行</span>
+      <span class="tb-icon">
+        <svg width="14" height="14" viewBox="0 0 24 24" stroke="currentColor" fill="none" stroke-width="1.8" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg>
+      </span>
+      <span class="win-close">—</span>
+      <span class="win-close">□</span>
+      <span class="win-close">×</span>
+    </div>
+  </div>
+
+  <div class="body-row">
+    <nav class="rail">
+      <button class="rail-item">
+        <svg viewBox="0 0 24 24"><path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V21h14V9.5"/><path d="M9.5 21v-6h5v6"/></svg>
+        首页
+      </button>
+      <button class="rail-item active">
+        <svg viewBox="0 0 24 24"><path d="M21 12a8 8 0 0 1-8 8H4l2.4-2.9A8 8 0 1 1 21 12Z"/><path d="M8.5 11h7M8.5 14h4.5"/></svg>
+        消息
+        <span class="rail-badge">3</span>
+      </button>
+      <button class="rail-item">
+        <svg viewBox="0 0 24 24"><rect x="4" y="7" width="16" height="12" rx="3"/><path d="M12 3v4M8 12h.01M16 12h.01M9 16h6"/></svg>
+        智能体
+      </button>
+      <button class="rail-item">
+        <svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="m8 10 2 2-2 2M13 14h3"/></svg>
+        任务
+      </button>
+      <button class="rail-item">
+        <svg viewBox="0 0 24 24"><circle cx="6" cy="12" r="2.2"/><circle cx="18" cy="6" r="2.2"/><circle cx="18" cy="18" r="2.2"/><path d="m8 11 8-4M8 13l8 4"/></svg>
+        拓扑
+      </button>
+      <div class="rail-spacer"></div>
+      <button class="rail-item">
+        <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1 1.55V21a2 2 0 1 1-4 0v-.09a1.7 1.7 0 0 0-1-1.55 1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.7 1.7 0 0 0 .34-1.87 1.7 1.7 0 0 0-1.55-1H3a2 2 0 1 1 0-4h.09a1.7 1.7 0 0 0 1.55-1 1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.7 1.7 0 0 0 1.87.34h.01a1.7 1.7 0 0 0 1-1.55V3a2 2 0 1 1 4 0v.09a1.7 1.7 0 0 0 1 1.55 1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.7 1.7 0 0 0-.34 1.87v.01a1.7 1.7 0 0 0 1.55 1H21a2 2 0 1 1 0 4h-.09a1.7 1.7 0 0 0-1.55 1z"/></svg>
+        设置
+      </button>
+      <div class="rail-avatar">我</div>
+    </nav>
+
+    <section class="main">
+      <div class="page-head">
+        <div class="page-title">
+          <span class="t">消息</span>
+          <span class="sub">星域视图 · 散落节点与任务流</span>
+        </div>
+        <div class="search-box">
+          <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg>
+          搜索分身 / 智能体 / 同事 / 会话…
+          <kbd>Ctrl K</kbd>
+        </div>
+        <div class="head-spacer"></div>
+        <div class="seg">
+          <button class="on">星域视图</button>
+          <button>列表视图</button>
+        </div>
+        <div class="live-pill"><i></i>当前 3 个任务在执行</div>
+      </div>
+      <div class="filters">
+        <button class="chip on"><i></i>全部星域</button>
+        <button class="chip"><i style="background:#46c8e8"></i>真人</button>
+        <button class="chip"><i style="background:#ff9f6a"></i>同事</button>
+        <button class="chip"><i style="background:#a78bfa"></i>智能体</button>
+        <button class="chip"><i style="background:#5b8cff"></i>仅看有任务</button>
+        <div class="right-hint"><b>2</b> 正在执行 · <b>1</b> 等待确认 · <b>16</b> 节点</div>
+      </div>
+
+      <div class="workspace">
+        <div class="canvas-area">
+          <div class="stars" id="stars"></div>
+          <div class="nebula real"></div>
+          <div class="nebula colleague"></div>
+          <div class="nebula agent"></div>
+
+          <div class="region-label real" style="left: 26px; top: 22px;"><span class="rd"></span><b>真人星域</b><em>3 位</em></div>
+          <div class="region-label colleague" style="left: 26px; top: 398px;"><span class="rd"></span><b>同事星域</b><em>3 位</em></div>
+          <div class="region-label agent" style="left: 330px; top: 22px;"><span class="rd"></span><b>智能体星域</b><em>4 个智能体 · 10 个分身</em></div>
+
+          <div class="zoom-tools">
+            <button>−</button><button>+</button><button class="full">重置布局</button>
+          </div>
+          <div class="task-counter">
+            <span class="tc-pulse"></span>
+            <div class="tc-text">
+              <b>当前 <em>3</em> 个任务在执行</b>
+              <span><i></i>2 个运行中 <i class="warn"></i>1 个等待确认</span>
+            </div>
+          </div>
+
+          <!-- 分身小星团：只有柔和星云和淡轨道，没有方框 -->
+          <div class="cluster taskful" style="left: 322px; top: 52px; width: 300px; height: 228px;">
+            <div class="clabel" style="color:rgba(154,190,255,.62)"><i></i>记者小A · 3 个分身<em>1 个执行中</em></div>
+          </div>
+          <div class="cluster taskful" style="left: 604px; top: 58px; width: 300px; height: 238px;">
+            <div class="clabel" style="color:rgba(130,235,196,.58)"><i></i>分析师小B · 3 个分身<em>1 个执行中</em></div>
+          </div>
+          <div class="cluster taskful waiting" style="left: 412px; top: 330px; width: 302px; height: 256px;">
+            <div class="clabel" style="color:rgba(255,209,138,.6)"><i></i>测试小C · 2 个分身<em>1 个等待确认</em></div>
+          </div>
+          <div class="cluster idle-cluster" style="left: 706px; top: 396px; width: 300px; height: 242px;">
+            <div class="clabel" style="color:rgba(216,185,255,.52)"><i></i>运营小D · 2 个分身 · 无任务</div>
+          </div>
+
+          <!-- 关系线：默认极淡，仅任务投递轨迹点亮 -->
+          <svg class="edges" viewBox="0 0 1056 760">
+            <defs>
+              <linearGradient id="gradBlue" x1="0" y1="0" x2="1" y2="0">
+                <stop offset="0" stop-color="#4c78e8"/>
+                <stop offset=".55" stop-color="#89adff"/>
+                <stop offset="1" stop-color="#3ddc97"/>
+              </linearGradient>
+              <radialGradient id="haloBlue">
+                <stop offset="0" stop-color="#b8d2ff" stop-opacity=".55"/>
+                <stop offset="1" stop-color="#5b8cff" stop-opacity="0"/>
+              </radialGradient>
+              <radialGradient id="haloWarn">
+                <stop offset="0" stop-color="#ffe1a6" stop-opacity=".5"/>
+                <stop offset="1" stop-color="#f5a524" stop-opacity="0"/>
+              </radialGradient>
+            </defs>
+
+            <!-- Anytype 风格关系线：默认克制、悬浮节点时高亮它的邻域 -->
+            <path class="rel" data-a="me" data-b="a" d="M 194 156 C 278 132, 388 138, 442 164"/>
+            <path class="rel" data-a="me" data-b="chen" d="M 160 174 C 132 196, 104 216, 92 234"/>
+            <path class="rel" data-a="me" data-b="wang" d="M 184 168 C 204 198, 222 240, 228 262"/>
+            <path class="rel" data-a="me" data-b="xiaolin" d="M 178 178 C 190 320, 124 402, 99 486"/>
+            <path class="rel" data-a="a" data-b="a1" d="M 448 144 C 418 122, 398 110, 386 107"/>
+            <path class="rel" data-a="a" data-b="a2" d="M 482 146 C 512 118, 528 110, 541 108"/>
+            <path class="rel" data-a="b" data-b="b1" d="M 718 174 C 688 138, 668 126, 655 123"/>
+            <path class="rel" data-a="b" data-b="b2" d="M 752 178 C 784 142, 808 132, 824 129"/>
+            <path class="rel" data-a="c" data-b="c1" d="M 545 472 C 520 494, 500 510, 488 519"/>
+            <path class="rel" data-a="d" data-b="d1" d="M 836 520 C 810 540, 790 556, 780 564"/>
+            <path class="rel" data-a="xiaolin" data-b="ajie" d="M 112 532 C 150 556, 190 574, 222 584"/>
+            <path class="rel" data-a="xiaolin" data-b="c" d="M 122 530 C 232 566, 392 520, 538 460"/>
+
+            <!-- 悬浮关系标签（默认隐藏，hover 节点时出现） -->
+            <text class="rel-label" data-a="me" data-b="a" x="322" y="131" text-anchor="middle">任务指派</text>
+            <text class="rel-label" data-a="me" data-b="xiaolin" x="205" y="342" text-anchor="middle">内网协作</text>
+            <text class="rel-label" data-a="a" data-b="a1" x="403" y="108" text-anchor="middle">分身</text>
+            <text class="rel-label" data-a="a" data-b="a2" x="522" y="108" text-anchor="middle">分身</text>
+            <text class="rel-label" data-a="b" data-b="b1" x="676" y="127" text-anchor="middle">分身</text>
+            <text class="rel-label" data-a="b" data-b="b2" x="802" y="133" text-anchor="middle">分身</text>
+            <text class="rel-label" data-a="c" data-b="c1" x="506" y="508" text-anchor="middle">分身</text>
+            <text class="rel-label" data-a="d" data-b="d1" x="796" y="550" text-anchor="middle">分身</text>
+            <text class="rel-label" data-a="xiaolin" data-b="ajie" x="172" y="572" text-anchor="middle">同事关系</text>
+            <text class="rel-label" data-a="xiaolin" data-b="c" x="332" y="554" text-anchor="middle">协作关系</text>
+
+            <!-- 任务投递：A -> B -->
+            <path id="edgeAB" class="edge-flow-bg" d="M 486 170 C 552 242, 648 250, 712 198"/>
+            <path class="edge-flow-dash" d="M 486 170 C 552 242, 648 250, 712 198"/>
+            <path class="edge-flow" d="M 486 170 C 552 242, 648 250, 712 198"/>
+            <rect class="edge-label-bg" x="548" y="233" width="112" height="21" rx="10.5"/>
+            <text x="604" y="247" text-anchor="middle" class="edge-label">采集结果 · 投递中</text>
+            <!-- delivery token A->B with soft trail -->
+            <g>
+              <circle r="13" fill="url(#haloBlue)"/>
+              <circle r="4" class="parcel-core"/>
+              <animateMotion dur="3.8s" repeatCount="indefinite" rotate="auto">
+                <mpath href="#edgeAB"/>
+              </animateMotion>
+            </g>
+
+            <!-- 等待确认：B -> C -->
+            <path id="edgeBC" class="edge-warn" d="M 720 222 C 684 300, 640 372, 592 424"/>
+            <!-- paused token near C -->
+            <g transform="translate(632 355)">
+              <circle r="13" fill="url(#haloWarn)"/>
+              <circle r="4.2" class="parcel-warn-core"/>
+              <circle r="9" fill="none" stroke="rgba(245,165,36,.35)" stroke-width="1" stroke-dasharray="2 3"/>
+            </g>
+            <rect class="edge-label-bg warn" x="653" y="342" width="92" height="21" rx="10.5"/>
+            <text x="699" y="356" text-anchor="middle" class="edge-label warn">待人工确认</text>
+          </svg>
+
+          <!-- ============ 真人星域 ============ -->
+          <div class="node idle human" style="left:170px; top:150px;">
+            <div class="av-wrap">
+              <div class="avatar human" style="background:linear-gradient(135deg,#b9efff,#57c4e8);">我</div>
+              <span class="online-dot"></span>
+            </div>
+            <div class="name-block">
+              <span class="name">我 · 项目负责人</span>
+              <span class="subname">本机 · 在线</span>
+            </div>
+          </div>
+          <div class="node idle human" style="left:82px; top:252px;">
+            <div class="av-wrap">
+              <div class="avatar human small" style="background:linear-gradient(135deg,#c9f4ff,#78d1ea);">陈</div>
+              <span class="online-dot"></span>
+            </div>
+            <div class="name-block"><span class="name">陈晨</span><span class="subname">真人 · 在线</span></div>
+          </div>
+          <div class="node idle human" style="left:232px; top:282px;">
+            <div class="av-wrap">
+              <div class="avatar human small" style="background:linear-gradient(135deg,#a9dcef,#4ba6c9);">王</div>
+              <span class="online-dot off"></span>
+            </div>
+            <div class="name-block"><span class="name">王磊</span><span class="subname">真人 · 离线</span></div>
+          </div>
+
+          <!-- ============ 同事星域 ============ -->
+          <div class="node idle human" style="left:98px; top:510px;">
+            <div class="av-wrap">
+              <div class="avatar human" style="background:linear-gradient(135deg,#ffd8c0,#ff9b6d);">林</div>
+              <span class="online-dot"></span>
+            </div>
+            <div class="name-block"><span class="name">小林</span><span class="subname">产品 · 在线</span></div>
+          </div>
+          <div class="node idle human" style="left:236px; top:588px;">
+            <div class="av-wrap">
+              <div class="avatar human small" style="background:linear-gradient(135deg,#ffe2c9,#ffb072);">杰</div>
+              <span class="online-dot"></span>
+            </div>
+            <div class="name-block"><span class="name">阿杰</span><span class="subname">数据 · 在线</span></div>
+          </div>
+          <div class="node idle human" style="left:120px; top:672px;">
+            <div class="av-wrap">
+              <div class="avatar human small" style="background:linear-gradient(135deg,#f2c7a8,#d98c57);">周</div>
+              <span class="online-dot off"></span>
+            </div>
+            <div class="name-block"><span class="name">老周</span><span class="subname">运维 · 离线</span></div>
+          </div>
+
+          <!-- ============ 智能体星域：记者小A 分身 ============ -->
+          <div class="node active running selected" style="left:465px; top:170px;">
+            <div class="av-wrap running">
+              <div class="node-info">
+                <b>采集新闻</b>
+                <span><i class="mini-spin"></i>正在检索 3 个资讯源…</span>
+              </div>
+              <div class="avatar" style="background:linear-gradient(135deg,#d7e5ff,#7aa2ff);">A</div>
+              <span class="status-dot-small blue">思</span>
+            </div>
+            <div class="name-block">
+              <span class="name">记者小A</span>
+              <span class="subname">采集分身 · 思考中</span>
+            </div>
+          </div>
+          <div class="node idle" style="left:370px; top:106px;">
+            <div class="av-wrap"><div class="avatar small" style="background:linear-gradient(135deg,#c5d6ff,#6b8fe6);">A</div></div>
+            <div class="name-block"><span class="name">记者小A · 群聊分身</span><span class="subname">空闲</span></div>
+          </div>
+          <div class="node idle" style="left:555px; top:108px;">
+            <div class="av-wrap"><div class="avatar small" style="background:linear-gradient(135deg,#c5d6ff,#6b8fe6);">A</div></div>
+            <div class="name-block"><span class="name">记者小A · 监控分身</span><span class="subname">空闲</span></div>
+          </div>
+
+          <!-- 分析师小B 分身 -->
+          <div class="node active running" style="left:735px; top:198px;">
+            <div class="av-wrap running">
+              <div class="node-info">
+                <b>趋势分析</b>
+                <span><i class="mini-spin"></i>正在生成趋势结论…</span>
+              </div>
+              <div class="avatar" style="background:linear-gradient(135deg,#b6ffe0,#3ddc97);">B</div>
+              <span class="status-dot-small green">✓</span>
+            </div>
+            <div class="name-block">
+              <span class="name">分析师小B</span>
+              <span class="subname">分析分身 · 执行中</span>
+            </div>
+          </div>
+          <div class="node idle" style="left:648px; top:122px;">
+            <div class="av-wrap"><div class="avatar small" style="background:linear-gradient(135deg,#a4f5d0,#2fbe86);">B</div></div>
+            <div class="name-block"><span class="name">分析师小B · 群聊分身</span><span class="subname">空闲</span></div>
+          </div>
+          <div class="node idle" style="left:840px; top:128px;">
+            <div class="av-wrap"><div class="avatar small" style="background:linear-gradient(135deg,#a4f5d0,#2fbe86);">B</div></div>
+            <div class="name-block"><span class="name">分析师小B · 复盘分身</span><span class="subname">空闲</span></div>
+          </div>
+
+          <!-- 测试小C 分身 -->
+          <div class="node active waiting" style="left:565px; top:448px;">
+            <div class="av-wrap waiting">
+              <div class="node-info warn">
+                <b>结果验收</b>
+                <span><i class="mini-pause"></i>等待你确认后继续…</span>
+              </div>
+              <div class="avatar" style="background:linear-gradient(135deg,#ffe1a6,#f5a524);">C</div>
+              <span class="status-dot-small orange">!</span>
+            </div>
+            <div class="name-block">
+              <span class="name">测试小C</span>
+              <span class="subname">验收分身 · 等待确认</span>
+            </div>
+          </div>
+          <div class="node idle" style="left:474px; top:522px;">
+            <div class="av-wrap"><div class="avatar small" style="background:linear-gradient(135deg,#ffe3b0,#e59a1e);">C</div></div>
+            <div class="name-block"><span class="name">测试小C · 回归分身</span><span class="subname">空闲</span></div>
+          </div>
+
+          <!-- 运营小D 分身 -->
+          <div class="node idle" style="left:858px; top:496px;">
+            <div class="av-wrap"><div class="avatar" style="background:linear-gradient(135deg,#ebd4ff,#b07cff);">D</div></div>
+            <div class="name-block"><span class="name">运营小D</span><span class="subname">主分身 · 空闲</span></div>
+          </div>
+          <div class="node idle" style="left:768px; top:568px;">
+            <div class="av-wrap"><div class="avatar small" style="background:linear-gradient(135deg,#e4c8ff,#9f6cf0);">D</div></div>
+            <div class="name-block"><span class="name">运营小D · 排期分身</span><span class="subname">空闲</span></div>
+          </div>
+
+          <!-- legend -->
+          <div class="legend">
+            <div class="legend-row">
+              <span class="legend-item"><span class="l-ring run"></span>有任务 · 转动光环</span>
+              <span class="legend-item"><span class="l-ring wait"></span>等待人工确认</span>
+              <span class="legend-item"><span class="l-ring dim"></span>空闲 · 暗淡</span>
+              <span class="legend-item"><span class="l-trace"></span>任务投递光轨</span>
+            </div>
+            <div class="legend-tip">有任务的节点在头像上方展示「任务名 + 当前动作」；无任务节点暗淡，关系线默认克制、悬浮节点高亮邻域，仅投递时亮起光轨</div>
+          </div>
+          <div class="canvas-hint"><b>提示</b> 悬停节点查看关系 · 点击节点进入对应会话 · 每个节点都是独立分身</div>
+        </div>
+
+        <!-- inspector -->
+        <aside class="inspector">
+          <div class="insp-head">
+            <div class="insp-top">
+              <div class="insp-avatar-wrap running">
+                <div class="insp-avatar">A</div>
+              </div>
+              <div class="insp-title">
+                <h3>记者小A <span><i class="mini-spin" style="width:6px;height:6px;border:1.2px solid #8fb0ff;border-top-color:transparent;border-radius:50%;display:inline-block;animation:avSpin .9s linear infinite"></i>思考中</span></h3>
+                <p>采集分身 · 新闻采集与简报整理</p>
+              </div>
+            </div>
+            <div class="insp-tags">
+              <span class="insp-tag purple"># 群聊 · AI 新闻项目</span>
+              <span class="insp-tag">智能体星域</span>
+              <span class="insp-tag">分身 1 / 3</span>
+            </div>
+          </div>
+          <div class="insp-body">
+            <section>
+              <div class="insp-section-title">对象属性 <span>Relations</span></div>
+              <div class="props">
+                <div class="prop-row"><span class="pk">类型</span><span class="pv"><span class="prop-chip blue">AI 分身</span><span class="prop-chip">智能体</span></span></div>
+                <div class="prop-row"><span class="pk">所属智能体</span><span class="pv"><b>记者小A</b><span class="prop-chip">3 个分身</span></span></div>
+                <div class="prop-row"><span class="pk">所属星域</span><span class="pv"><span class="prop-chip purple">智能体星域</span></span></div>
+                <div class="prop-row"><span class="pk">所在位置</span><span class="pv">群聊 · AI 新闻项目</span></div>
+                <div class="prop-row"><span class="pk">当前任务</span><span class="pv"><span class="prop-chip green">采集新闻 · 执行中</span></span></div>
+                <div class="prop-row"><span class="pk">关联对象</span><span class="pv">我 · 分析师小B · 测试小C</span></div>
+              </div>
+            </section>
+            <section>
+              <div class="insp-section-title">实时思考过程 <span>正在运行</span></div>
+              <div class="thinking-card">
+                <div class="thinking-head"><span class="dots"><i></i><i></i><i></i></span>记者小A 正在处理「采集新闻」</div>
+                <div class="think-steps">
+                  <div class="think-step done"><span class="ico">✓</span><span>理解任务：采集今日 AI 新闻要点并整理成简报</span></div>
+                  <div class="think-step done"><span class="ico">✓</span><span>检索资讯源：已读取 3 个来源，2 个高可信</span></div>
+                  <div class="think-step doing"><span class="ico"></span><span>正在整理多模态与边缘推理两条重点…</span></div>
+                </div>
+                <div class="stream-box">
+                  整理了今日 5 条 AI 新闻，其中多模态模型进展与边缘推理加速值得重点关注，正在核对来源并生成简报…<span class="cur"></span>
+                </div>
+              </div>
+            </section>
+
+            <section>
+              <div class="insp-section-title">当前任务 · 采集新闻 <span>任务链 1/2</span></div>
+              <div class="task-card">
+                <div class="task-head">
+                  <b>采集今日 AI 新闻要点并整理成简报</b>
+                  <span class="task-tag">执行中</span>
+                </div>
+                <div class="task-meta">来源：任务链「AI 新闻简报」· 结果投递中将自动注入「分析师小B」的前序步骤</div>
+                <div class="progress"><i></i></div>
+                <div class="task-foot"><span>已用时 00:42</span><span>完成 58%</span></div>
+              </div>
+            </section>
+
+            <section>
+              <div class="insp-section-title">最近会话 <span>查看全部 →</span></div>
+              <div class="msg-preview">
+                <div class="msg-row">
+                  <span class="msg-av" style="background:#9fbbff">A</span>
+                  <div class="msg-txt">
+                    <b>记者小A <em>刚刚</em></b>
+                    <p>正在核对 3 个来源的可信度，稍后把简报交给分析师小B…</p>
+                  </div>
+                </div>
+                <div class="msg-row">
+                  <span class="msg-av" style="background:#6d98ff">我</span>
+                  <div class="msg-txt">
+                    <b>我 <em>10:42</em></b>
+                    <p>【任务指派】采集新闻：采集今日 AI 新闻要点并整理成简报</p>
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            <section>
+              <div class="insp-section-title">投递记录 <span>全部记录 →</span></div>
+              <div class="msg-preview">
+                <div class="msg-row">
+                  <span class="msg-av" style="background:#5b8cff; border-radius:50%;">↗</span>
+                  <div class="msg-txt">
+                    <b>记者小A → 分析师小B <em>投递中</em></b>
+                    <p>采集结果 · 沿光轨投递到目标分身，自动附带【前序步骤结果】</p>
+                  </div>
+                </div>
+              </div>
+            </section>
+          </div>
+          <div class="insp-foot">
+            <button class="btn primary">进入会话</button>
+            <button class="btn">转交任务</button>
+            <button class="btn" style="padding:0 10px;">⋯</button>
+          </div>
+        </aside>
+      </div>
+    </section>
+  </div>
+</div>
+
+<script>
+  (function () {
+    // fit prototype to window
+    function fit() {
+      var w = document.querySelector('.window');
+      if (!w) return;
+      var s = Math.min(window.innerWidth / 1440, window.innerHeight / 900);
+      w.style.transform = 'translate(-50%, -50%) scale(' + s + ')';
+    }
+    fit();
+    window.addEventListener('resize', fit);
+
+    // deterministic starfield
+    var box = document.getElementById('stars');
+    if (box) {
+      var seed = 20260102;
+      function rand() { seed = (seed * 16807) % 2147483647; return seed / 2147483647; }
+      for (var i = 0; i < 170; i++) {
+        var s = document.createElement('i');
+        var size = rand() > 0.88 ? 2 : (rand() > 0.55 ? 1.4 : 1);
+        s.style.left = (rand() * 1056).toFixed(1) + 'px';
+        s.style.top = (rand() * 760).toFixed(1) + 'px';
+        s.style.width = size + 'px';
+        s.style.height = size + 'px';
+        s.style.opacity = (0.15 + rand() * 0.5).toFixed(2);
+        s.style.animationDelay = (rand() * 5).toFixed(2) + 's';
+        s.style.animationDuration = (3 + rand() * 4).toFixed(2) + 's';
+        if (rand() > 0.86) s.style.background = '#bcd4ff';
+        if (rand() > 0.94) s.style.background = '#ffe1b8';
+        box.appendChild(s);
+      }
+    }
+
+    // Anytype-like graph focus: hovering a node highlights its relations/neighbors
+    var nameMap = {
+      '我 · 项目负责人': 'me', '陈晨': 'chen', '王磊': 'wang',
+      '小林': 'xiaolin', '阿杰': 'ajie', '老周': 'laozhou',
+      '记者小A': 'a', '记者小A · 群聊分身': 'a1', '记者小A · 监控分身': 'a2',
+      '分析师小B': 'b', '分析师小B · 群聊分身': 'b1', '分析师小B · 复盘分身': 'b2',
+      '测试小C': 'c', '测试小C · 回归分身': 'c1',
+      '运营小D': 'd', '运营小D · 排期分身': 'd1'
+    };
+    var nodes = Array.prototype.slice.call(document.querySelectorAll('.node'));
+    nodes.forEach(function (n) {
+      var name = n.querySelector('.name');
+      var id = name && nameMap[name.textContent.trim()];
+      if (id) n.dataset.id = id;
+    });
+    var rels = Array.prototype.slice.call(document.querySelectorAll('.rel'));
+    var relLabels = Array.prototype.slice.call(document.querySelectorAll('.rel-label'));
+    nodes.forEach(function (node) {
+      node.addEventListener('mouseenter', function () {
+        var id = node.dataset.id;
+        if (!id) return;
+        var connected = {};
+        rels.forEach(function (el) {
+          var match = el.dataset.a === id || el.dataset.b === id;
+          el.classList.toggle('focus-on', match);
+          el.classList.toggle('dim', !match);
+          if (match) { connected[el.dataset.a] = true; connected[el.dataset.b] = true; }
+        });
+        relLabels.forEach(function (el) {
+          el.classList.toggle('on', el.dataset.a === id || el.dataset.b === id);
+        });
+        nodes.forEach(function (other) {
+          other.classList.toggle('rel-connected', !!connected[other.dataset.id] && other !== node);
+        });
+      });
+      node.addEventListener('mouseleave', function () {
+        rels.forEach(function (el) { el.classList.remove('focus-on', 'dim'); });
+        relLabels.forEach(function (el) { el.classList.remove('on'); });
+        nodes.forEach(function (other) { other.classList.remove('rel-connected'); });
+      });
+    });
+  })();
+</script>
+</body>
+</html>

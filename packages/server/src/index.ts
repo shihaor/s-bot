@@ -5923,6 +5923,7 @@ const TASK_CHAIN_PROMPT = `你是 S-BOT 的工作助手兼陪伴伙伴。先判�
 - 简单需求 1-2 步即可，复杂需求 3-5 步，不要过度拆分。
 - 每个步骤都要具体可执行：title 不超过 20 字；description 写清楚目标、关键动作和验收标准，不超过 200 字。
 - priority 只能是 high / mid / low。
+- 如果下面提供了【历史相似任务参考】：只能用于理解用户指代（如“继续/上次/按之前那样”）、参考步骤拆分粒度和智能体选择；不得把旧任务的结论或结果当成当前事实，不要照搬旧结果；当前需求与历史有差异时以当前需求为准。
 
 【C. 工作台配置】用户明确要配置 S-BOT 主题/配色、RAGFlow/知识库、服务器/SSH、Mattermost、模型服务、Seafile 同步、GitLab、JMeter、浏览器工具或 Office 工具，或者要**立即给某个具体的人一次性发一条 Mattermost 私信/传话**（例如「给张三发消息：明天开会」，已明确收件人且不涉及监控/定时/频道通知）→ kind="workbench"，actionId 只能是 "theme.configure" / "ragflow.configure" / "server.connect" / "mattermost.configure" / "mattermost.send" / "model.configure" / "seafile.configure" / "gitlab.configure" / "jmeter.configure" / "browser.configure" / "office.configure"，reply 用一句话说明会打开对应的配置卡片。注意：发到 Mattermost 频道/群（包括只给频道 ID 或「xxx 频道」）、定时/周期发送、监控是否正常、异常/条件告警（例如「监控服务是否正常，不正常时通知到某频道」「每天给频道发消息」）都不是工作台 mattermost.send，必须走 kind="chain" 交给智能体执行；拿不准时用 kind="chain"，不要输出 workbench。其他任务或闲聊不要输出 workbench。
 
@@ -5931,6 +5932,9 @@ const TASK_CHAIN_PROMPT = `你是 S-BOT 的工作助手兼陪伴伙伴。先判�
 
 当前工作上下文（给 AI 参考，用于关怀、建议和任务拆解）：
 {TASK_CONTEXT}
+
+历史相似任务参考（供理解意图和拆解参考，不是当前事实；为空表示没有相似历史）：
+{HISTORY_REFERENCE}
 
 只输出一个合法 JSON 对象，不要输出 Markdown 代码块或其他文字：
 闲聊：{"kind":"chat","reply":"自然、温暖、有延展的中文回复（约150-300字）","suggestions":["可点击气泡1","可点击气泡2"]}
@@ -5952,7 +5956,8 @@ const ASSIGN_AGENT_PROMPT = `你是 S-BOT 的任务指派专家。请为下面�
 4. 参考：内网/堡垒机/服务器巡检选堡垒机或运维相关；数据库/SQL 选数据库相关；前端页面选前端；后端接口选后端；压测/测试/用例选测试相关；文档/纪要/方案整理选文档相关；浏览器巡检选浏览器/黑盒测试相关。
 5. 同一步骤只选 1 个智能体；多个步骤专业不同时，应分别分给各自对口的不同智能体。
 6. 没有把握或确实没有匹配的智能体时，agentId 留空字符串，不要为了填满而乱指派。
-7. 只输出 JSON，格式：{"assignments":[{"index":1,"agentId":"智能体id或空字符串","reason":"匹配依据（15字内）"}]}`;
+7. 只输出 JSON，格式：{"assignments":[{"index":1,"agentId":"智能体id或空字符串","reason":"匹配依据（15字内）"}]}
+{HISTORY_HINTS}`;
 
 type AgentLike = ReturnType<typeof listAgents>[number];
 
@@ -5998,6 +6003,233 @@ function buildAgentRoster(agents: AgentLike[], maxAgents = 50): string {
       excerpt ? `  系统提示节选：${excerpt}` : '',
     ].filter(Boolean).join('\n');
   }).join('\n');
+}
+
+/* ---------- 首页任务链：历史相似任务检索（本地字面相似度，无需向量库） ---------- */
+
+const HISTORY_SIM_STOP_GRAMS = new Set([
+  '是否', '可以', '需要', '帮我', '一下', '一个', '这个', '那个', '什么', '怎么', '然后',
+  '进行', '处理', '问题', '任务', '我们', '你们', '他们', '请你', '请帮', '现在', '以及',
+  '或者', '如果', '的话', '没有', '不是', '就是', '还是', '已经', '可能', '应该', '继续',
+  '上次', '之前', '那个', '同样', '照旧', '接着', '麻烦', '谢谢', '你好', '请帮我',
+]);
+
+function historySimTerms(text: string): Set<string> {
+  const out = new Set<string>();
+  const s = String(text ?? '').toLowerCase();
+  for (const m of s.matchAll(/[a-z0-9][a-z0-9._-]{1,}/g)) out.add(m[0]);
+  for (const part of s.replace(/[^\u4e00-\u9fa5]+/g, ' ').split(/\s+/)) {
+    if (part.length < 2) continue;
+    for (let i = 0; i < part.length - 1; i++) {
+      const g = part.slice(i, i + 2);
+      if (!HISTORY_SIM_STOP_GRAMS.has(g)) out.add(g);
+    }
+  }
+  return out;
+}
+
+/** 查询词覆盖率为主 + 少量 Jaccard，再叠加同义领域组加分 */
+function historySimScore(queryText: string, queryTerms: Set<string>, candidateText: string): number {
+  if (!queryTerms.size) return 0;
+  const candTerms = historySimTerms(candidateText);
+  if (!candTerms.size) return 0;
+  let hits = 0;
+  for (const t of queryTerms) if (candTerms.has(t)) hits += 1;
+  if (!hits) return 0;
+  const cover = hits / queryTerms.size;
+  const jaccard = hits / (queryTerms.size + candTerms.size - hits);
+  const qLower = queryText.toLowerCase();
+  const cLower = candidateText.toLowerCase();
+  let groupBonus = 0;
+  for (const group of AGENT_SYNONYM_GROUPS) {
+    if (group.some((w) => qLower.includes(w.toLowerCase())) && group.some((w) => cLower.includes(w.toLowerCase()))) {
+      groupBonus += 0.07;
+    }
+  }
+  return Math.min(1, 0.8 * cover + 0.2 * jaccard + Math.min(groupBonus, 0.21));
+}
+
+interface SimilarChainStep {
+  title: string;
+  description: string;
+  agentId: string | null;
+  agentName: string;
+  result: string;
+  dispatchState: string;
+}
+
+interface SimilarTaskChain {
+  id: string;
+  title: string;
+  summary: string;
+  prompt: string;
+  stateLabel: string;
+  ageDays: number;
+  score: number;
+  steps: SimilarChainStep[];
+  doneCount: number;
+  total: number;
+}
+
+function describeStoredChainState(chain: Record<string, any>, steps: SimilarChainStep[]): { label: string; weight: number } {
+  const total = steps.length;
+  const done = steps.filter((s) => s.dispatchState === 'done').length;
+  const failed = steps.some((s) => s.dispatchState === 'failed' || s.dispatchState === 'blocked');
+  const waiting = steps.some((s) => s.dispatchState === 'handoff' || s.dispatchState === 'waiting_user');
+  if (total > 0 && done === total) return { label: '已完成', weight: 1 };
+  if (failed) return { label: `未完成（部分失败 ${done}/${total}）`, weight: 0.75 };
+  if (waiting) return { label: `暂停（等待确认 ${done}/${total}）`, weight: 0.7 };
+  if (done > 0) return { label: `进行中（${done}/${total}）`, weight: 0.85 };
+  if (chain.status === 'confirming') return { label: '待确认未执行', weight: 0.55 };
+  return { label: '进行中', weight: 0.65 };
+}
+
+function findSimilarTaskChains(
+  queryText: string,
+  opts: { creatorName?: string; limit?: number; minScore?: number } = {},
+): SimilarTaskChain[] {
+  const text = String(queryText ?? '').trim();
+  if (!text) return [];
+  const queryTerms = historySimTerms(text);
+  if (!queryTerms.size) return [];
+  const creatorName = String(opts.creatorName ?? '').trim();
+  const limit = opts.limit ?? 3;
+  const minScore = opts.minScore ?? 0.22;
+  const now = Date.now();
+  const out: SimilarTaskChain[] = [];
+  for (const raw of listTaskChains()) {
+    const chain = raw as Record<string, any>;
+    const id = String(chain.id ?? '');
+    if (!id || id.startsWith('chain_planning_')) continue;
+    if (chain.status === 'planning') continue;
+    const rawSteps = Array.isArray(chain.steps) ? chain.steps : [];
+    if (!rawSteps.length) continue;
+    const steps: SimilarChainStep[] = [];
+    const creators: string[] = [];
+    for (const s of rawSteps) {
+      if (!s || typeof s.title !== 'string') continue;
+      steps.push({
+        title: String(s.title).trim(),
+        description: String(s.description ?? '').trim(),
+        agentId: s.agentId ? String(s.agentId) : null,
+        agentName: String(s.agentName ?? '').trim(),
+        result: String(s.result ?? '').trim(),
+        dispatchState: String(s.dispatchState ?? ''),
+      });
+      if (s.taskId) {
+        const creator = getTask(String(s.taskId))?.creatorName;
+        if (creator) creators.push(creator);
+      }
+    }
+    if (!steps.length) continue;
+    // 多人环境下只参考同一创建者的任务链；查不到创建者信息时不拦截
+    if (creatorName && creatorName !== '未知' && creators.length && !creators.includes(creatorName)) continue;
+    const candidateText = [
+      chain.title, chain.summary, chain.prompt,
+      ...steps.map((s) => `${s.title} ${s.description}`),
+    ].filter(Boolean).join('\n').slice(0, 6000);
+    const baseScore = historySimScore(text, queryTerms, candidateText);
+    if (baseScore <= 0) continue;
+    const createdAt = Number(chain.createdAt) || Number(chain.updatedAt) || now;
+    const ageDays = Math.max(0, (now - createdAt) / 86_400_000);
+    const state = describeStoredChainState(chain, steps);
+    const recency = 1 / (1 + ageDays / 60);
+    const score = baseScore * state.weight * recency;
+    if (score < minScore) continue;
+    out.push({
+      id,
+      title: String(chain.title ?? '').trim() || '任务链',
+      summary: String(chain.summary ?? '').trim(),
+      prompt: String(chain.prompt ?? '').trim(),
+      stateLabel: state.label,
+      ageDays: Math.round(ageDays),
+      score,
+      steps,
+      doneCount: steps.filter((s) => s.dispatchState === 'done').length,
+      total: steps.length,
+    });
+  }
+  return out.sort((a, b) => b.score - a.score).slice(0, limit);
+}
+
+function clipHistoryText(text: string, max: number): string {
+  const t = String(text ?? '').replace(/\s+/g, ' ').trim();
+  return t.length > max ? `${t.slice(0, max)}…` : t;
+}
+
+function formatSimilarChainsForPrompt(chains: SimilarTaskChain[], maxChars = 2600): string {
+  if (!chains.length) return '';
+  const blocks: string[] = [];
+  let used = 0;
+  chains.forEach((c, i) => {
+    const stepLines = c.steps.slice(0, 6).map((s, si) => {
+      const who = s.agentName ? `（智能体：${s.agentName}）` : '';
+      const res = s.dispatchState === 'done' && s.result ? ` → 结果：${clipHistoryText(s.result, 220)}` : '';
+      return `   ${si + 1}. ${clipHistoryText(s.title, 40)}${who}${res}`;
+    });
+    const block = [
+      `${i + 1}. 任务链「${clipHistoryText(c.title, 60)}」｜${c.stateLabel}｜${c.ageDays <= 0 ? '今天' : `${c.ageDays} 天前`}`,
+      `   原始需求：${clipHistoryText(c.prompt, 260)}`,
+      ...stepLines,
+    ].join('\n');
+    if (used + block.length > maxChars) return;
+    blocks.push(block);
+    used += block.length + 1;
+  });
+  return blocks.join('\n');
+}
+
+interface HistoryAssignHint {
+  index: number;
+  agentId: string;
+  agentName: string;
+  stepTitle: string;
+  fromTitle: string;
+}
+
+function buildHistoryAssignHints(
+  steps: Array<{ title: string; description: string; need: string }>,
+  historyChains: SimilarTaskChain[],
+  agents: AgentLike[],
+): HistoryAssignHint[] {
+  if (!historyChains.length || !steps.length) return [];
+  const allowed = new Map(agents.map((a) => [a.id, a]));
+  const hints: HistoryAssignHint[] = [];
+  steps.forEach((step, i) => {
+    const qText = `${step.need} ${step.title} ${step.description}`;
+    const qTerms = historySimTerms(qText);
+    if (!qTerms.size) return;
+    let best: { score: number; agent: AgentLike; fromTitle: string } | null = null;
+    for (const chain of historyChains) {
+      for (const hs of chain.steps) {
+        if (!hs.agentId || !allowed.has(hs.agentId)) continue;
+        const score = historySimScore(qText, qTerms, `${hs.title} ${hs.description}`);
+        if (score < 0.24) continue;
+        const bonus = hs.dispatchState === 'done' ? 0.04 : 0;
+        if (!best || score + bonus > best.score) {
+          best = { score: score + bonus, agent: allowed.get(hs.agentId)!, fromTitle: hs.title };
+        }
+      }
+    }
+    if (best) {
+      hints.push({
+        index: i + 1,
+        agentId: best.agent.id,
+        agentName: best.agent.name,
+        stepTitle: step.title,
+        fromTitle: best.fromTitle,
+      });
+    }
+  });
+  return hints;
+}
+
+function formatHistoryAssignHints(hints: HistoryAssignHint[]): string {
+  if (!hints.length) return '';
+  return [
+    '【历史相似步骤的智能体参考（仅作倾向参考，名单可能已变化，只能使用上面可用名单里的 id；若历史智能体不合适或不在名单中请忽略）】',
+    ...hints.map((h) => `- 步骤 ${h.index}「${clipHistoryText(h.stepTitle, 30)}」历史上由「${h.agentName}」（id=${h.agentId}）执行，来自步骤「${clipHistoryText(h.fromTitle, 30)}」`),
+  ].join('\n');
 }
 
 /** 检查智能体是否明确声明“不碰/不负责”当前步骤的领域 */
@@ -6077,6 +6309,7 @@ async function assignAgentsForSteps(
   steps: Array<{ title: string; description: string; need: string }>,
   agents: AgentLike[],
   creatorName: string,
+  historyHints: HistoryAssignHint[] = [],
 ): Promise<Array<{ agentId: string | null; agentName: string }>> {
   const agentMap = new Map(agents.map((a) => [a.id, a]));
   const stepText = (s: { title: string; description: string; need: string }) => `${s.need} ${s.title} ${s.description}`;
@@ -6084,8 +6317,12 @@ async function assignAgentsForSteps(
     const text = stepText(s);
     return rankAgentsForText(text, agents).filter((x) => !agentForbiddenReason(x.agent, text) && !agentIsNonExecutorForStep(x.agent, text));
   };
-  const fallbackLocal = () => steps.map((s) => {
+  const fallbackLocal = () => steps.map((s, i) => {
     const ranked = allowedRanked(s);
+    // 历史相似步骤的智能体参考：仍需通过职责/非执行者过滤后才采用
+    const hint = historyHints.find((h) => h.index === i + 1);
+    const hintAgent = hint ? ranked.find((x) => x.agent.id === hint.agentId) : undefined;
+    if (hintAgent) return { agentId: hintAgent.agent.id, agentName: hintAgent.agent.name };
     const top = ranked[0];
     if (top && top.score >= 8) return { agentId: top.agent.id, agentName: top.agent.name };
     return { agentId: null, agentName: '未指派' };
@@ -6101,8 +6338,9 @@ async function assignAgentsForSteps(
     });
     const reply = await coachReply(
       ASSIGN_AGENT_PROMPT
-        .replace('{ROSTER}', buildAgentRoster(agents) || '（暂无可用智能体）')
-        .replace('{USER}', creatorName),
+        .replace('{ROSTER}', () => buildAgentRoster(agents) || '（暂无可用智能体）')
+        .replace('{USER}', () => creatorName)
+        .replace('{HISTORY_HINTS}', () => formatHistoryAssignHints(historyHints)),
       [{ role: 'user', content: JSON.stringify({ steps: stepPayload }) }],
       { temperature: 0.1, maxTokens: 900 },
     );
@@ -6553,52 +6791,26 @@ function buildHomeGreetingMoment(now: Date): HomeGreetingMoment {
 
 function homeFestivalSentence(f: HomeFestival): string {
   const rest = f.restDays && f.restDays >= 2 ? `，预计可以连休 ${f.restDays} 天` : '';
-  if (f.daysUntil <= 0) return `今天就是${f.name}${rest}，好好享受这份节日气氛吧。`;
-  if (f.daysUntil === 1) return `明天就是${f.name}${rest}，提前期待一下。`;
-  return `再过 ${f.daysUntil} 天就是${f.name}${rest}，可以提前期待一下。`;
+  if (f.daysUntil <= 0) return `今天就是${f.name}${rest}。`;
+  if (f.daysUntil === 1) return `明天就是${f.name}${rest}。`;
+  return `再过 ${f.daysUntil} 天就是${f.name}${rest}。`;
 }
 
 function homeStatsSentence(stats: HomeGreetingStats): string {
+  if (stats.activeCount <= 0 && stats.projectCount <= 0 && stats.alertsCount <= 0) return '';
   const parts: string[] = [];
-  if (stats.activeCount > 0) parts.push(`${stats.activeCount} 件待办${stats.highCount > 0 ? `（${stats.highCount} 件高优）` : ''}`);
+  if (stats.activeCount > 0) parts.push(`还有 ${stats.activeCount} 件待办${stats.highCount > 0 ? `（${stats.highCount} 件高优）` : ''}`);
+  if (stats.alertsCount > 0) parts.push(`${stats.alertsCount} 条异常要留意`);
   if (stats.projectCount > 0) parts.push(`${stats.projectCount} 个项目在推进`);
-  if (stats.alertsCount > 0) parts.push(`${stats.alertsCount} 条异常需要关注`);
-  if (!parts.length) return '今天暂时没有待办，按自己的节奏来就好。';
-  return `目前还有 ${parts.join('、')}。`;
+  return `${parts.join('，')}。`;
 }
 
-/** 各时段打气词开头的正能量图标，让打字机问候更明亮、更有元气 */
-const HOME_CHEER_ICON: Record<HomeGreetingMoment['period'], string> = {
-  early: '🌅',
-  morning: '☀️',
-  noon: '🍀',
-  afternoon: '✨',
-  evening: '🌈',
-  late: '🌙',
-};
-
-/** 各时段打气词末尾附带的能量颜文字，让打字机问候更轻松、更有元气 */
-const HOME_CHEER_KAOMOJI: Record<HomeGreetingMoment['period'], string> = {
-  early: '(๑•̀ㅂ•́)و✧',
-  morning: '٩(ˊᗜˋ*)و',
-  noon: '(*´▽｀*)',
-  afternoon: '(ง •̀_•́)ง',
-  evening: '(*^▽^*)',
-  late: '♡( ◡‿◡ )',
-};
-
-/** 确保 AI / 兜底生成的问候语都以时段能量图标开头、以能量颜文字结尾 */
-function decorateHomeGreetingSub(raw: string, period: HomeGreetingMoment['period']): string {
-  let s = cleanHomeGreetingText(raw);
-  const icon = HOME_CHEER_ICON[period];
-  const kaomoji = HOME_CHEER_KAOMOJI[period];
-  if (!/^\p{Extended_Pictographic}/u.test(s)) s = `${icon} ${s}`;
-  const hasKaomoji = /\([^()]{1,16}\)|♡|٩|✧|๑|و/u.test(s);
-  if (!hasKaomoji) s = `${s} ${kaomoji}`;
-  return s;
+/** 清理问候正文，保留自然表达，不再强制加能量图标或颜文字 */
+function decorateHomeGreetingSub(raw: string, _period: HomeGreetingMoment['period']): string {
+  return cleanHomeGreetingText(raw).slice(0, 260);
 }
 
-function buildHomeGreetingFallback(name: string, stats: HomeGreetingStats, moment: HomeGreetingMoment): HomeGreetingResult {
+function buildHomeGreetingFallback(_name: string, stats: HomeGreetingStats, moment: HomeGreetingMoment): HomeGreetingResult {
   const greetMap: Record<HomeGreetingMoment['period'], string> = {
     early: '早上好',
     morning: '上午好',
@@ -6607,30 +6819,55 @@ function buildHomeGreetingFallback(name: string, stats: HomeGreetingStats, momen
     evening: '晚上好',
     late: '夜深了',
   };
-  const greet = greetMap[moment.period];
-  const festival = moment.festivals.find((f) => f.daysUntil <= 15);
-  const festivalText = festival ? homeFestivalSentence(festival) : '';
+  let greet = greetMap[moment.period];
+  const working = stats.activeCount > 0 || stats.alertsCount > 0;
+  const today = moment.festivals.find((f) => f.daysUntil === 0);
+  const upcoming = moment.festivals.find((f) => f.daysUntil > 0 && f.daysUntil <= 15);
   let sub = '';
-  if (moment.period === 'early') {
-    sub = '新的一天开始啦！先喝口水、吃个早饭，挑最重要的一件事先拿下，今天也会是元气满满、收获满满的一天。';
-    sub += `${festivalText}${homeStatsSentence(stats)}`;
-  } else if (moment.period === 'morning') {
-    sub = '上午正是专注的好时候，先做好眼前最关键的一件事就已经很棒了，其他的我们一件一件来。';
-    sub += `${festivalText}${homeStatsSentence(stats)}`;
-  } else if (moment.period === 'noon') {
-    sub = '忙了一上午，先放下手头的事，吃顿热乎、荤素搭配的午饭，再午休一会儿；节奏稳住比硬撑更重要。';
-    sub += `${festivalText}${homeStatsSentence(stats)}`;
-  } else if (moment.period === 'afternoon') {
-    sub = '下午不用太赶，先把最要紧的一件事往前推一点，就是在稳稳前进，今天辛苦了。';
-    sub += `${festivalText}${homeStatsSentence(stats)}`;
-  } else if (moment.period === 'evening') {
-    sub = '今天已经做了很多，先肯定一下自己；忙完记得好好吃顿晚饭、放松一下，剩下的事明天再继续也来得及。';
-    sub += `${festivalText}${homeStatsSentence(stats)}`;
+
+  if (today) {
+    const rest = today.restDays && today.restDays >= 2 ? `，预计连休 ${today.restDays} 天` : '';
+    if (working) {
+      greet = '辛苦了';
+      const work = stats.activeCount > 0
+        ? `手头还有 ${stats.activeCount} 件待办${stats.highCount > 0 ? `（${stats.highCount} 件高优）` : ''}${stats.alertsCount > 0 ? `、${stats.alertsCount} 条异常要盯着` : ''}，挑最要紧的先处理`
+        : `还有 ${stats.alertsCount} 条异常要盯着`;
+      sub = `今天${today.name}${rest}，假期还在加班。${work}，忙完记得歇一会儿，别把自己累着。`;
+    } else {
+      greet = `${today.name}快乐`;
+      sub = `今天${today.name}${rest}，难得放假，先把工作放一放，好好睡个懒觉、陪陪家人，或者做点让自己开心的事。`;
+    }
+  } else if (upcoming) {
+    const rest = upcoming.restDays && upcoming.restDays >= 2 ? `，预计连休 ${upcoming.restDays} 天` : '';
+    const when = upcoming.daysUntil === 1 ? `明天就是${upcoming.name}` : `再过 ${upcoming.daysUntil} 天就是${upcoming.name}`;
+    if (working) {
+      const lead = moment.period === 'late' ? '夜深了，先别熬太晚，' : '手上的事一件件来，别太赶，';
+      sub = `${lead}${when}${rest}，把要紧的先收个尾，记得留点力气好好过节。${homeStatsSentence(stats)}`;
+    } else {
+      sub = `${moment.period === 'late' ? '夜深了，' : ''}${when}${rest}，可以提前想想假期怎么过，好好放松一下。`;
+    }
   } else {
-    sub = '夜深了，今天辛苦了。先把手头的事放一放，好好睡一觉，明天我陪你继续。';
-    sub += festivalText;
-    if (stats.activeCount > 0) sub += `还有 ${stats.activeCount} 件待办不着急，我们明天一件件来。`;
+    if (moment.period === 'early') {
+      sub = '新的一天开始了，先喝口水、吃点早饭，不用一下子绷太紧，挑最重要的一件事慢慢推进就好。';
+    } else if (moment.period === 'morning') {
+      sub = '上午适合把注意力放在一件事上，做累了就起来走两步、喝口水，其他的我们一件件来。';
+    } else if (moment.period === 'noon') {
+      sub = '忙了一上午，先放下手头的事，去吃口热乎的，吃完眯一会儿；节奏稳住比硬撑更重要。';
+    } else if (moment.period === 'afternoon') {
+      sub = '下午容易犯困，先喝口水缓一缓，把最要紧的事往前推一点就够了，不用逼自己太紧。';
+    } else if (moment.period === 'evening') {
+      sub = '今天辛苦了，先好好吃顿晚饭、放松一下，剩下的事明天再继续也来得及。';
+    } else {
+      sub = '夜深了，先把今天的事放一放，好好睡一觉，剩下的明天我陪你继续。';
+    }
+    const statsText = homeStatsSentence(stats);
+    if (statsText) {
+      sub += moment.period === 'late' && stats.activeCount > 0
+        ? `还有 ${stats.activeCount} 件待办不着急，明天再处理。`
+        : statsText;
+    }
   }
+
   sub = decorateHomeGreetingSub(sub, moment.period);
   return {
     greet,
@@ -6672,24 +6909,28 @@ function cleanHomeGreetingSub(raw: string): string {
   return s.slice(0, 220);
 }
 
-const HOME_GREETING_PROMPT = `你是 S-BOT 首页的问候与陪伴助手，要结合时间、节日和任务状态，给用户一句有正向激励的问候和提醒。
+const HOME_GREETING_PROMPT = `你是 S-BOT 首页的问候与陪伴助手。不要写喊口号式的鸡汤，而是像一个了解用户近况的同事/朋友，结合时间、节日、周末和任务状态，说一句自然、有人情味、能让用户觉得被理解的话。
 
 只输出一个 JSON 对象，不要 Markdown 代码块或任何多余文字：
-{"greet":"问候前缀","sub":"副标题"}
+{"greet":"问候前缀","sub":"正文"}
+
+页面会自动拼成「{greet}，{name}」，然后展示 sub，所以 greet 不要包含名字。
 
 规则：
-1. greet：2~8 个汉字，只写问候语，不要包含用户名，例如“早上好”“上午好”“中午好”“下午好”“晚上好”“夜深了”。必须贴合时段：
-   - 早上（5:00-9:00）：元气满满、积极打气（鸡血类），鼓励开启新一天；
-   - 上午（9:00-12:00）：专注、鼓劲、肯定节奏；
-   - 中午（12:00-14:00）：结合任务节奏，提醒好好吃饭、午休，可给一句吃什么更舒服的建议（不虚构外卖/餐厅）；
-   - 下午（14:00-18:00）：稳住节奏、正向鼓励，别太赶；
-   - 晚上（18:00-23:00）：肯定今天的付出，提醒吃晚饭、放松；
-   - 深夜（23:00-5:00）：温柔劝休息、别熬夜，不要催任务。
-2. sub：1~2 句，50~95 个汉字，温暖、具体、有正向激励；句首必须带 1 个贴合时段的能量图标（如早上 ☀️/🌅、中午 🍀、下午 ✨、晚上 🌈、深夜 🌙，也可用 💪🌱🌟），句末必须带 1 个正能量颜文字（如 (๑•̀ㅂ•́)و✧、٩(ˊᗜˋ*)و、(ง •̀_•́)ง、(*^▽^*)、♡( ◡‿◡ )，可再带最多 1 个 emoji），不要换行，不要用引号包住整句。如果 facts 中提供了 previousSub，请换一个全新的角度和说法写 sub，不要与 previousSub 相同或雷同（用户会每隔一分钟看到一条新的关心）。
-3. 节日：只能使用 <facts> 中 festivals 提供的节日、daysUntil 和 restDays。若有 daysUntil <= 15 的节日，自然提一句“再过 N 天就是 XX，预计可以连休 X 天左右”；restDays 为 1 或未提供时可以不提假期天数；措辞可用“预计/左右”。不要编造任何未提供的节日、公历日期或放假安排；若没有临近节日，不要硬提。
-4. 任务：结合 stats 轻轻带一句任务节奏（有任务时鼓励一件件推进，没任务时鼓励放松），不要机械罗列所有数字，不要虚构任务内容。
-5. 不要编造天气、日程、新闻或用户个人信息。若 name 为空或“同事”，可用“你”或不带称呼。
-6. 用中文，语气自然、像可靠又体贴的同事，不要油腻、不要说教。`;
+1. greet：2~8 个汉字，只写问候/称呼前缀，不要包含用户名。
+   - 普通工作日按时段自然问候：“早上好”“上午好”“中午好”“下午好”“晚上好”“夜深了”。
+   - 如果今天就是节日（festivals 中 daysUntil === 0），且用户还有待办/异常在忙（stats.activeCount > 0 或 alertsCount > 0）：优先用“辛苦了”“过节还在忙”等更有人情味的开头。例如今天是元旦且还有任务时，greet 用“辛苦了”，页面会显示“辛苦了，XXX”。
+   - 如果今天是无任务的节日：用“元旦快乐”“新年好”“节日快乐”等。
+2. sub：1~2 句，35~95 个汉字，语气自然、具体、像真人关心，不要排比句、感叹号堆砌、油腻说教，也不要硬塞“正能量”口号。
+   - 节日当天且用户还在忙：先接住“假期还在加班/还在忙”这件事，表达理解和心疼，例如“今天元旦，假期还在加班，手头的事挑要紧的先处理，忙完记得好好休息，别把自己累着。”可以轻提待办数量，但不要催进度。greet 已经说了“辛苦了”时，sub 不要重复“辛苦了”。
+   - 节日当天且用户没有任务：祝节日快乐，提醒好好休息、陪家人、睡个懒觉，不要提工作压力。
+   - 节日临近（0 < daysUntil <= 15）：自然提一句“再过 N 天就是 XX”，restDays >= 2 时可提“预计连休 X 天”；不要编造任何未提供的节日、日期或放假安排。
+   - 普通时段：早上关心吃饭/别太紧绷；上午鼓励专注一件一件事做；中午提醒吃饭午休；下午提醒喝水缓一缓；晚上肯定今天、提醒吃饭休息；深夜温柔劝睡，不要催任务。
+   - 有任务（stats.activeCount > 0）时轻轻带一句，不要机械罗列所有数字；没任务时不要硬谈工作。不要虚构任务内容、天气、日程、新闻或用户经历。
+   - 不要把 emoji 或颜文字当模板：可以不用，最多保留 1 个贴合语义的 emoji，不要固定加开头图标或结尾颜文字。
+3. 称呼：facts 中的 name 为空或为“同事”时，用“你”或不带称呼；不要生硬地反复叫名字。
+4. 如果提供了 previousSub，请换一个全新的角度和说法，不要与 previousSub 相同或雷同。
+5. 用中文，语气自然、真诚、有分寸。`;
 
 const homeGreetingCache = new Map<string, { at: number; data: HomeGreetingResult }>();
 
@@ -7745,13 +7986,21 @@ app.post('/api/task-chains', async (c) => {
       .slice(0, 5) as PlannedStep[];
   };
 
+  // 检索历史相似任务链：给规划提供意图/拆分参考，“继续/上次/按之前那样”这类短句会结合最近用户上文一起检索
+  const recentUserContext = historyTurns.filter((m) => m.role === 'user').slice(-3).map((m) => m.content).join('\n');
+  const needsContextSearch = /继续|上次|之前|之前那|那个|同样|照旧|接着|按上|还按/.test(prompt) || prompt.length < 12;
+  const historySearchQuery = needsContextSearch && recentUserContext ? `${prompt}\n${recentUserContext}` : prompt;
+  const similarChains = findSimilarTaskChains(historySearchQuery, { creatorName, limit: 3 });
+  const historyReference = formatSimilarChainsForPrompt(similarChains);
+
   try {
     const nowText = new Date().toLocaleString('zh-CN', { hour12: false, weekday: 'long', month: 'long', day: 'numeric', hour: '2-digit', minute: '2-digit' });
     const reply = await coachReply(
       TASK_CHAIN_PROMPT
-        .replace('{USER}', creatorName)
-        .replace('{TIME}', nowText)
-        .replace('{TASK_CONTEXT}', buildTaskContextForAI()),
+        .replace('{USER}', () => creatorName)
+        .replace('{TIME}', () => nowText)
+        .replace('{TASK_CONTEXT}', () => buildTaskContextForAI())
+        .replace('{HISTORY_REFERENCE}', () => historyReference || '（无相似历史任务）'),
       [{ role: 'user', content: `${historyBlock}${planningPrompt}` }],
       { temperature: 0.45, maxTokens: 1600 },
     );
@@ -7860,7 +8109,8 @@ app.post('/api/task-chains', async (c) => {
     summary = `已拆分为 ${steps.length} 个任务，并统一指派给服务器「${boundServer.serverName}」的关联智能体「${boundServer.agentName}」`;
   } else if (steps.length && agents.length) {
     // 第二步：专门把任务步骤指派给专业对口的智能体（独立调用，避免规划时随手乱选）
-    const assignments = await assignAgentsForSteps(steps, agents, creatorName);
+    const historyHints = buildHistoryAssignHints(steps, similarChains, agents);
+    const assignments = await assignAgentsForSteps(steps, agents, creatorName, historyHints);
     steps = steps.map((s, i) => ({ ...s, ...assignments[i] }));
   }
   // 保底生成的任务也不硬塞给 S-BOT 助手或任意第一个智能体：它是使用向导，不是任务执行者；匹配不到就保持未指派，交给用户选择。

@@ -2269,6 +2269,16 @@ html { transition: background-color 0.16s ease, color 0.16s ease; }
   font-size: 10.5px; color: var(--text-faint);
 }
 .hp-chain-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+/* 任务链较长时，底部确认/继续操作条固定在可视区底部，避免被底部输入区或右下角状态宠物遮挡 */
+.page.home-new.has-chain .hp-chain-foot {
+  position: sticky; bottom: 0; z-index: 3;
+  margin-top: 9px; padding: 9px 4px 4px;
+  background: var(--bg-elev);
+  border-radius: 0 0 10px 10px;
+}
+@media (max-width: 1320px) {
+  .page.home-new.has-chain .hp-chain-actions { margin-right: 84px; }
+}
 .hp-chain-choice-sheet { width: 560px; }
 .hp-chain-choice-body { display: flex; flex-direction: column; gap: 7px; }
 .hp-chain-choice-row {
@@ -2473,7 +2483,7 @@ html { transition: background-color 0.16s ease, color 0.16s ease; }
 .hp-agent-parallel-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
 .hp-parallel-title { font-size: 11px; font-weight: 700; color: var(--text-dim); letter-spacing: .04em; }
 .hp-parallel-sub { font-size: 10px; color: var(--text-faint); }
-.hp-agent-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 10px; align-items: start; }
+.hp-agent-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; align-items: stretch; }
 .hp-agent-box {
   border: 1px solid var(--border-soft); border-radius: 14px;
   background: linear-gradient(165deg, var(--bg-elev), var(--bg-soft));
@@ -7406,3 +7416,30 @@ html.pet-window body { width: 100vw; height: 100vh; }
 /* 独立宠物窗：宠物本体可拖动 */
 .pet-window-root .pet-body { cursor: grab; touch-action: none; }
 .pet-window-root .pet-body:active { cursor: grabbing; }
+
+/* ---------- 消息列表收起 / 代码面板占一半 / 输入区与消息区同宽 ---------- */
+.body { position: relative; }
+.sidebar-reopen-tab {
+  position: absolute; left: 64px; top: 50%; transform: translateY(-50%); z-index: 25;
+  width: 20px; height: 56px; display: grid; place-items: center;
+  border: 1px solid var(--border); border-left: 0; border-radius: 0 10px 10px 0;
+  background: var(--bg-elev); color: var(--text-dim); cursor: pointer;
+  box-shadow: 6px 0 18px rgba(0, 0, 0, .22); font-size: 13px;
+}
+.sidebar-reopen-tab:hover { color: var(--text); background: var(--bg-hover); border-color: #34508f; }
+
+/* 代码面板打开时输入区宽度与消息区一致；仅打开对话目录时输入区仍占满底部宽度 */
+.main.dock-code .composer-wrap { padding-right: calc(var(--code-dock-w, 50%) + 26px); }
+
+/* 代码面板默认占聊天区域一半，并加高到接近整个聊天区 */
+.chat-outline.dock-code {
+  width: var(--code-dock-w, 50%);
+  max-width: calc(100% - 120px);
+  top: 64px;
+  bottom: 10px;
+  height: auto;
+}
+.main.dock-code .messages { padding-right: calc(var(--code-dock-w, 50%) + 26px); }
+.main.outline-open.dock-code .scroll-bottom { right: calc(var(--code-dock-w, 50%) + 42px); }
+.main.dock-code .task-float { right: calc(var(--code-dock-w, 50%) + 34px); }
+

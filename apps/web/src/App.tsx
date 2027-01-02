@@ -2,8 +2,9 @@
 import type { Agent, ChatIntro, Conversation, GroupWorkflow, Member, Message, ModelInfo, Task } from '@sbot/shared';
 import { Alert, Badge, Button, Checkbox, Empty, Flex, Input, List, Menu, Modal, Popover, Segmented, Select, Tag, Tooltip, Typography } from 'antd';
 import { Bubble, CodeHighlighter, FileCard, Folder, Prompts, Sender, ThoughtChain, type FolderTreeData } from '@ant-design/x';
-import { ArrowUpOutlined, AudioMutedOutlined, CheckCircleOutlined, ClockCircleOutlined, CloseCircleOutlined, CodeOutlined, CompressOutlined, ExpandOutlined, ExportOutlined, LoadingOutlined, MenuOutlined, PaperClipOutlined, PlusOutlined, RightOutlined, SearchOutlined, SettingOutlined, SmileOutlined, StopOutlined, SyncOutlined } from '@ant-design/icons';
+import { ArrowUpOutlined, AudioMutedOutlined, CheckCircleOutlined, ClockCircleOutlined, CloseCircleOutlined, CodeOutlined, CompressOutlined, ExpandOutlined, ExportOutlined, LoadingOutlined, MenuFoldOutlined, MenuOutlined, MenuUnfoldOutlined, PaperClipOutlined, PlusOutlined, RightOutlined, SearchOutlined, SettingOutlined, SmileOutlined, StopOutlined, SyncOutlined } from '@ant-design/icons';
 import AntdThemeProvider from './AntdThemeProvider';
+import MessageGalaxy from './MessageGalaxy';
 import confetti from 'canvas-confetti';
 import {
   addHumanMember,
@@ -110,6 +111,7 @@ import {
   type HumanInfo,
   type LanPeer,
   type MattermostDirectoryUser,
+  type PendingInteraction,
   type AgentCoachDraft,
 } from './api';
 import { droppedPath, hasFileDrag, hasMemberDrag, isDirectoryDrag, readFileDrag, readMemberDrag, setFileDrag, setMemberDrag, type MemberPayload } from './drag';
@@ -1454,6 +1456,20 @@ export default function App() {
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
   const [view, setView] = useState<'chat' | 'home' | 'agents' | 'skills' | 'models' | 'plugins' | 'gitlab' | 'work' | 'tasks' | 'efficiency' | 'lab' | 'servers' | 'network' | 'cloud' | 'settings'>('home');
+  /** 消息页默认星域视图；从智能体/任务等入口直接打开会话时自动切回列表视图 */
+  const [chatGalaxy, setChatGalaxy] = useState(true);
+  const railChatNavRef = useRef(false);
+  useEffect(() => {
+    if (view !== 'chat') {
+      railChatNavRef.current = false;
+      return;
+    }
+    if (railChatNavRef.current) {
+      railChatNavRef.current = false;
+      return;
+    }
+    setChatGalaxy(false);
+  }, [view]);
   const [homeResetKey, setHomeResetKey] = useState(0);
   /** 首页任务链：AI 拆解 → 拆成任务 → 按步骤顺序派发给智能体 → 用户选择跟踪方式 */
   const [homeChain, setHomeChain] = useState<HomeChainView | null>(null);
@@ -1729,6 +1745,7 @@ export default function App() {
     fields: FormField[];
     agentId: string;
   } | null>(null);
+  const [pendingInteractions, setPendingInteractions] = useState<PendingInteraction>({ forms: [], permissions: [] });
   const [retrievingAgent, setRetrievingAgent] = useState<string | null>(null);
   const [selectedCitation, setSelectedCitation] = useState<{ n: number; kb: string; doc: string; score: number; text: string } | null>(null);
   const [workflowRun, setWorkflowRun] = useState<{
@@ -1976,13 +1993,8 @@ export default function App() {
   const dockTabRef = useRef(dockTab);
   useEffect(() => { outlineOpenRef.current = outlineOpen; }, [outlineOpen]);
   useEffect(() => { dockTabRef.current = dockTab; }, [dockTab]);
-  /** 代码面板手动拖动后的宽度（px），持久化到本地 */
-  const [codeDockWidth, setCodeDockWidth] = useState<number | null>(() => {
-    try {
-      const n = Number(localStorage.getItem('sbot.codeDockWidth'));
-      return Number.isFinite(n) && n >= 320 ? n : null;
-    } catch { return null; }
-  });
+  /** 代码面板宽度：null 表示默认占聊天区域一半，手动拖动后为固定像素宽度 */
+  const [codeDockWidth, setCodeDockWidth] = useState<number | null>(null);
   /** 代码面板放大占满整个 S-BOT 窗口 */
   const [codeMax, setCodeMax] = useState(false);
   /** Mattermost 单点登录流程是否正在进行（防止重复弹浏览器） */
@@ -2232,6 +2244,8 @@ export default function App() {
           const p = (e.data ?? {}) as { file?: string; name?: string };
           if (!cid || cid !== activeIdRef.current || codeManualClosedRef.current) return;
           if (p.file) setOpenHint({ convId: cid, path: p.file, at: Date.now() });
+          // AI 开始编码时，代码面板默认占聊天区域一半宽度
+          setCodeDockWidth(null);
           setDockTab('code');
           setOutlineOpen(true);
         } else if (e.type === 'human.wait') {
@@ -2390,6 +2404,7 @@ export default function App() {
     const sync = () => {
       void fetchPendingInteractions()
         .then((p) => {
+          setPendingInteractions({ forms: Array.isArray(p.forms) ? p.forms : [], permissions: Array.isArray(p.permissions) ? p.permissions : [] });
           const f = p.forms[0];
           if (f) {
             setFormReq((cur) => cur ?? { formID: f.formID, title: f.title, fields: Array.isArray(f.fields) ? f.fields : [], agentId: f.agentId });
@@ -2993,6 +3008,13 @@ export default function App() {
 
   /** 侧边栏「同事」来源：Mattermost 团队用户，默认折叠 */
   const [mmUsers, setMmUsers] = useState<MattermostDirectoryUser[]>([]);
+  /** 消息列表侧栏是否收起（支持手动展开） */
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(() => {
+    try { return localStorage.getItem('sbot.sidebar.collapsed') === '1'; } catch { return false; }
+  });
+  useEffect(() => {
+    try { localStorage.setItem('sbot.sidebar.collapsed', sidebarCollapsed ? '1' : '0'); } catch { /* ignore */ }
+  }, [sidebarCollapsed]);
   /** 消息列表筛选：全部 / 只看未读 */
   const [sideFilter, setSideFilter] = useState<'all' | 'unread'>('all');
   /** 消息列表分组折叠状态（全部记住选择，同事默认折叠） */
@@ -3204,6 +3226,7 @@ export default function App() {
       const r = await openMattermostDm(u.id);
       await refreshConversations();
       setActiveId(r.conversation.id);
+      setChatGalaxy(false);
       setView('chat');
       setDrawerOpen(false);
       setSearchOpen(false);
@@ -3284,6 +3307,7 @@ export default function App() {
       });
       setConversations((prev) => (prev.some((c) => c.id === conv.id) ? prev.map((c) => (c.id === conv.id ? conv : c)) : [conv, ...prev]));
       setActiveId(conv.id);
+      setChatGalaxy(false);
       setView('chat');
       setDrawerOpen(false);
       setSearchOpen(false);
@@ -3567,6 +3591,7 @@ export default function App() {
       const conv = await ensureDmApi(agentId);
       setConversations((prev) => (prev.some((c) => c.id === conv.id) ? prev : [conv, ...prev]));
       setActiveId(conv.id);
+      setChatGalaxy(false);
       setView('chat');
     } catch (e) {
       showToast(String(e));
@@ -3581,6 +3606,7 @@ export default function App() {
       if (!conv) throw new Error('创建分身失败');
       setConversations((prev) => (prev.some((c) => c.id === conv.id) ? prev : [conv, ...prev]));
       setActiveId(conv.id);
+      setChatGalaxy(false);
       setView('chat');
       showToast(`已创建${conv.title}`);
     } catch (e) {
@@ -5164,6 +5190,69 @@ export default function App() {
     } finally {
       setWaitBusy(false);
     }
+  }
+
+  async function galaxyHumanWaitReply(runId: string, text: string) {
+    const msg = await replyHumanWait(runId, text);
+    setMessages((prev) => (prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]));
+    setHumanWait((cur) => (cur?.runId === runId ? null : cur));
+  }
+
+  async function galaxyHumanWaitResume(runId: string, action: 'continue' | 'skip') {
+    await resumeHumanWait(runId, action);
+    setHumanWait((cur) => (cur?.runId === runId ? null : cur));
+  }
+
+  async function galaxyPermissionReply(requestID: string, decision: 'once' | 'always' | 'reject') {
+    await replyPermission(requestID, decision);
+    setPermissionReq((cur) => (cur?.requestID === requestID ? null : cur));
+    setPendingInteractions((prev) => ({ ...prev, permissions: prev.permissions.filter((p) => p.requestID !== requestID) }));
+  }
+
+  async function galaxyFormReply(formID: string, answer: Record<string, unknown>) {
+    await replyForm(formID, answer);
+    finishQuestionTools();
+    setFormReq((cur) => (cur?.formID === formID ? null : cur));
+    setPendingInteractions((prev) => ({ ...prev, forms: prev.forms.filter((f) => f.formID !== formID) }));
+  }
+
+  async function ensureGalaxyConversation(target: {
+    convId?: string | null;
+    agentId?: string | null;
+    peer?: LanPeer;
+    colleague?: MattermostDirectoryUser;
+  }): Promise<string | null> {
+    if (target.convId) return target.convId;
+    try {
+      if (target.agentId) {
+        const conv = await ensureDmApi(target.agentId);
+        setConversations((prev) => (prev.some((c) => c.id === conv.id) ? prev : [conv, ...prev]));
+        return conv.id;
+      }
+      if (target.peer) {
+        const conv = await openLanDm({
+          id: target.peer.id,
+          name: target.peer.name,
+          role: target.peer.role,
+          color: target.peer.color,
+          initial: target.peer.initial,
+          host: target.peer.host,
+          port: target.peer.port,
+        });
+        setConversations((prev) => (prev.some((c) => c.id === conv.id)
+          ? prev.map((c) => (c.id === conv.id ? conv : c))
+          : [conv, ...prev]));
+        return conv.id;
+      }
+      if (target.colleague) {
+        const r = await openMattermostDm(target.colleague.id);
+        await refreshConversations();
+        return r.conversation.id;
+      }
+    } catch (e) {
+      showToast(String((e as Error)?.message ?? e));
+    }
+    return null;
   }
 
   useEffect(() => () => composerRo.current?.disconnect(), []);
@@ -6933,6 +7022,10 @@ export default function App() {
                     railDragMovedRef.current = false;
                     return;
                   }
+                  if (key === 'chat') {
+                    setChatGalaxy(true);
+                    railChatNavRef.current = view !== 'chat';
+                  }
                   setView(key as RailItemId);
                 }}
                 items={(() => {
@@ -7021,21 +7114,33 @@ export default function App() {
         <AntdThemeProvider>
           <aside
             className="sidebar"
-            style={{ display: view === 'home' || view === 'agents' || view === 'skills' || view === 'models' || view === 'plugins' || view === 'gitlab' || view === 'work' || view === 'tasks' || view === 'efficiency' || view === 'lab' || view === 'servers' || view === 'network' || view === 'cloud' || view === 'settings' ? 'none' : 'flex' }}
+            style={{ display: view === 'home' || view === 'agents' || view === 'skills' || view === 'models' || view === 'plugins' || view === 'gitlab' || view === 'work' || view === 'tasks' || view === 'efficiency' || view === 'lab' || view === 'servers' || view === 'network' || view === 'cloud' || view === 'settings' || (view === 'chat' && (chatGalaxy || sidebarCollapsed)) ? 'none' : 'flex' }}
           >
             <div className="side-head">
               <h1>消息</h1>
-              <Tooltip title="发起群聊">
-                <Button
-                  type="text"
-                  size="small"
-                  className="side-add"
-                  data-tour="new-group"
-                  aria-label="发起群聊"
-                  icon={<PlusOutlined />}
-                  onClick={() => setNewGroupOpen(true)}
-                />
-              </Tooltip>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 2 }}>
+                <Tooltip title="收起消息列表">
+                  <Button
+                    type="text"
+                    size="small"
+                    className="side-add"
+                    aria-label="收起消息列表"
+                    icon={<MenuFoldOutlined />}
+                    onClick={() => setSidebarCollapsed(true)}
+                  />
+                </Tooltip>
+                <Tooltip title="发起群聊">
+                  <Button
+                    type="text"
+                    size="small"
+                    className="side-add"
+                    data-tour="new-group"
+                    aria-label="发起群聊"
+                    icon={<PlusOutlined />}
+                    onClick={() => setNewGroupOpen(true)}
+                  />
+                </Tooltip>
+              </div>
             </div>
             <Input
               className="side-search"
@@ -7404,9 +7509,21 @@ export default function App() {
           </aside>
         </AntdThemeProvider>
 
+        {view === 'chat' && !chatGalaxy && sidebarCollapsed && (
+          <button
+            type="button"
+            className="sidebar-reopen-tab"
+            title="展开消息列表"
+            aria-label="展开消息列表"
+            onClick={() => setSidebarCollapsed(false)}
+          >
+            <MenuUnfoldOutlined />
+          </button>
+        )}
+
         <AntdThemeProvider>
         <main
-          className={`main ${chatDrop ? 'drop-member' : ''} ${view === 'chat' && active && outlineOpen ? 'outline-open' : ''} ${view === 'chat' && active && outlineOpen && dockTab === 'code' ? 'dock-code' : ''}`}
+          className={`main ${chatDrop ? 'drop-member' : ''} ${view === 'chat' && !chatGalaxy && active && outlineOpen ? 'outline-open' : ''} ${view === 'chat' && !chatGalaxy && active && outlineOpen && dockTab === 'code' ? 'dock-code' : ''}`}
           style={{ ['--code-dock-w' as string]: codeDockWidth ? `${codeDockWidth}px` : undefined } as Record<string, string | undefined>}
           onDragOver={(e) => {
             if (view !== 'chat' || !active) return;
@@ -7458,6 +7575,12 @@ export default function App() {
             if (payload) void dropMemberIntoGroup(active.id, payload);
           }}
         >
+          {view === 'chat' && (
+            <div className="mg-seg chat-view-switch" role="group" aria-label="消息视图切换">
+              <button type="button" className={chatGalaxy ? 'on' : ''} onClick={() => setChatGalaxy(true)}>星域视图</button>
+              <button type="button" className={!chatGalaxy ? 'on' : ''} onClick={() => setChatGalaxy(false)}>列表视图</button>
+            </div>
+          )}
           {chatDrop && active?.type === 'group' && (
             <div className="chat-drop">
               <div className="chat-drop-card">
@@ -7474,7 +7597,42 @@ export default function App() {
               </div>
             </div>
           )}
-          {view === 'home' ? (
+          {view === 'chat' && chatGalaxy ? (
+            <MessageGalaxy
+              agents={agents}
+              conversations={conversations}
+              tasks={tasks}
+              humans={humans}
+              mattermostUsers={mmUsers}
+              lanPeers={lanPeers}
+              profile={profile}
+              runningIds={runningIds}
+              agentStreams={streamingMap}
+              unread={unread}
+              humanWait={humanWait}
+              pendingInteractions={pendingInteractions}
+              homeSessions={homeSessions}
+              onOpenConversation={(convId) => {
+                setActiveId(convId);
+                setView('chat');
+                setChatGalaxy(false);
+                setDrawerOpen(false);
+                setSearchOpen(false);
+              }}
+              onOpenAgent={(agentId) => { void openAgentDm(agentId); }}
+              onOpenColleague={(u) => { void openMattermostColleague(u); }}
+              onOpenPeer={(p) => { void openLanPeerDm(p); }}
+              onListMode={() => setChatGalaxy(false)}
+              onHumanWaitReply={galaxyHumanWaitReply}
+              onHumanWaitResume={galaxyHumanWaitResume}
+              onPermissionReply={galaxyPermissionReply}
+              onFormReply={galaxyFormReply}
+              currentUserId={user?.id ?? null}
+              currentUserName={user?.name || (profile.name && profile.name !== '未知' ? profile.name : null)}
+              onEnsureConversation={ensureGalaxyConversation}
+              onSendMessage={sendHomeAgentMessage}
+            />
+          ) : view === 'home' ? (
             <Home
               agents={agents}
               conversations={conversations}
@@ -8957,7 +9115,7 @@ export default function App() {
           onConfirm={() => { const fn = confirmState.onConfirm; setConfirmState(null); fn(); }}
         />
       )}
-      {permissionReq && (
+      {permissionReq && !(view === 'chat' && chatGalaxy) && (
         <PermissionDialog
           request={permissionReq}
           agentName={agents.find((a) => a.id === permissionReq.agentId)?.name ?? '智能体'}
@@ -8968,7 +9126,7 @@ export default function App() {
           }}
         />
       )}
-      {formReq && (
+      {formReq && !(view === 'chat' && chatGalaxy) && (
         <FormDialog
           title={formReq.title}
           fields={formReq.fields}
